@@ -199,25 +199,35 @@ fn promoteAndVerifyDaemon(
 ) !UpgradeOutcome {
     var had_prev_live = false;
     if (Io.Dir.cwd().access(io, live_path, .{})) |_| {
-        had_prev_live = copyExecutable(gpa, io, live_path, prev_path);
+        if (!copyExecutable(gpa, io, live_path, prev_path)) {
+            Io.Dir.cwd().deleteFile(io, next_path) catch {};
+            _ = m.step(.restart_fail);
+            try saveUpgradeState(gpa, io, opts.state_dir, m.toState(last_good_sha, opts.candidate_sha));
+            return makeUpgradeOutcome(
+                gpa,
+                false,
+                true,
+                m.*,
+                live_path,
+                prev_path,
+                "Failed to back up existing kobo.live to kobo.prev; aborted atomic swap",
+            );
+        }
+        had_prev_live = true;
     } else |_| {}
     try Io.Dir.cwd().rename(next_path, Io.Dir.cwd(), live_path, io);
 
     const restart_res = try daemon_ops.restartAndVerify(gpa, io, opts.api_daemon);
     if (restart_res == .restart_failed or restart_res == .healthz_failed) {
         rollbackLiveBinary(gpa, io, live_path, prev_path, next_path, had_prev_live);
-        _ = daemon_ops.kickstartOnly(gpa, io, opts.api_daemon) catch false;
+        const rollback_restarted = daemon_ops.kickstartOnly(gpa, io, opts.api_daemon) catch false;
         _ = m.step(.restart_fail);
         try saveUpgradeState(gpa, io, opts.state_dir, m.toState(last_good_sha, opts.candidate_sha));
-        return makeUpgradeOutcome(
-            gpa,
-            false,
-            true,
-            m.*,
-            live_path,
-            prev_path,
-            "API daemon restart/healthcheck failed after swap; rolled back kobo.live and restarted daemon",
-        );
+        const rb_note = if (rollback_restarted)
+            "API daemon restart/healthcheck failed after swap; rolled back kobo.live and restarted daemon"
+        else
+            "API daemon restart/healthcheck failed after swap; rolled back kobo.live (rollback restart failed)";
+        return makeUpgradeOutcome(gpa, false, true, m.*, live_path, prev_path, rb_note);
     }
 
     const good_sha = if (opts.candidate_sha.len > 0) opts.candidate_sha else last_good_sha;
@@ -240,10 +250,15 @@ fn rollbackLiveBinary(
     limits.assert(live_path.len > 0);
     limits.assert(prev_path.len > 0);
     limits.assert(stage_path.len > 0);
-    if (had_prev_live and copyExecutable(gpa, io, prev_path, stage_path)) {
-        Io.Dir.cwd().rename(stage_path, Io.Dir.cwd(), live_path, io) catch {
-            Io.Dir.cwd().deleteFile(io, stage_path) catch {};
-        };
+    if (had_prev_live) {
+        if (copyExecutable(gpa, io, prev_path, stage_path)) {
+            Io.Dir.cwd().rename(stage_path, Io.Dir.cwd(), live_path, io) catch {
+                Io.Dir.cwd().deleteFile(io, stage_path) catch {};
+                _ = copyExecutable(gpa, io, prev_path, live_path);
+            };
+            return;
+        }
+        _ = copyExecutable(gpa, io, prev_path, live_path);
         return;
     }
     Io.Dir.cwd().deleteFile(io, live_path) catch {};
@@ -491,4 +506,59 @@ test "runSelfUpgrade restarts API daemon on promote and rolls back kobo.live on 
     try std.testing.expectEqualStrings("sha-v2", st.state.last_good_sha);
     try std.testing.expectEqual(@as(u32, 1), st.state.upgrades_rolled_back);
     try std.testing.expectEqual(@as(u32, 1), st.state.upgrades_succeeded);
+}
+
+test "runSelfUpgrade skips restart when daemon absent and rolls back on kickstart failure" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const base = ".factory/test-self-upgrade-kickstart";
+    Io.Dir.cwd().deleteTree(io, base) catch {};
+    defer Io.Dir.cwd().deleteTree(io, base) catch {};
+
+    const state_dir = base ++ "/state";
+    const bin_dir = state_dir ++ "/bin";
+    const repo_dir = base ++ "/repo";
+    try Io.Dir.cwd().createDirPath(io, bin_dir);
+    try Io.Dir.cwd().createDirPath(io, repo_dir);
+
+    // Daemon not installed -> promotes cleanly without calling restart.
+    var skipped_out = try runSelfUpgrade(gpa, io, .{
+        .repo_path = repo_dir,
+        .state_dir = state_dir,
+        .build_cmd = "printf '#!/bin/sh\\necho v1\\n' > candidate.bin",
+        .built_binary_rel = "candidate.bin",
+        .canary_cmd = "true",
+        .candidate_sha = "sha-v1",
+        .api_daemon = .{
+            .check_installed_cmd = "false",
+            .restart_cmd = "false",
+            .healthz_probe_cmd = "false",
+        },
+    });
+    defer skipped_out.deinit(gpa);
+    try std.testing.expect(skipped_out.promoted);
+    try std.testing.expect(!skipped_out.rolled_back);
+
+    // Daemon installed, kickstart fails -> rolls back kobo.live to v1 and marks rollback note.
+    var fail_out = try runSelfUpgrade(gpa, io, .{
+        .repo_path = repo_dir,
+        .state_dir = state_dir,
+        .build_cmd = "printf '#!/bin/sh\\necho v2-bad\\n' > candidate.bin",
+        .built_binary_rel = "candidate.bin",
+        .canary_cmd = "true",
+        .candidate_sha = "sha-v2-bad",
+        .api_daemon = .{
+            .check_installed_cmd = "true",
+            .restart_cmd = "false",
+            .healthz_probe_cmd = "true",
+        },
+    });
+    defer fail_out.deinit(gpa);
+    try std.testing.expect(!fail_out.promoted);
+    try std.testing.expect(fail_out.rolled_back);
+    try std.testing.expect(std.mem.indexOf(u8, fail_out.note, "rollback restart failed") != null);
+
+    const live_restored = try readFileAlloc(gpa, io, bin_dir ++ "/kobo.live", 1024);
+    defer gpa.free(live_restored);
+    try std.testing.expect(std.mem.indexOf(u8, live_restored, "echo v1") != null);
 }

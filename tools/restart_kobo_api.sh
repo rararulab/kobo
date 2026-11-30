@@ -10,12 +10,25 @@ TIMEOUT_SECS=10
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --service) SERVICE_LABEL="$2"; shift 2 ;;
-    --healthz-url) HEALTHZ_URL="$2"; shift 2 ;;
-    --timeout) TIMEOUT_SECS="$2"; shift 2 ;;
+    --service)
+      [ $# -ge 2 ] || { echo "[kobo-api] ERROR: --service requires a value" >&2; exit 2; }
+      SERVICE_LABEL="$2"; shift 2 ;;
+    --healthz-url)
+      [ $# -ge 2 ] || { echo "[kobo-api] ERROR: --healthz-url requires a value" >&2; exit 2; }
+      HEALTHZ_URL="$2"; shift 2 ;;
+    --timeout)
+      [ $# -ge 2 ] || { echo "[kobo-api] ERROR: --timeout requires a value" >&2; exit 2; }
+      TIMEOUT_SECS="$2"; shift 2 ;;
     *) shift ;;
   esac
 done
+
+case "$TIMEOUT_SECS" in
+  ''|*[!0-9]*|0)
+    echo "[kobo-api] ERROR: --timeout must be a positive integer (got '${TIMEOUT_SECS}')" >&2
+    exit 2
+    ;;
+esac
 
 if [ "$(uname -s)" != "Darwin" ]; then
   echo "[kobo-api] Non-macOS host; skipping launchd restart for ${SERVICE_LABEL}."
@@ -36,7 +49,8 @@ launchctl kickstart -k "$TARGET"
 MAX_ATTEMPTS=$((TIMEOUT_SECS * 2))
 ATTEMPT=0
 while [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; do
-  CODE="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 1 --max-time 2 "$HEALTHZ_URL" || echo "000")"
+  CODE="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 1 --max-time 2 "$HEALTHZ_URL" 2>/dev/null || true)"
+  CODE="${CODE:-000}"
   if [ "$CODE" = "200" ]; then
     echo "[kobo-api] Healthcheck passed (${HEALTHZ_URL} -> HTTP 200)."
     exit 0
