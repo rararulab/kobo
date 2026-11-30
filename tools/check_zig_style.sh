@@ -18,19 +18,21 @@ test -f docs/ZIG_STANDARDS.md
 test -f .agents/skills/zig-0-16/SKILL.md
 test -f .agents/skills/zig-tiger-style/SKILL.md
 test -f src/core/limits.zig
-test -f src/core/transition.zig
+test -f src/core/ledger.zig
+test -f src/engine/blueprint.zig
+test -f src/runtime/store.zig
+test -f src/runtime/driver.zig
 test -f src/runtime/sandbox.zig
 test -f src/runtime/gateway.zig
-test -f src/engine/blueprint.zig
 test -f src/interface/cli.zig
 test -f src/tools/lint.zig
 test -f src/sim_test.zig
 
 echo "[style] 3. Verify always-on assertion density across core & engine"
 grep -q 'limits.assert' src/core/ledger.zig
-grep -q 'limits.assert' src/core/transition.zig
 grep -q 'limits.assert' src/engine/blueprint.zig
 grep -q 'limits.assert' src/engine/ops.zig
+grep -q 'limits.assert' src/engine/self_upgrade.zig
 
 echo "[style] 4. Cross-compile check for zero-libc Linux target (x86_64-linux)"
 zig build -Dtarget=x86_64-linux --prefix .zig-cache/linux-check

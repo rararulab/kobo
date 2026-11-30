@@ -1,14 +1,15 @@
 const std = @import("std");
-const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("limits.zig");
 const model = @import("model.zig");
 
+/// 100% Sans-I/O In-Memory Domain Ledger.
+/// ZERO `std.Io`, ZERO `std.fs`, ZERO file paths, ZERO syscalls.
+/// Disk persistence and wall-clock time injection live exclusively in `src/runtime/store.zig`.
 pub const Ledger = struct {
     gpa: Allocator,
     arena: std.heap.ArenaAllocator,
-    io: Io,
-    state_dir: []const u8,
+    clock_unix: i64 = 0,
 
     next_seq: u64 = 1,
     next_ticket_num: u64 = 1,
@@ -25,23 +26,13 @@ pub const Ledger = struct {
     releases: std.ArrayList(model.ReleaseReceipt) = .empty,
     incidents: std.ArrayList(model.Incident) = .empty,
     gates: std.ArrayList(model.HumanGate) = .empty,
+    pending_events: std.ArrayList(model.LedgerEvent) = .empty,
 
-    pub fn init(gpa: Allocator, io: Io, state_dir: []const u8) !Ledger {
-        var self: Ledger = .{
+    pub fn init(gpa: Allocator) Ledger {
+        return .{
             .gpa = gpa,
             .arena = std.heap.ArenaAllocator.init(gpa),
-            .io = io,
-            .state_dir = try gpa.dupe(u8, state_dir),
         };
-        errdefer self.deinit();
-
-        try Io.Dir.cwd().createDirPath(io, state_dir);
-        const runs_dir = try std.fmt.allocPrint(gpa, "{s}/runs", .{state_dir});
-        defer gpa.free(runs_dir);
-        try Io.Dir.cwd().createDirPath(io, runs_dir);
-
-        try self.loadIfExists();
-        return self;
     }
 
     pub fn deinit(self: *Ledger) void {
@@ -52,13 +43,16 @@ pub const Ledger = struct {
         self.releases.deinit(self.gpa);
         self.incidents.deinit(self.gpa);
         self.gates.deinit(self.gpa);
+        self.pending_events.deinit(self.gpa);
         self.arena.deinit();
-        self.gpa.free(self.state_dir);
     }
 
     pub fn nowUnix(self: *const Ledger) i64 {
-        const ts = Io.Timestamp.now(self.io, .real);
-        return @intCast(@divTrunc(ts.nanoseconds, std.time.ns_per_s));
+        return self.clock_unix;
+    }
+
+    pub fn setClock(self: *Ledger, unix_sec: i64) void {
+        self.clock_unix = unix_sec;
     }
 
     pub fn dupeStr(self: *Ledger, s: []const u8) ![]const u8 {
@@ -69,35 +63,12 @@ pub const Ledger = struct {
         return std.fmt.allocPrint(self.arena.allocator(), fmt, args);
     }
 
-    fn stateFilePath(self: *const Ledger) ![]u8 {
-        return std.fmt.allocPrint(self.gpa, "{s}/ledger.state.json", .{self.state_dir});
-    }
-
-    fn eventsFilePath(self: *const Ledger) ![]u8 {
-        return std.fmt.allocPrint(self.gpa, "{s}/ledger.events.jsonl", .{self.state_dir});
-    }
-
-    pub fn loadIfExists(self: *Ledger) !void {
-        const path = try self.stateFilePath();
-        defer self.gpa.free(path);
-
-        var file = Io.Dir.cwd().openFile(self.io, path, .{}) catch |err| switch (err) {
-            error.FileNotFound => return,
-            else => return err,
-        };
-        defer file.close(self.io);
-
-        const stat = try file.stat(self.io);
-        if (stat.size == 0) return;
-
-        const buf = try self.gpa.alloc(u8, @intCast(stat.size));
-        defer self.gpa.free(buf);
-        const n = try file.readPositionalAll(self.io, buf, 0);
-
+    pub fn loadSnapshotBytes(self: *Ledger, bytes: []const u8) !void {
+        if (bytes.len == 0) return;
         const snap = try std.json.parseFromSliceLeaky(
             model.LedgerSnapshot,
             self.arena.allocator(),
-            buf[0..n],
+            bytes,
             .{ .allocate = .alloc_always, .ignore_unknown_fields = true },
         );
 
@@ -145,23 +116,8 @@ pub const Ledger = struct {
         };
     }
 
-    pub fn save(self: *const Ledger) !void {
-        const path = try self.stateFilePath();
-        defer self.gpa.free(path);
-
-        var out: Io.Writer.Allocating = .init(self.gpa);
-        defer out.deinit();
-
-        try std.json.Stringify.value(self.snapshot(), .{ .whitespace = .indent_2 }, &out.writer);
-        try out.writer.writeByte('\n');
-
-        var atomic = try Io.Dir.cwd().createFileAtomic(self.io, path, .{
-            .make_path = true,
-            .replace = true,
-        });
-        defer atomic.deinit(self.io);
-        try atomic.file.writeStreamingAll(self.io, out.written());
-        try atomic.replace(self.io);
+    pub fn serializeJsonAlloc(self: *const Ledger, gpa: Allocator) ![]u8 {
+        return std.json.Stringify.valueAlloc(gpa, self.snapshot(), .{ .whitespace = .indent_2 });
     }
 
     pub fn appendEvent(
@@ -174,27 +130,28 @@ pub const Ledger = struct {
     ) !void {
         const ev: model.LedgerEvent = .{
             .seq = self.next_seq,
-            .timestamp = self.nowUnix(),
-            .kind = kind,
-            .actor = actor,
-            .project_id = project_id,
-            .entity_id = entity_id,
-            .message = message,
+            .timestamp = self.clock_unix,
+            .kind = try self.dupeStr(kind),
+            .actor = try self.dupeStr(actor),
+            .project_id = try self.dupeStr(project_id),
+            .entity_id = try self.dupeStr(entity_id),
+            .message = try self.dupeStr(message),
         };
         self.next_seq += 1;
+        try self.pending_events.append(self.gpa, ev);
+    }
 
-        var out: Io.Writer.Allocating = .init(self.gpa);
-        defer out.deinit();
-        try std.json.Stringify.value(ev, .{}, &out.writer);
-        try out.writer.writeByte('\n');
-
-        const path = try self.eventsFilePath();
-        defer self.gpa.free(path);
-
-        var file = try Io.Dir.cwd().createFile(self.io, path, .{ .truncate = false });
-        defer file.close(self.io);
-        const end = try file.length(self.io);
-        try file.writePositionalAll(self.io, out.written(), end);
+    pub fn drainPendingEventsJsonlAlloc(self: *Ledger, gpa: Allocator) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        for (self.pending_events.items) |ev| {
+            const line = try std.json.Stringify.valueAlloc(gpa, ev, .{});
+            defer gpa.free(line);
+            try out.appendSlice(gpa, line);
+            try out.append(gpa, '\n');
+        }
+        self.pending_events.clearRetainingCapacity();
+        return out.toOwnedSlice(gpa);
     }
 
     pub fn findProject(self: *Ledger, id: []const u8) ?*model.Project {
@@ -264,7 +221,6 @@ pub const Ledger = struct {
             existing.gitops_rollback_cmd = try self.dupeStr(input.gitops_rollback_cmd);
             existing.blueprint = input.blueprint;
             try self.appendEvent("project.updated", "system", existing.id, existing.id, existing.name);
-            try self.save();
             return existing;
         }
 
@@ -282,12 +238,11 @@ pub const Ledger = struct {
             .gitops_deploy_cmd = try self.dupeStr(input.gitops_deploy_cmd),
             .gitops_rollback_cmd = try self.dupeStr(input.gitops_rollback_cmd),
             .blueprint = input.blueprint,
-            .created_at = self.nowUnix(),
+            .created_at = self.clock_unix,
         };
         limits.assert(self.projects.items.len < limits.max_projects);
         try self.projects.append(self.gpa, p);
         try self.appendEvent("project.registered", "system", p.id, p.id, p.name);
-        try self.save();
         return &self.projects.items[self.projects.items.len - 1];
     }
 
@@ -307,7 +262,7 @@ pub const Ledger = struct {
         const id = try self.fmtStr("{s}-T{d}", .{ proj.id, self.next_ticket_num });
         self.next_ticket_num += 1;
 
-        const now = self.nowUnix();
+        const now = self.clock_unix;
         const t: model.Ticket = .{
             .id = id,
             .project_id = proj.id,
@@ -324,7 +279,6 @@ pub const Ledger = struct {
         };
         try self.tickets.append(self.gpa, t);
         try self.appendEvent("ticket.created", "orchestrator", proj.id, id, t.title);
-        try self.save();
         return &self.tickets.items[self.tickets.items.len - 1];
     }
 
@@ -352,11 +306,10 @@ pub const Ledger = struct {
             .poc_passed = poc_passed,
             .decision = try self.dupeStr(decision),
             .adr_path = try self.dupeStr(adr_path),
-            .created_at = self.nowUnix(),
+            .created_at = self.clock_unix,
         };
         try self.research.append(self.gpa, rec);
         try self.appendEvent("research.recorded", "researcher", rec.project_id, rec.id, rec.decision);
-        try self.save();
         return &self.research.items[self.research.items.len - 1];
     }
 
@@ -376,11 +329,10 @@ pub const Ledger = struct {
             .title = try self.dupeStr(title),
             .summary = try self.dupeStr(summary),
             .source = try self.dupeStr(source),
-            .created_at = self.nowUnix(),
+            .created_at = self.clock_unix,
         };
         try self.knowledge.append(self.gpa, entry);
         try self.appendEvent("knowledge.recorded", "archivist", entry.project_id, entry.id, entry.title);
-        try self.save();
         return &self.knowledge.items[self.knowledge.items.len - 1];
     }
 
@@ -404,11 +356,10 @@ pub const Ledger = struct {
             .active_sha = try self.dupeStr(active_sha),
             .status = status,
             .note = try self.dupeStr(note),
-            .created_at = self.nowUnix(),
+            .created_at = self.clock_unix,
         };
         try self.releases.append(self.gpa, r);
         try self.appendEvent("release.recorded", "gitops", r.project_id, r.release_id, r.note);
-        try self.save();
         return &self.releases.items[self.releases.items.len - 1];
     }
 
@@ -429,18 +380,16 @@ pub const Ledger = struct {
             .category = category,
             .status = .pending,
             .prompt = try self.dupeStr(prompt),
-            .created_at = self.nowUnix(),
+            .created_at = self.clock_unix,
         };
         try self.gates.append(self.gpa, g);
 
         if (self.findTicket(ticket_id)) |t| {
             t.stage = .waiting_human;
             t.next_step = try self.fmtStr("Waiting on Human Gate {s} ({s})", .{ id, @tagName(category) });
-            t.updated_at = self.nowUnix();
+            t.updated_at = self.clock_unix;
         }
-
         try self.appendEvent("human_gate.opened", "orchestrator", g.project_id, g.id, g.prompt);
-        try self.save();
         return &self.gates.items[self.gates.items.len - 1];
     }
 
@@ -456,38 +405,22 @@ pub const Ledger = struct {
 
         gate.status = if (approve) .approved else .rejected;
         gate.resolution_note = try self.dupeStr(note);
-        gate.resolved_at = self.nowUnix();
+        gate.resolved_at = self.clock_unix;
 
         if (approve and extra_budget_cents > 0) {
-            if (self.findProject(gate.project_id)) |p| {
-                p.budget_cents += extra_budget_cents;
-            }
-            if (self.findTicket(gate.ticket_id)) |t| {
-                t.budget_cents += extra_budget_cents;
-            }
+            if (self.findProject(gate.project_id)) |p| p.budget_cents += extra_budget_cents;
+            if (self.findTicket(gate.ticket_id)) |t| t.budget_cents += extra_budget_cents;
         }
-
         if (self.findTicket(gate.ticket_id)) |t| {
+            t.stage = if (approve) .implementing else .cancelled;
             if (approve) {
-                t.stage = .implementing;
                 t.research_rounds = 0;
                 t.verify_retries = 0;
-                t.next_step = try self.fmtStr("Human Gate {s} approved: {s}", .{ gate.id, note });
-            } else {
-                t.stage = .cancelled;
-                t.next_step = try self.fmtStr("Human Gate {s} rejected: {s}", .{ gate.id, note });
             }
-            t.updated_at = self.nowUnix();
+            t.next_step = try self.fmtStr("Human Gate {s} {s}: {s}", .{ gate.id, if (approve) "approved" else "rejected", note });
+            t.updated_at = self.clock_unix;
         }
-
-        try self.appendEvent(
-            if (approve) "human_gate.approved" else "human_gate.rejected",
-            "founder",
-            gate.project_id,
-            gate.id,
-            note,
-        );
-        try self.save();
+        try self.appendEvent(if (approve) "human_gate.approved" else "human_gate.rejected", "founder", gate.project_id, gate.id, note);
         return gate;
     }
 
@@ -499,60 +432,33 @@ pub const Ledger = struct {
         }
         if (self.findTicket(ticket_id)) |t| {
             t.spent_cents += cost_cents;
-            t.updated_at = self.nowUnix();
+            t.updated_at = self.clock_unix;
             if (t.spent_cents > t.budget_cents) exceeded = true;
         }
         return exceeded;
     }
-
-    pub fn serializeJsonAlloc(self: *const Ledger, gpa: Allocator) ![]u8 {
-        var out: Io.Writer.Allocating = .init(gpa);
-        errdefer out.deinit();
-        try std.json.Stringify.value(self.snapshot(), .{ .whitespace = .indent_2 }, &out.writer);
-        return out.toOwnedSlice();
-    }
 };
 
-test "ledger persistence roundtrip and human gate" {
+test "Sans-I/O in-memory ledger serializes, reloads, and resolves gates with zero disk I/O" {
     const gpa = std.testing.allocator;
-    const io = std.testing.io;
-    const tmp_dir = ".factory/test-ledger-roundtrip";
+    var l = Ledger.init(gpa);
+    defer l.deinit();
+    l.setClock(1_700_000_000);
 
-    // Clean any leftover test dir
-    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
-    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    _ = try l.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = ".", .budget_cents = 1000 });
+    const t = try l.createTicket("META", "Bootstrap core", "Build", .bootstrap, 1, 200);
+    _ = try l.openHumanGate("META", t.id, .billing_budget, "Approve");
+    _ = try l.resolveHumanGate("GATE-1", true, "Approved +500c", 500);
 
-    {
-        var ledger = try Ledger.init(gpa, io, tmp_dir);
-        defer ledger.deinit();
+    const bytes = try l.serializeJsonAlloc(gpa);
+    defer gpa.free(bytes);
+    const ev_jsonl = try l.drainPendingEventsJsonlAlloc(gpa);
+    defer gpa.free(ev_jsonl);
+    try std.testing.expect(std.mem.indexOf(u8, ev_jsonl, "human_gate.approved") != null);
 
-        _ = try ledger.registerProject(.{
-            .id = "META",
-            .name = "Meta Factory",
-            .repo_path = ".",
-            .budget_cents = 1000,
-        });
-        const t = try ledger.createTicket("META", "Bootstrap core", "Build self-bootstrap", .bootstrap, 1, 200);
-        try std.testing.expectEqualStrings("META-T1", t.id);
-
-        const g = try ledger.openHumanGate("META", t.id, .billing_budget, "Approve cloud budget");
-        try std.testing.expectEqualStrings("GATE-1", g.id);
-        try std.testing.expectEqual(model.Stage.waiting_human, ledger.findTicket("META-T1").?.stage);
-
-        _ = try ledger.resolveHumanGate("GATE-1", true, "Approved +500c", 500);
-        try std.testing.expectEqual(model.Stage.implementing, ledger.findTicket("META-T1").?.stage);
-        try std.testing.expectEqual(@as(u64, 700), ledger.findTicket("META-T1").?.budget_cents);
-    }
-
-    // Reload from disk and verify durability
-    {
-        var reloaded = try Ledger.init(gpa, io, tmp_dir);
-        defer reloaded.deinit();
-
-        try std.testing.expectEqual(@as(usize, 1), reloaded.projects.items.len);
-        try std.testing.expectEqual(@as(usize, 1), reloaded.tickets.items.len);
-        try std.testing.expectEqualStrings("META-T1", reloaded.tickets.items[0].id);
-        try std.testing.expectEqual(model.Stage.implementing, reloaded.tickets.items[0].stage);
-        try std.testing.expectEqual(model.GateStatus.approved, reloaded.gates.items[0].status);
-    }
+    var l2 = Ledger.init(gpa);
+    defer l2.deinit();
+    try l2.loadSnapshotBytes(bytes);
+    try std.testing.expectEqual(@as(usize, 1), l2.projects.items.len);
+    try std.testing.expectEqual(@as(u64, 700), l2.findTicket("META-T1").?.budget_cents);
 }

@@ -1,15 +1,11 @@
 const std = @import("std");
-const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const limits = @import("../core/limits.zig");
-const machines = @import("../core/machines.zig");
+const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
 const ops = @import("ops.zig");
 
-/// Thin I/O Shell connecting GitHub Actions CI status (`gh run list --json`)
-/// to Kobo's Sans-I/O `core/machines.decideCiRun` and Day-2 Ops incident pipeline.
-/// Enables Kobo to automatically detect red CI on `main`, block self-upgrade,
-/// deduplicate repeated polls, and open a high-priority fix ticket.
+/// 100% Sans-I/O GitHub Actions CI Failure Decision & Ledger Sync Engine.
+/// ZERO `std.Io`, ZERO subprocesses (`gh` execution lives in `src/runtime/driver.zig`).
 pub const GhRun = struct {
     databaseId: u64 = 0,
     workflowName: []const u8 = "",
@@ -19,6 +15,12 @@ pub const GhRun = struct {
     url: []const u8 = "",
 };
 
+pub const CiDecision = struct {
+    should_alert: bool,
+    severity: model.Severity,
+    blocks_self_upgrade: bool,
+};
+
 pub const CiSyncSummary = struct {
     runs_checked: u32 = 0,
     failures_detected: u32 = 0,
@@ -26,23 +28,25 @@ pub const CiSyncSummary = struct {
     main_ci_red: bool = false,
 };
 
-pub fn syncGitHubCi(
-    l: *ledger_mod.Ledger,
-    project_id: []const u8,
-    repo_slug: ?[]const u8,
-    override_json: ?[]const u8,
-) !CiSyncSummary {
-    limits.assert(project_id.len > 0);
-    const raw_json = try fetchRunsJson(l.gpa, l.io, repo_slug, override_json);
-    defer l.gpa.free(raw_json);
+pub fn decideCiRun(branch: []const u8, conclusion: []const u8) CiDecision {
+    const is_failed = std.mem.eql(u8, conclusion, "failure") or std.mem.eql(u8, conclusion, "timed_out");
+    if (!is_failed) return .{ .should_alert = false, .severity = .p2, .blocks_self_upgrade = false };
+    const is_main = std.mem.eql(u8, branch, "main") or std.mem.eql(u8, branch, "master");
+    return .{
+        .should_alert = true,
+        .severity = if (is_main) .p0 else .p1,
+        .blocks_self_upgrade = is_main,
+    };
+}
 
+pub fn applyCiRunsJson(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: []const u8) !CiSyncSummary {
     var parsed = std.json.parseFromSlice([]const GhRun, l.gpa, raw_json, .{ .ignore_unknown_fields = true }) catch return error.InvalidCiJson;
     defer parsed.deinit();
 
     var sum: CiSyncSummary = .{};
     for (parsed.value) |run| {
         sum.runs_checked += 1;
-        const dec = machines.decideCiRun(run.headBranch, run.conclusion);
+        const dec = decideCiRun(run.headBranch, run.conclusion);
         if (!dec.should_alert) continue;
         sum.failures_detected += 1;
         if (dec.blocks_self_upgrade) sum.main_ci_red = true;
@@ -53,47 +57,23 @@ pub fn syncGitHubCi(
         const msg = try std.fmt.allocPrint(l.gpa, "GitHub Actions CI failed on {s} ({s}): {s}", .{ run.headBranch, run.workflowName, run.url });
         defer l.gpa.free(msg);
 
-        const res = try ops.ingestAlert(l, .{
+        const alert: ops.AlertInput = .{
             .project_id = project_id,
             .fingerprint = fp,
             .release_sha = sha,
             .severity = dec.severity,
             .summary = msg,
-        });
+        };
+        const plan = try ops.beginAlert(l, alert);
+        const res = try ops.finalizeAlert(l, alert, plan, false);
         if (!res.deduplicated) sum.incidents_opened += 1;
     }
     return sum;
 }
 
-fn fetchRunsJson(gpa: Allocator, io: Io, repo_slug: ?[]const u8, override_json: ?[]const u8) ![]u8 {
-    if (override_json) |raw| return gpa.dupe(u8, raw);
-
-    var argv: std.ArrayList([]const u8) = .empty;
-    defer argv.deinit(gpa);
-    try argv.appendSlice(gpa, &.{ "gh", "run", "list", "--limit", "5", "--json", "databaseId,workflowName,headSha,headBranch,conclusion,url" });
-    if (repo_slug) |slug| {
-        if (slug.len > 0) try argv.appendSlice(gpa, &.{ "-R", slug });
-    }
-
-    const res = try std.process.run(gpa, io, .{ .argv = argv.items });
-    defer gpa.free(res.stderr);
-    errdefer gpa.free(res.stdout);
-    const ok = switch (res.term) {
-        .exited => |c| c == 0,
-        else => false,
-    };
-    if (!ok) return error.GhCliFailed;
-    return res.stdout;
-}
-
-test "syncGitHubCi detects failed main CI, opens deduplicated incident, and flags main_ci_red" {
+test "Sans-I/O ci_watch detects failed main CI, deduplicates polls, and blocks self-upgrade" {
     const gpa = std.testing.allocator;
-    const io = std.testing.io;
-    const tmp_dir = ".factory/test-ci-watch";
-    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
-    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
-
-    var l = try ledger_mod.Ledger.init(gpa, io, tmp_dir);
+    var l = ledger_mod.Ledger.init(gpa);
     defer l.deinit();
     _ = try l.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." });
 
@@ -104,13 +84,8 @@ test "syncGitHubCi detects failed main CI, opens deduplicated incident, and flag
         \\]
     ;
 
-    const s1 = try syncGitHubCi(&l, "META", "rararulab/kobo", sample);
-    try std.testing.expect(s1.main_ci_red);
-    try std.testing.expectEqual(@as(u32, 1), s1.failures_detected);
-    try std.testing.expectEqual(@as(u32, 1), s1.incidents_opened);
-
-    // Second poll on same failing SHA deduplicates instead of spamming duplicate tickets
-    const s2 = try syncGitHubCi(&l, "META", "rararulab/kobo", sample);
-    try std.testing.expect(s2.main_ci_red);
-    try std.testing.expectEqual(@as(u32, 0), s2.incidents_opened);
+    const s1 = try applyCiRunsJson(&l, "META", sample);
+    try std.testing.expect(s1.main_ci_red and s1.failures_detected == 1 and s1.incidents_opened == 1);
+    const s2 = try applyCiRunsJson(&l, "META", sample);
+    try std.testing.expect(s2.main_ci_red and s2.incidents_opened == 0);
 }

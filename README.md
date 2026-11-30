@@ -31,15 +31,15 @@ zig build && zig build check
 ./zig-out/bin/kobo daemon --interval 300 --out ~/Library/LaunchAgents/com.rararulab.kobo.plist
 ```
 
-## Strict 4-Layer Acyclic Architecture (`interface -> engine -> runtime -> core`)
+## Strict 4-Layer Sans-I/O Architecture (`interface -> runtime -> engine -> core`)
 
-Mechanically enforced by our compiler-grade Zig AST linter ([src/tools/lint.zig](src/tools/lint.zig)) on every `zig build check`:
+Mechanically enforced by our compiler-grade Zig AST linter ([src/tools/lint.zig](src/tools/lint.zig)) on every `zig build check` — **100% of `src/core/` and `src/engine/` are Zero-I/O (Sans-I/O)** (`std.Io`/`std.fs`/`std.process`/`std.posix`/`std.Thread`/`std.c` forbidden by AST Rule #9):
 
-- **`src/core/`**: `limits.zig` (hard bounds + always-on `limits.assert`), `model.zig` (zero `usize` wire types), `transition.zig` (pure Push-I/O state machine + SHA pinning), `ledger.zig` (event-sourced JSONL + atomic snapshot).
-- **`src/runtime/`**: `runner.zig` (subprocess receipts), `sandbox.zig` (`docker`/`k8s`/`seatbelt` drivers + `git clone --no-hardlinks` + Seatbelt kernel read-denial on hidden holdouts), `worktree.zig`, `gateway.zig` (multi-agent router for `agy`/`gemini`/`codex`/`claude`/`goose` + optional `yetone/magpie` LLM proxy bridge).
-- **`src/engine/`**: `blueprint.zig` (stage orchestrator), `acceptance.zig` (protected-path diff guard + external isolated holdouts + Red-Green falsification), `planner.zig` (requirement decomposer + hidden acceptance generator), `scheduler.zig` (parallel coding pool + serialized heavy verify slot), `research.zig` (`Research-to-Unblock` PoC + ADR), `ops.zig` (P0 auto-rollback + regression holdout ratchet), `audit.zig` (nightly postmortem + 3-strikes graduation), `self_upgrade.zig` (A/B dual-slot binary canary + 2-failure freeze breaker), `templates.zig` (Zig/Rust/Go/TS Quality Packs), `bootstrap.zig`.
-- **`src/interface/`**: `args.zig` (`ArgView`), `cli.zig` (`StaticStringMap` subcommand table), `http_server.zig` (`std.http.Server` + declarative routes + Bearer auth + mobile gate UI), `mcp.zig` (JSON-RPC 2.0 stdio MCP server).
-- **`src/tools/lint.zig` & `src/sim_test.zig`**: AST architectural gate (`<= 75` lines/fn, `<= 600` lines/file, acyclic DAG, TigerBeetle `DeadFilesDetector`) and seeded deterministic simulation test.
+- **`src/core/` (100% Sans-I/O)**: `limits.zig` (hard bounds + always-on `limits.assert`), `model.zig` (zero `usize` wire types), `ledger.zig` (pure in-memory ledger + byte serialization).
+- **`src/engine/` (100% Sans-I/O)**: `blueprint.zig` (effect-emitting state machine + SHA pinning), `scheduler.zig` (`ScheduleQueue`), `acceptance.zig` (tamper guard + Red-Green verdict), `ops.zig` (alert dedup + P0 rollback state machine), `planner.zig` (JSON plan + hidden holdout specs), `research.zig` (ADR formatter), `audit.zig` (`AuditMachine` 3-strikes graduation), `self_upgrade.zig` (`SelfUpgradeMachine` A/B freeze breaker), `ci_watch.zig` (CI failure decisions), `templates.zig` (virtual Quality Pack manifests).
+- **`src/runtime/` (The ONLY Imperative I/O Shell)**: `store.zig` (atomic disk snapshots + JSONL flushing), `driver.zig` (effect executor), `lifecycle.zig` (audit/CI/self-upgrade/templates/bootstrap I/O), `pool.zig` (multi-threaded worker pool + `verify_mutex`), `holdout_io.zig` (isolated holdouts + git diff/Red-Green replay), `sandbox.zig` (`docker`/`k8s`/`seatbelt`), `gateway.zig` (`agy`/`gemini`/`codex`/`claude` + Magpie bridge), `runner.zig`, `worktree.zig`.
+- **`src/interface/`**: `args.zig`, `cli.zig` (`StaticStringMap`), `http_server.zig` (`std.http.Server` + declarative routes + Bearer auth), `mcp.zig` (JSON-RPC 2.0 stdio MCP server).
+- **`src/tools/lint.zig` & `src/sim_test.zig`**: 10-rule AST architectural gate + 2,000-event **100% Zero-I/O Full-Stack DST** across `core/` + `engine/` including in-memory crash-reload roundtrips.
 
 ## Governance & Living Docs
 

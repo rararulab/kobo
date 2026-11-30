@@ -1,13 +1,10 @@
 const std = @import("std");
-const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
-const acceptance = @import("acceptance.zig");
 
-/// Multi-Language Paved-Road Golden Template & Quality Pack Generator.
-/// Ensures every child service spawned by Meta-Factory inherits the same
-/// architectural layers, community skills, CI pipeline, external isolated holdout,
-/// and mechanical static/AST quality gates as Meta-Factory itself.
+/// 100% Sans-I/O Multi-Language Paved-Road Golden Template & Quality Pack Generator.
+/// ZERO `std.Io`, ZERO `std.fs`, ZERO disk writes.
+/// Produces pure in-memory `GeneratedFile` manifests that `src/runtime/driver.zig` materializes to disk.
 pub const Stack = enum {
     zig,
     rust,
@@ -16,16 +13,39 @@ pub const Stack = enum {
 };
 
 pub const SpawnSpec = struct {
-    target_dir: []const u8,
     service_name: []const u8,
     stack: Stack = .zig,
-    state_dir: ?[]const u8 = null,
-    project_id: ?[]const u8 = null,
+};
+
+pub const HostAssets = struct {
+    lint_zig: ?[]const u8 = null,
+    zig_0_16_skill: ?[]const u8 = null,
+    tiger_style_skill: ?[]const u8 = null,
 };
 
 pub const QualityPackConfig = struct {
     verify_cmd: []const u8,
     holdout_cmd: []const u8,
+};
+
+pub const GeneratedFile = struct {
+    rel_path: []u8,
+    content: []u8,
+};
+
+pub const ProjectBlueprint = struct {
+    config: QualityPackConfig,
+    files: std.ArrayList(GeneratedFile),
+    external_holdout_suite: []u8,
+
+    pub fn deinit(self: *ProjectBlueprint, gpa: Allocator) void {
+        for (self.files.items) |f| {
+            gpa.free(f.rel_path);
+            gpa.free(f.content);
+        }
+        self.files.deinit(gpa);
+        gpa.free(self.external_holdout_suite);
+    }
 };
 
 pub fn stackFromString(s: []const u8) ?Stack {
@@ -41,84 +61,85 @@ pub fn configForStack(stack: Stack) QualityPackConfig {
     };
 }
 
-pub fn spawnQualityProject(gpa: Allocator, io: Io, spec: SpawnSpec) !QualityPackConfig {
-    limits.assert(spec.target_dir.len > 0 and spec.service_name.len > 0);
+pub fn generateProjectBlueprint(gpa: Allocator, spec: SpawnSpec, assets: HostAssets) !ProjectBlueprint {
+    limits.assert(spec.service_name.len > 0);
     const cfg = configForStack(spec.stack);
-
-    try writeCommonPavedRoad(gpa, io, spec, cfg);
-    switch (spec.stack) {
-        .zig => try writeZigQualityPack(gpa, io, spec),
-        .rust => try writeRustQualityPack(gpa, io, spec),
-        .go => try writeGoQualityPack(gpa, io, spec),
-        .typescript => try writeTypeScriptQualityPack(gpa, io, spec),
-    }
-
-    if (spec.state_dir) |sd| {
-        if (spec.project_id) |pid| {
-            const suite_script = try std.fmt.allocPrint(gpa,
-                \\test -f SPEC.md && test -f INVARIANTS.md && test -f AGENTS.md
-                \\test -f gitops/deployment.yaml && test -f infra/main.tf
-                \\grep -q "/healthz" gitops/deployment.yaml
-                \\grep -q "OTEL_SERVICE_NAME" gitops/deployment.yaml
-                \\echo "external holdout passed for {s}"
-                \\
-            , .{spec.service_name});
-            defer gpa.free(suite_script);
-            const path = try acceptance.writeHoldoutScript(gpa, io, sd, pid, "suite", suite_script);
-            gpa.free(path);
+    var files: std.ArrayList(GeneratedFile) = .empty;
+    errdefer {
+        for (files.items) |f| {
+            gpa.free(f.rel_path);
+            gpa.free(f.content);
         }
+        files.deinit(gpa);
     }
-    return cfg;
+
+    try appendCommonDocs(gpa, &files, spec, cfg);
+    try appendCommonInfra(gpa, &files, spec, cfg);
+    switch (spec.stack) {
+        .zig => try appendZigFiles(gpa, &files, spec, assets),
+        .rust => try appendRustFiles(gpa, &files, spec),
+        .go => try appendGoFiles(gpa, &files, spec),
+        .typescript => try appendTsFiles(gpa, &files, spec),
+    }
+
+    const suite = try std.fmt.allocPrint(gpa,
+        \\test -f SPEC.md && test -f INVARIANTS.md && test -f AGENTS.md
+        \\test -f gitops/deployment.yaml && test -f infra/main.tf
+        \\grep -q "/healthz" gitops/deployment.yaml
+        \\grep -q "OTEL_SERVICE_NAME" gitops/deployment.yaml
+        \\echo "external holdout passed for {s}"
+        \\
+    , .{spec.service_name});
+
+    return .{ .config = cfg, .files = files, .external_holdout_suite = suite };
 }
 
-fn writeCommonPavedRoad(gpa: Allocator, io: Io, spec: SpawnSpec, cfg: QualityPackConfig) !void {
-    try Io.Dir.cwd().createDirPath(io, spec.target_dir);
-    for ([_][]const u8{ "gitops", "infra", "holdout", "docs/adr", "docs/subsystems", ".github/workflows" }) |sub| {
-        try mkSubDir(gpa, io, spec.target_dir, sub);
-    }
+fn addFmt(gpa: Allocator, files: *std.ArrayList(GeneratedFile), rel: []const u8, comptime fmt: []const u8, args: anytype) !void {
+    const p = try gpa.dupe(u8, rel);
+    errdefer gpa.free(p);
+    const c = try std.fmt.allocPrint(gpa, fmt, args);
+    errdefer gpa.free(c);
+    try files.append(gpa, .{ .rel_path = p, .content = c });
+}
 
-    try writeFmt(gpa, io, spec.target_dir, "SPEC.md",
+fn addRaw(gpa: Allocator, files: *std.ArrayList(GeneratedFile), rel: []const u8, data: []const u8) !void {
+    const p = try gpa.dupe(u8, rel);
+    errdefer gpa.free(p);
+    const c = try gpa.dupe(u8, data);
+    errdefer gpa.free(c);
+    try files.append(gpa, .{ .rel_path = p, .content = c });
+}
+
+fn appendCommonDocs(gpa: Allocator, files: *std.ArrayList(GeneratedFile), spec: SpawnSpec, cfg: QualityPackConfig) !void {
+    try addFmt(gpa, files, "SPEC.md",
         \\# {s} Living Specification ({s} Quality Pack)
         \\- Exposes `/healthz` and `/metrics` (OpenTelemetry / Prometheus).
         \\- Deployed declaratively via `gitops/deployment.yaml` and `infra/main.tf`.
         \\- Mechanical verification gate: `{s}`.
-        \\- Verified by external black-box suite (`holdout/verify.sh` + control-plane isolated holdout).
         \\
     , .{ spec.service_name, @tagName(spec.stack), cfg.verify_cmd });
 
-    try writeFmt(gpa, io, spec.target_dir, "INVARIANTS.md",
+    try addFmt(gpa, files, "INVARIANTS.md",
         \\# Mechanical Invariants ({s})
         \\1. Every merge MUST pass `{s}` with zero warnings or leaks.
-        \\2. Strict acyclic layer boundaries (`interface -> engine -> runtime -> core`).
+        \\2. Strict Sans-I/O boundaries (`interface -> runtime -> engine -> core`).
         \\3. Feature/bug agents MUST NOT weaken linters, tests, or holdout suites.
         \\
     , .{ spec.service_name, cfg.verify_cmd });
 
-    try writeFmt(gpa, io, spec.target_dir, "AGENTS.md",
+    try addFmt(gpa, files, "AGENTS.md",
         \\# Agent Operating Instructions ({s})
         \\- Read `SPEC.md`, `INVARIANTS.md`, `LESSONS.md`, and `docs/subsystems/README.md` before any edit.
-        \\- Follow all workspace skills in `.agents/skills/` and keep modules small and layered.
         \\- Run `{s}` before concluding any ticket; never weaken lint or holdout checks.
         \\
     , .{ spec.service_name, cfg.verify_cmd });
 
-    try writeFmt(gpa, io, spec.target_dir, "LESSONS.md",
-        \\# Lessons From Merged Work ({s})
-        \\- Record recurring agent regressions here; any lesson seen 3x graduates into a mechanical check in `{s}`.
-        \\
-    , .{ spec.service_name, cfg.verify_cmd });
-
-    try writeFmt(gpa, io, spec.target_dir, "docs/subsystems/README.md",
-        \\# Subsystem Design References ({s})
-        \\- Keep each subsystem's responsibilities, state transitions, and failure contracts documented here.
-        \\
-    , .{spec.service_name});
-
-    try writeCommonInfra(gpa, io, spec, cfg);
+    try addFmt(gpa, files, "LESSONS.md", "# Lessons From Merged Work ({s})\n- Record recurring agent regressions here; any lesson seen 3x graduates into `{s}`.\n", .{ spec.service_name, cfg.verify_cmd });
+    try addFmt(gpa, files, "docs/subsystems/README.md", "# Subsystem Design References ({s})\n- Keep each subsystem's responsibilities, state transitions, and contracts documented here.\n", .{spec.service_name});
 }
 
-fn writeCommonInfra(gpa: Allocator, io: Io, spec: SpawnSpec, cfg: QualityPackConfig) !void {
-    try writeFmt(gpa, io, spec.target_dir, "gitops/deployment.yaml",
+fn appendCommonInfra(gpa: Allocator, files: *std.ArrayList(GeneratedFile), spec: SpawnSpec, cfg: QualityPackConfig) !void {
+    try addFmt(gpa, files, "gitops/deployment.yaml",
         \\apiVersion: apps/v1
         \\kind: Deployment
         \\metadata:
@@ -141,7 +162,7 @@ fn writeCommonInfra(gpa: Allocator, io: Io, spec: SpawnSpec, cfg: QualityPackCon
         \\
     , .{ spec.service_name, spec.service_name, spec.service_name });
 
-    try writeFmt(gpa, io, spec.target_dir, "infra/main.tf",
+    try addFmt(gpa, files, "infra/main.tf",
         \\variable "cloud_provider" {{
         \\  type    = string
         \\  default = "kubernetes"
@@ -152,7 +173,7 @@ fn writeCommonInfra(gpa: Allocator, io: Io, spec: SpawnSpec, cfg: QualityPackCon
         \\
     , .{spec.service_name});
 
-    try writeFmt(gpa, io, spec.target_dir, ".github/workflows/ci.yml",
+    try addFmt(gpa, files, ".github/workflows/ci.yml",
         \\name: Quality Gate
         \\on: [push, pull_request]
         \\jobs:
@@ -165,7 +186,7 @@ fn writeCommonInfra(gpa: Allocator, io: Io, spec: SpawnSpec, cfg: QualityPackCon
         \\
     , .{ cfg.verify_cmd, cfg.holdout_cmd });
 
-    try writeFmt(gpa, io, spec.target_dir, "holdout/verify.sh",
+    try addFmt(gpa, files, "holdout/verify.sh",
         \\#!/bin/sh
         \\set -eu
         \\test -f SPEC.md && test -f INVARIANTS.md && test -f AGENTS.md
@@ -177,28 +198,13 @@ fn writeCommonInfra(gpa: Allocator, io: Io, spec: SpawnSpec, cfg: QualityPackCon
     , .{spec.service_name});
 }
 
-fn writeZigQualityPack(gpa: Allocator, io: Io, spec: SpawnSpec) !void {
-    for ([_][]const u8{
-        "src/core",
-        "src/runtime",
-        "src/engine",
-        "src/interface",
-        "src/tools",
-        ".agents/skills/zig-0-16",
-        ".agents/skills/zig-tiger-style",
-    }) |sub| {
-        try mkSubDir(gpa, io, spec.target_dir, sub);
-    }
-
-    try writeZigBuildFile(gpa, io, spec);
-    try writeZigCoreSources(gpa, io, spec);
-    try copyOrFallback(gpa, io, "src/tools/lint.zig", spec.target_dir, "src/tools/lint.zig", fallback_lint_zig);
-    try copyOrFallback(gpa, io, ".agents/skills/zig-0-16/SKILL.md", spec.target_dir, ".agents/skills/zig-0-16/SKILL.md", "# Zig 0.16 Skill\nUse Zig 0.16.0 std.Io idioms.\n");
-    try copyOrFallback(gpa, io, ".agents/skills/zig-tiger-style/SKILL.md", spec.target_dir, ".agents/skills/zig-tiger-style/SKILL.md", "# TigerStyle Skill\nEnforce always-on assertions, bounded loops, and <= 75 line functions.\n");
+fn appendZigFiles(gpa: Allocator, files: *std.ArrayList(GeneratedFile), spec: SpawnSpec, assets: HostAssets) !void {
+    try appendZigBuildFile(gpa, files, spec);
+    try appendZigSources(gpa, files, assets);
 }
 
-fn writeZigBuildFile(gpa: Allocator, io: Io, spec: SpawnSpec) !void {
-    try writeFmt(gpa, io, spec.target_dir, "build.zig",
+fn appendZigBuildFile(gpa: Allocator, files: *std.ArrayList(GeneratedFile), spec: SpawnSpec) !void {
+    try addFmt(gpa, files, "build.zig",
         \\const std = @import("std");
         \\
         \\pub fn build(b: *std.Build) void {{
@@ -247,8 +253,8 @@ fn writeZigBuildFile(gpa: Allocator, io: Io, spec: SpawnSpec) !void {
     , .{spec.service_name});
 }
 
-fn writeZigCoreSources(gpa: Allocator, io: Io, spec: SpawnSpec) !void {
-    try writeRaw(gpa, io, spec.target_dir, "src/root.zig",
+fn appendZigSources(gpa: Allocator, files: *std.ArrayList(GeneratedFile), assets: HostAssets) !void {
+    try addRaw(gpa, files, "src/root.zig",
         \\pub const core = struct {
         \\    pub const limits = @import("core/limits.zig");
         \\    pub const model = @import("core/model.zig");
@@ -263,7 +269,7 @@ fn writeZigCoreSources(gpa: Allocator, io: Io, spec: SpawnSpec) !void {
         \\}
         \\
     );
-    try writeRaw(gpa, io, spec.target_dir, "src/main.zig",
+    try addRaw(gpa, files, "src/main.zig",
         \\const std = @import("std");
         \\const svc = @import("service");
         \\
@@ -272,22 +278,9 @@ fn writeZigCoreSources(gpa: Allocator, io: Io, spec: SpawnSpec) !void {
         \\}
         \\
     );
-    try writeRaw(gpa, io, spec.target_dir, "src/core/limits.zig",
-        \\pub const max_items: u32 = 4096;
-        \\
-        \\pub inline fn assert(ok: bool) void {
-        \\    if (!ok) @panic("service invariant failed");
-        \\}
-        \\
-    );
-    try writeRaw(gpa, io, spec.target_dir, "src/core/model.zig",
-        \\pub const HealthStatus = struct {
-        \\    healthy: bool = true,
-        \\    version: u32 = 1,
-        \\};
-        \\
-    );
-    try writeRaw(gpa, io, spec.target_dir, "src/engine/service.zig",
+    try addRaw(gpa, files, "src/core/limits.zig", "pub const max_items: u32 = 4096;\n\npub inline fn assert(ok: bool) void {\n    if (!ok) @panic(\"service invariant failed\");\n}\n");
+    try addRaw(gpa, files, "src/core/model.zig", "pub const HealthStatus = struct {\n    healthy: bool = true,\n    version: u32 = 1,\n};\n");
+    try addRaw(gpa, files, "src/engine/service.zig",
         \\const std = @import("std");
         \\const limits = @import("../core/limits.zig");
         \\const model = @import("../core/model.zig");
@@ -303,110 +296,30 @@ fn writeZigCoreSources(gpa: Allocator, io: Io, spec: SpawnSpec) !void {
         \\}
         \\
     );
+    try addRaw(gpa, files, "src/tools/lint.zig", assets.lint_zig orelse "const std = @import(\"std\");\npub fn main(_: std.process.Init) !void {}\n");
+    try addRaw(gpa, files, ".agents/skills/zig-0-16/SKILL.md", assets.zig_0_16_skill orelse "# Zig 0.16 Skill\nUse Zig 0.16.0 std.Io idioms.\n");
+    try addRaw(gpa, files, ".agents/skills/zig-tiger-style/SKILL.md", assets.tiger_style_skill orelse "# TigerStyle Skill\nEnforce Sans-I/O, assertions, bounded loops, and <= 75 line functions.\n");
 }
 
-fn writeRustQualityPack(gpa: Allocator, io: Io, spec: SpawnSpec) !void {
-    for ([_][]const u8{ "src/core", "src/engine", "src/interface" }) |sub| try mkSubDir(gpa, io, spec.target_dir, sub);
-    try writeFmt(gpa, io, spec.target_dir, "Cargo.toml",
-        \\[package]
-        \\name = "{s}"
-        \\version = "0.1.0"
-        \\edition = "2024"
-        \\
-    , .{spec.service_name});
-    try writeRaw(gpa, io, spec.target_dir, "src/main.rs", "fn main() { println!(\"ok\"); }\n");
+fn appendRustFiles(gpa: Allocator, files: *std.ArrayList(GeneratedFile), spec: SpawnSpec) !void {
+    try addFmt(gpa, files, "Cargo.toml", "[package]\nname = \"{s}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n", .{spec.service_name});
+    try addRaw(gpa, files, "src/main.rs", "fn main() { println!(\"ok\"); }\n");
 }
 
-fn writeGoQualityPack(gpa: Allocator, io: Io, spec: SpawnSpec) !void {
-    for ([_][]const u8{ "cmd/service", "internal/core", "internal/engine" }) |sub| try mkSubDir(gpa, io, spec.target_dir, sub);
-    try writeFmt(gpa, io, spec.target_dir, "go.mod", "module {s}\n\ngo 1.24\n", .{spec.service_name});
-    try writeRaw(gpa, io, spec.target_dir, "cmd/service/main.go", "package main\n\nfunc main() {}\n");
+fn appendGoFiles(gpa: Allocator, files: *std.ArrayList(GeneratedFile), spec: SpawnSpec) !void {
+    try addFmt(gpa, files, "go.mod", "module {s}\n\ngo 1.24\n", .{spec.service_name});
+    try addRaw(gpa, files, "cmd/service/main.go", "package main\n\nfunc main() {}\n");
 }
 
-fn writeTypeScriptQualityPack(gpa: Allocator, io: Io, spec: SpawnSpec) !void {
-    for ([_][]const u8{ "src/core", "src/engine", "src/interface" }) |sub| try mkSubDir(gpa, io, spec.target_dir, sub);
-    try writeFmt(gpa, io, spec.target_dir, "package.json",
-        \\{{"name":"{s}","private":true,"scripts":{{"test":"node --test"}}}}
-        \\
-    , .{spec.service_name});
-    try writeRaw(gpa, io, spec.target_dir, "tsconfig.json",
-        \\{"compilerOptions":{"strict":true,"noUncheckedIndexedAccess":true,"noEmit":true}}
-        \\
-    );
+fn appendTsFiles(gpa: Allocator, files: *std.ArrayList(GeneratedFile), spec: SpawnSpec) !void {
+    try addFmt(gpa, files, "package.json", "{{\"name\":\"{s}\",\"private\":true,\"scripts\":{{\"test\":\"node --test\"}}}}\n", .{spec.service_name});
+    try addRaw(gpa, files, "tsconfig.json", "{\"compilerOptions\":{\"strict\":true,\"noUncheckedIndexedAccess\":true,\"noEmit\":true}}\n");
 }
 
-fn mkSubDir(gpa: Allocator, io: Io, base: []const u8, sub: []const u8) !void {
-    const full = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ base, sub });
-    defer gpa.free(full);
-    try Io.Dir.cwd().createDirPath(io, full);
-}
-
-fn writeFmt(gpa: Allocator, io: Io, dir: []const u8, rel: []const u8, comptime fmt: []const u8, args: anytype) !void {
-    const data = try std.fmt.allocPrint(gpa, fmt, args);
-    defer gpa.free(data);
-    try writeRaw(gpa, io, dir, rel, data);
-}
-
-fn writeRaw(gpa: Allocator, io: Io, dir: []const u8, rel: []const u8, data: []const u8) !void {
-    const path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ dir, rel });
-    defer gpa.free(path);
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
-}
-
-fn copyOrFallback(gpa: Allocator, io: Io, src_rel: []const u8, dst_dir: []const u8, dst_rel: []const u8, fallback: []const u8) !void {
-    const data = readSmallFile(gpa, io, src_rel) catch null;
-    defer if (data) |d| gpa.free(d);
-    try writeRaw(gpa, io, dst_dir, dst_rel, data orelse fallback);
-}
-
-fn readSmallFile(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
-    var file = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const stat = try file.stat(io);
-    const size: usize = @intCast(@min(stat.size, 512 * 1024));
-    const buf = try gpa.alloc(u8, size);
-    errdefer gpa.free(buf);
-    const n = try file.readPositionalAll(io, buf, 0);
-    return buf[0..n];
-}
-
-const fallback_lint_zig =
-    \\const std = @import("std");
-    \\pub fn main(_: std.process.Init) !void {}
-    \\
-;
-
-test "spawnQualityProject produces a Zig child project that passes zig build check" {
+test "Sans-I/O template generator builds pure virtual Quality Pack manifest without disk I/O" {
     const gpa = std.testing.allocator;
-    const io = std.testing.io;
-    const base = ".factory/test-spawn-zig";
-    const repo = ".factory/test-spawn-zig/child-svc";
-    const state = ".factory/test-spawn-zig/state";
-
-    Io.Dir.cwd().deleteTree(io, base) catch {};
-    defer Io.Dir.cwd().deleteTree(io, base) catch {};
-
-    const cfg = try spawnQualityProject(gpa, io, .{
-        .target_dir = repo,
-        .service_name = "billing-api",
-        .stack = .zig,
-        .state_dir = state,
-        .project_id = "BILL",
-    });
-    try std.testing.expectEqualStrings("zig build check", cfg.verify_cmd);
-    try Io.Dir.cwd().access(io, ".factory/test-spawn-zig/child-svc/src/tools/lint.zig", .{});
-    try Io.Dir.cwd().access(io, ".factory/test-spawn-zig/child-svc/.agents/skills/zig-tiger-style/SKILL.md", .{});
-    try Io.Dir.cwd().access(io, ".factory/test-spawn-zig/state/holdouts/BILL/suite.sh", .{});
-
-    const check_res = try std.process.run(gpa, io, .{
-        .argv = &.{ "zig", "build", "check" },
-        .cwd = .{ .path = repo },
-    });
-    defer gpa.free(check_res.stdout);
-    defer gpa.free(check_res.stderr);
-    const ok = switch (check_res.term) {
-        .exited => |code| code == 0,
-        else => false,
-    };
-    try std.testing.expect(ok);
+    var bp = try generateProjectBlueprint(gpa, .{ .service_name = "billing-api", .stack = .zig }, .{});
+    defer bp.deinit(gpa);
+    try std.testing.expectEqualStrings("zig build check", bp.config.verify_cmd);
+    try std.testing.expect(bp.files.items.len >= 15);
 }

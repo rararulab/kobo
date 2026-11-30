@@ -4,10 +4,9 @@ const http = std.http;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
-const ledger_mod = @import("../core/ledger.zig");
+const store_mod = @import("../runtime/store.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
-const planner_mod = @import("../engine/planner.zig");
-const ops = @import("../engine/ops.zig");
+const driver = @import("../runtime/driver.zig");
 
 pub const RouteResponse = struct {
     status: http.Status,
@@ -19,7 +18,7 @@ pub const RouteResponse = struct {
     }
 };
 
-const RouteFn = *const fn (l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) anyerror!RouteResponse;
+const RouteFn = *const fn (s: *store_mod.Store, gpa: Allocator, body: []const u8) anyerror!RouteResponse;
 
 const Route = struct {
     method: http.Method,
@@ -41,50 +40,50 @@ const routes = [_]Route{
     .{ .method = .POST, .path = "/api/v1/gates/resolve", .mutating = true, .handler = handleGateResolve },
 };
 
-pub fn serve(l: *ledger_mod.Ledger, host: []const u8, port: u16, expected_token: ?[]const u8) !void {
+pub fn serve(s: *store_mod.Store, host: []const u8, port: u16, expected_token: ?[]const u8) !void {
     const addr = try Io.net.IpAddress.parse(host, port);
-    var tcp_server = try addr.listen(l.io, .{ .reuse_address = true });
-    defer tcp_server.deinit(l.io);
+    var tcp_server = try addr.listen(s.io, .{ .reuse_address = true });
+    defer tcp_server.deinit(s.io);
 
     std.debug.print("Kobo Control Plane listening on http://{s}:{d}\n", .{ host, port });
 
     while (true) { // unbounded: daemon loop
-        const stream = tcp_server.accept(l.io) catch |err| {
+        const stream = tcp_server.accept(s.io) catch |err| {
             std.debug.print("accept error: {s}\n", .{@errorName(err)});
             continue;
         };
-        defer stream.close(l.io);
-        handleConnection(l, stream, expected_token) catch |err| {
+        defer stream.close(s.io);
+        handleConnection(s, stream, expected_token) catch |err| {
             std.debug.print("connection error: {s}\n", .{@errorName(err)});
         };
     }
 }
 
-fn handleConnection(l: *ledger_mod.Ledger, stream: Io.net.Stream, expected_token: ?[]const u8) !void {
+fn handleConnection(s: *store_mod.Store, stream: Io.net.Stream, expected_token: ?[]const u8) !void {
     var in_buf: [16 * 1024]u8 = undefined;
     var out_buf: [16 * 1024]u8 = undefined;
-    var net_reader = stream.reader(l.io, &in_buf);
-    var net_writer = stream.writer(l.io, &out_buf);
+    var net_reader = stream.reader(s.io, &in_buf);
+    var net_writer = stream.writer(s.io, &out_buf);
 
     var http_server = http.Server.init(&net_reader.interface, &net_writer.interface);
     var req = http_server.receiveHead() catch return;
 
     const method = req.head.method;
-    const target_copy = try l.gpa.dupe(u8, req.head.target);
-    defer l.gpa.free(target_copy);
+    const target_copy = try s.gpa.dupe(u8, req.head.target);
+    defer s.gpa.free(target_copy);
 
     var auth_header_copy: ?[]u8 = null;
-    defer if (auth_header_copy) |a| l.gpa.free(a);
+    defer if (auth_header_copy) |a| s.gpa.free(a);
     var it = req.iterateHeaders();
     while (it.next()) |hdr| {
         if (std.ascii.eqlIgnoreCase(hdr.name, "authorization")) {
-            auth_header_copy = try l.gpa.dupe(u8, hdr.value);
+            auth_header_copy = try s.gpa.dupe(u8, hdr.value);
             break;
         }
     }
 
     var body_buf: std.ArrayList(u8) = .empty;
-    defer body_buf.deinit(l.gpa);
+    defer body_buf.deinit(s.gpa);
     if (method == .POST or method == .PUT) {
         var read_buf: [8192]u8 = undefined;
         const body_reader = req.readerExpectContinue(&read_buf) catch return;
@@ -92,29 +91,29 @@ fn handleConnection(l: *ledger_mod.Ledger, stream: Io.net.Stream, expected_token
         while (body_buf.items.len < limits.max_http_body_bytes) {
             const n = body_reader.readSliceShort(&chunk) catch break;
             if (n == 0) break;
-            try body_buf.appendSlice(l.gpa, chunk[0..n]);
+            try body_buf.appendSlice(s.gpa, chunk[0..n]);
         }
     }
 
-    var resp = try routeRequestWithAuth(l, l.gpa, method, target_copy, body_buf.items, auth_header_copy, expected_token);
-    defer resp.deinit(l.gpa);
+    var resp = try routeRequestWithAuth(s, s.gpa, method, target_copy, body_buf.items, auth_header_copy, expected_token);
+    defer resp.deinit(s.gpa);
 
     try req.respond(resp.body, .{
         .status = resp.status,
         .keep_alive = false,
         .extra_headers = &.{
             .{ .name = "content-type", .value = resp.content_type },
-            .{ .name = "x-meta-factory", .value = "zig-0.16" },
+            .{ .name = "x-kobo", .value = "zig-0.16-sans-io" },
         },
     });
 }
 
-pub fn routeRequest(l: *ledger_mod.Ledger, gpa: Allocator, method: http.Method, target: []const u8, body: []const u8) !RouteResponse {
-    return routeRequestWithAuth(l, gpa, method, target, body, null, null);
+pub fn routeRequest(s: *store_mod.Store, gpa: Allocator, method: http.Method, target: []const u8, body: []const u8) !RouteResponse {
+    return routeRequestWithAuth(s, gpa, method, target, body, null, null);
 }
 
 pub fn routeRequestWithAuth(
-    l: *ledger_mod.Ledger,
+    s: *store_mod.Store,
     gpa: Allocator,
     method: http.Method,
     target: []const u8,
@@ -127,7 +126,7 @@ pub fn routeRequestWithAuth(
         if (r.mutating and !isAuthorized(auth_header, expected_token)) {
             return jsonResponse(gpa, .unauthorized, "{\"error\":\"unauthorized\"}\n");
         }
-        return r.handler(l, gpa, body);
+        return r.handler(s, gpa, body);
     }
     return jsonResponse(gpa, .not_found, "{\"error\":\"not found\"}\n");
 }
@@ -144,11 +143,12 @@ fn jsonResponse(gpa: Allocator, status: http.Status, body: []const u8) !RouteRes
     return .{ .status = status, .content_type = "application/json", .body = try gpa.dupe(u8, body) };
 }
 
-fn handleHealthz(_: *ledger_mod.Ledger, gpa: Allocator, _: []const u8) !RouteResponse {
-    return jsonResponse(gpa, .ok, "{\"status\":\"ok\",\"service\":\"meta-factory\"}\n");
+fn handleHealthz(_: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
+    return jsonResponse(gpa, .ok, "{\"status\":\"ok\",\"service\":\"kobo\"}\n");
 }
 
-fn handleMetrics(l: *ledger_mod.Ledger, gpa: Allocator, _: []const u8) !RouteResponse {
+fn handleMetrics(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
+    const l = &s.ledger;
     var pending_gates: usize = 0;
     for (l.gates.items) |g| if (g.status == .pending) {
         pending_gates += 1;
@@ -175,24 +175,24 @@ fn handleMetrics(l: *ledger_mod.Ledger, gpa: Allocator, _: []const u8) !RouteRes
     return .{ .status = .ok, .content_type = "text/plain; version=0.0.4", .body = metrics };
 }
 
-fn handleState(l: *ledger_mod.Ledger, gpa: Allocator, _: []const u8) !RouteResponse {
-    return .{ .status = .ok, .content_type = "application/json", .body = try l.serializeJsonAlloc(gpa) };
+fn handleState(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
+    return .{ .status = .ok, .content_type = "application/json", .body = try s.ledger.serializeJsonAlloc(gpa) };
 }
 
-fn handleGateway(l: *ledger_mod.Ledger, gpa: Allocator, _: []const u8) !RouteResponse {
-    var gw = try gateway_mod.Gateway.init(gpa, l.io, l.state_dir);
+fn handleGateway(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
+    var gw = try gateway_mod.Gateway.init(gpa, s.io, s.state_dir);
     defer gw.deinit();
     return .{ .status = .ok, .content_type = "application/json", .body = try gw.serializeJsonAlloc(gpa) };
 }
 
-fn handleIntake(l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) !RouteResponse {
+fn handleIntake(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
     const IntakeReq = struct { project_id: []const u8, requirement: []const u8 };
     var parsed = std.json.parseFromSlice(IntakeReq, gpa, body, .{ .ignore_unknown_fields = true }) catch {
         return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid intake json\"}\n");
     };
     defer parsed.deinit();
 
-    var plan_res = planner_mod.intakeRequirement(l, parsed.value.project_id, parsed.value.requirement, null) catch |err| {
+    var plan_res = driver.intakeRequirement(s, parsed.value.project_id, parsed.value.requirement, null) catch |err| {
         const msg = try std.fmt.allocPrint(gpa, "{{\"error\":\"{s}\"}}\n", .{@errorName(err)});
         return .{ .status = .bad_request, .content_type = "application/json", .body = msg };
     };
@@ -210,7 +210,7 @@ fn handleIntake(l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) !RouteR
     return .{ .status = .created, .content_type = "application/json", .body = try out.toOwnedSlice() };
 }
 
-fn handleCreateTicket(l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) !RouteResponse {
+fn handleCreateTicket(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
     const CreateReq = struct {
         project_id: []const u8,
         title: []const u8,
@@ -225,14 +225,15 @@ fn handleCreateTicket(l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) !
     defer parsed.deinit();
 
     const v = parsed.value;
-    const t = l.createTicket(v.project_id, v.title, if (v.brief.len > 0) v.brief else v.title, model.ticketKindFromString(v.kind) orelse .feature, v.priority, v.budget_cents) catch {
+    const t = s.ledger.createTicket(v.project_id, v.title, if (v.brief.len > 0) v.brief else v.title, model.ticketKindFromString(v.kind) orelse .feature, v.priority, v.budget_cents) catch {
         return jsonResponse(gpa, .not_found, "{\"error\":\"project not found\"}\n");
     };
+    try s.save();
     const resp = try std.fmt.allocPrint(gpa, "{{\"ticket_id\":\"{s}\",\"stage\":\"{s}\"}}\n", .{ t.id, @tagName(t.stage) });
     return .{ .status = .created, .content_type = "application/json", .body = resp };
 }
 
-fn handleOpsAlert(l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) !RouteResponse {
+fn handleOpsAlert(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
     const AlertReq = struct { project_id: []const u8, fingerprint: []const u8, release_sha: []const u8, severity: []const u8 = "p1", summary: []const u8 };
     var parsed = std.json.parseFromSlice(AlertReq, gpa, body, .{ .ignore_unknown_fields = true }) catch {
         return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid alert json\"}\n");
@@ -240,7 +241,7 @@ fn handleOpsAlert(l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) !Rout
     defer parsed.deinit();
 
     const a = parsed.value;
-    const res = ops.ingestAlert(l, .{
+    const res = driver.ingestAlert(s, .{
         .project_id = a.project_id,
         .fingerprint = a.fingerprint,
         .release_sha = a.release_sha,
@@ -254,7 +255,7 @@ fn handleOpsAlert(l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) !Rout
     return .{ .status = .ok, .content_type = "application/json", .body = resp };
 }
 
-fn handleGateResolve(l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) !RouteResponse {
+fn handleGateResolve(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
     const ResolveReq = struct { gate_id: []const u8, approve: bool, note: []const u8 = "Resolved via API", extra_budget_cents: u64 = 0 };
     var parsed = std.json.parseFromSlice(ResolveReq, gpa, body, .{ .ignore_unknown_fields = true }) catch {
         return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid gate json\"}\n");
@@ -262,14 +263,16 @@ fn handleGateResolve(l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) !R
     defer parsed.deinit();
 
     const r = parsed.value;
-    const g = l.resolveHumanGate(r.gate_id, r.approve, r.note, r.extra_budget_cents) catch {
+    const g = s.ledger.resolveHumanGate(r.gate_id, r.approve, r.note, r.extra_budget_cents) catch {
         return jsonResponse(gpa, .not_found, "{\"error\":\"gate not found or already resolved\"}\n");
     };
+    try s.save();
     const resp = try std.fmt.allocPrint(gpa, "{{\"gate_id\":\"{s}\",\"status\":\"{s}\"}}\n", .{ g.id, @tagName(g.status) });
     return .{ .status = .ok, .content_type = "application/json", .body = resp };
 }
 
-fn handleMobileUi(l: *ledger_mod.Ledger, gpa: Allocator, _: []const u8) !RouteResponse {
+fn handleMobileUi(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
+    const l = &s.ledger;
     var out: Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
     const w = &out.writer;
@@ -306,21 +309,19 @@ test "http router serves routes and enforces optional Bearer auth on mutating en
     Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
     defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
 
-    var l = try ledger_mod.Ledger.init(gpa, io, tmp_dir);
-    defer l.deinit();
-    _ = try l.registerProject(.{ .id = "META", .name = "Meta", .repo_path = ".", .active_sha = "sha-2", .previous_good_sha = "sha-1" });
+    var s = try store_mod.Store.init(gpa, io, tmp_dir);
+    defer s.deinit();
+    _ = try s.ledger.registerProject(.{ .id = "META", .name = "Meta", .repo_path = ".", .active_sha = "sha-2", .previous_good_sha = "sha-1" });
 
-    var h = try routeRequest(&l, gpa, .GET, "/healthz", "");
+    var h = try routeRequest(&s, gpa, .GET, "/healthz", "");
     defer h.deinit(gpa);
     try std.testing.expectEqual(http.Status.ok, h.status);
 
-    // Mutating endpoint rejects missing/wrong token when expected_token is configured
-    var unauth = try routeRequestWithAuth(&l, gpa, .POST, "/api/v1/ops/alerts", "{}", "Bearer wrong", "secret-123");
+    var unauth = try routeRequestWithAuth(&s, gpa, .POST, "/api/v1/ops/alerts", "{}", "Bearer wrong", "secret-123");
     defer unauth.deinit(gpa);
     try std.testing.expectEqual(http.Status.unauthorized, unauth.status);
 
-    // Valid Bearer token succeeds and triggers P0 rollback
-    var auth_ok = try routeRequestWithAuth(&l, gpa, .POST, "/api/v1/ops/alerts", "{\"project_id\":\"META\",\"fingerprint\":\"oom\",\"release_sha\":\"sha-2\",\"severity\":\"p0\",\"summary\":\"OOM\"}", "Bearer secret-123", "secret-123");
+    var auth_ok = try routeRequestWithAuth(&s, gpa, .POST, "/api/v1/ops/alerts", "{\"project_id\":\"META\",\"fingerprint\":\"oom\",\"release_sha\":\"sha-2\",\"severity\":\"p0\",\"summary\":\"OOM\"}", "Bearer secret-123", "secret-123");
     defer auth_ok.deinit(gpa);
     try std.testing.expectEqual(http.Status.ok, auth_ok.status);
     try std.testing.expect(std.mem.indexOf(u8, auth_ok.body, "\"rolled_back\":true") != null);

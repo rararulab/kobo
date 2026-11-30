@@ -16,7 +16,7 @@ You are an autonomous engineering agent operating inside **Kobo (`工房`, `rara
 
 - Use **Zig 0.16.0** stdlib idioms (`std.Io`, `std.Io.Mutex`, `std.ArrayList` unmanaged `.empty`, `std.Io.Writer.Allocating`, `std.process.Init`).
 - Enforce hard limits from `src/core/limits.zig` and always-on assertions (`limits.assert(...)`) on preconditions, postconditions, and state transitions.
-- Respect strict acyclic layer boundaries: `src/interface/` → `src/engine/` → `src/runtime/` → `src/core/`.
+- Respect strict acyclic Sans-I/O layer boundaries: `src/interface/` → `src/runtime/` (imperative I/O shell) → `src/engine/` (100% Sans-I/O) → `src/core/` (100% Sans-I/O). Zero `std.Io` / `std.fs` / `std.process` / `std.posix` / `std.Thread` / `std.c` anywhere in `src/core/` or `src/engine/`.
 - Use declarative dispatch (`std.StaticStringMap`, route tables, `ArgView`, driver/adapter tables) — never write `else if` command/route ladders.
 - Never use `usize` in serialized domain structs (`src/core/model.zig`).
 - Never introduce unannotated `while (true)` loops; use explicit upper bounds.

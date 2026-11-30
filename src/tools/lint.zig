@@ -9,12 +9,12 @@ const Allocator = std.mem.Allocator;
 ///   2. Max file length <= 600 lines (anti-God-file rule)
 ///   3. No flat file sprawl in `src/` (only root.zig, main.zig, sim_test.zig at root)
 ///   4. Zero `else if` chains in `src/interface/`, max chain depth <= 2 everywhere else
-///   5. Strict acyclic 4-layer DAG (`interface -> engine -> runtime -> core`)
+///   5. Strict acyclic 4-layer DAG (`interface -> runtime -> engine -> core`)
 ///   6. Zero unannotated `while (true)` loops
 ///   7. Zero `usize` in `src/core/model.zig` and zero `std.debug.assert` in `src/`
 ///   8. TigerBeetle `DeadFilesDetector`: zero orphaned `.zig` files ignored by lazy compilation
-///   9. Strict Sans-I/O Core: pure `src/core/` state machines (`limits`, `model`, `transition`, `machines`)
-///      MUST NOT touch `std.Io`, `std.fs`, `std.process`, or `std.posix`
+///   9. Strict 100% Sans-I/O Core & Engine: EVERY file in `src/core/` and `src/engine/`
+///      MUST NOT touch `std.Io`, `std.fs`, `std.process`, `std.posix`, `std.Thread`, or `std.c`
 ///  10. Zero implicit libc (`std.c.*`) calls so static Linux & macOS builds stay portable
 const max_fn_lines: u32 = 75;
 const max_file_lines: u32 = 600;
@@ -270,9 +270,9 @@ fn checkBuiltinImport(
     recordZigImportTarget(state, rel_under_src, src);
 
     const forbidden: []const []const u8 = switch (layer) {
-        .core => &.{ "runtime/", "engine/", "interface/" },
-        .runtime => &.{ "engine/", "interface/" },
-        .engine => &.{"interface/"},
+        .core => &.{ "engine/", "runtime/", "interface/" },
+        .engine => &.{ "runtime/", "interface/" },
+        .runtime => &.{"interface/"},
         else => &.{},
     };
     for (forbidden) |bad| {
@@ -347,17 +347,17 @@ fn checkImplicitLibc(state: *LintState, tree: *const Ast, node: Ast.Node.Index, 
 }
 
 fn isSansIoCoreFile(rel_under_src: []const u8) bool {
-    if (!std.mem.startsWith(u8, rel_under_src, "core/")) return false;
-    return !std.mem.eql(u8, rel_under_src, "core/ledger.zig");
+    return std.mem.startsWith(u8, rel_under_src, "core/") or
+        std.mem.startsWith(u8, rel_under_src, "engine/");
 }
 
 fn checkSansIoPurity(state: *LintState, tree: *const Ast, node: Ast.Node.Index, full_path: []const u8) void {
     const src = tree.getNodeSource(node);
-    const forbidden_io = [_][]const u8{ "std.Io", "std.fs", "std.process", "std.posix" };
+    const forbidden_io = [_][]const u8{ "std.Io", "std.fs", "std.process", "std.posix", "std.Thread", "std.c" };
     for (forbidden_io) |bad| {
         if (std.mem.eql(u8, src, bad)) {
             const line = tree.tokenLocation(0, tree.nodeMainToken(node)).line + 1;
-            state.fail(full_path, line, "Sans-I/O violation in pure core module: forbidden '{s}' (push I/O to runtime/engine)", .{bad});
+            state.fail(full_path, line, "Sans-I/O violation in core/engine: forbidden '{s}' (push all I/O to src/runtime/)", .{bad});
         }
     }
 }
