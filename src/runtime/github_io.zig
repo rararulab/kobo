@@ -181,6 +181,7 @@ pub fn updateIssueLifecycle(
     remove_label: ?[]const u8,
     comment_body: ?[]const u8,
 ) void {
+    limits.assert(issue_num > 0);
     updateIssueLifecycleInDir(gpa, io, null, repo_slug, issue_num, add_label, remove_label, comment_body);
 }
 

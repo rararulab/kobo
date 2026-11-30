@@ -356,7 +356,8 @@ fn readFileAlloc(gpa: Allocator, io: Io, path: []const u8, max_bytes: usize) ![]
     const buf = try gpa.alloc(u8, size);
     errdefer gpa.free(buf);
     const n = try file.readPositionalAll(io, buf, 0);
-    return buf[0..n];
+    if (n < size) return gpa.realloc(buf, n);
+    return buf;
 }
 
 test "runtime lifecycle runs self-bootstrap and materializes Zig Quality Pack passing zig build check" {
