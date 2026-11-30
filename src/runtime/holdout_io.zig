@@ -137,6 +137,7 @@ pub fn runExternalHoldouts(
             .{ .key = "FACTORY_WORKSPACE", .value = workspace_dir },
             .{ .key = "FACTORY_PROJECT_ID", .value = project_id },
             .{ .key = "FACTORY_TICKET_ID", .value = ticket_id },
+            .{ .key = "FACTORY_API_TOKEN", .value = "" },
         };
         var out = try runner.runArgv(gpa, io, &.{ "/bin/sh", script_abs }, workspace_dir, state_dir, sub_run_id, fname, &env);
         defer out.deinit(gpa);
@@ -200,7 +201,8 @@ pub fn verifyRedGreenOnBase(
 
     const rg_run_id = try std.fmt.allocPrint(gpa, "{s}-base-red", .{run_id});
     defer gpa.free(rg_run_id);
-    var base_out = try runner.runArgv(gpa, io, &.{ "/bin/sh", ticket_script }, base_dir, state_dir, rg_run_id, "red-green-base", &.{});
+    const rg_env = [_]runner.EnvKV{.{ .key = "FACTORY_API_TOKEN", .value = "" }};
+    var base_out = try runner.runArgv(gpa, io, &.{ "/bin/sh", ticket_script }, base_dir, state_dir, rg_run_id, "red-green-base", &rg_env);
     defer base_out.deinit(gpa);
     return acceptance.evaluateRedGreen(gpa, ticket_id, base_out.passed);
 }
