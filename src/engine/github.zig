@@ -88,10 +88,11 @@ pub fn decideStageLabels(
 ) ?LabelTransition {
     if (previous_stage == new_stage) return null;
     return switch (new_stage) {
-        .implementing, .researching => if (previous_stage == .queued)
-            .{ .add_label = label_in_progress, .remove_label = label_auto }
-        else
-            null,
+        .implementing, .researching => switch (previous_stage) {
+            .queued => .{ .add_label = label_in_progress, .remove_label = label_auto },
+            .waiting_human => .{ .add_label = label_in_progress, .remove_label = label_blocked },
+            else => null,
+        },
         .releasing => if (previous_stage == .holdout)
             .{ .add_label = label_pr_open, .remove_label = label_in_progress }
         else
@@ -99,7 +100,11 @@ pub fn decideStageLabels(
         .live => .{ .add_label = label_done, .remove_label = label_pr_open },
         .waiting_human, .failed => .{
             .add_label = label_blocked,
-            .remove_label = if (previous_stage == .queued) label_auto else label_in_progress,
+            .remove_label = switch (previous_stage) {
+                .queued => label_auto,
+                .releasing => label_pr_open,
+                else => label_in_progress,
+            },
         },
         .queued, .verifying, .reviewing, .holdout, .cancelled => null,
     };
@@ -118,8 +123,7 @@ pub fn planStageLifecycleUpdate(
     limits.assert(labels.add_label.len > 0);
     limits.assert(issue_num > 0);
 
-    const detail = formatStageComment(gpa, ticket, previous_stage, new_stage, note);
-    const comment_body = try detail;
+    const comment_body = try formatStageComment(gpa, ticket, previous_stage, new_stage, note);
     return .{
         .issue_num = issue_num,
         .add_label = labels.add_label,
@@ -139,8 +143,14 @@ fn formatStageComment(
     return switch (new_stage) {
         .implementing, .researching => std.fmt.allocPrint(
             gpa,
-            "[kobo] Picked up `{s}` (`{s}` -> `{s}`): {s}",
-            .{ ticket.id, @tagName(previous_stage), @tagName(new_stage), note },
+            "[kobo] {s} `{s}` (`{s}` -> `{s}`): {s}",
+            .{
+                if (previous_stage == .waiting_human) "Resumed" else "Picked up",
+                ticket.id,
+                @tagName(previous_stage),
+                @tagName(new_stage),
+                note,
+            },
         ),
         .releasing => std.fmt.allocPrint(
             gpa,
@@ -407,6 +417,18 @@ test "Sans-I/O github lifecycle plans Magpie labels and comments for GH tickets 
     defer queued_blocked.deinit(gpa);
     try std.testing.expectEqualStrings(label_blocked, queued_blocked.add_label);
     try std.testing.expectEqualStrings(label_auto, queued_blocked.remove_label);
+
+    var releasing_blocked = (try planStageLifecycleUpdate(gpa, &gh_ticket, .releasing, .waiting_human, "Release gate")).?;
+    defer releasing_blocked.deinit(gpa);
+    try std.testing.expectEqualStrings(label_blocked, releasing_blocked.add_label);
+    try std.testing.expectEqualStrings(label_pr_open, releasing_blocked.remove_label);
+
+    // Resuming from waiting_human moves kobo:blocked -> kobo:in-progress.
+    var resumed = (try planStageLifecycleUpdate(gpa, &gh_ticket, .waiting_human, .implementing, "Approved")).?;
+    defer resumed.deinit(gpa);
+    try std.testing.expectEqualStrings(label_in_progress, resumed.add_label);
+    try std.testing.expectEqualStrings(label_blocked, resumed.remove_label);
+    try std.testing.expect(std.mem.indexOf(u8, resumed.comment_body, "Resumed") != null);
 
     // Explicit PR opened / merged helpers carry the PR URL.
     var pr_open = (try planPrOpenedUpdate(gpa, &gh_ticket, "https://github.com/rararulab/kobo/pull/9")).?;

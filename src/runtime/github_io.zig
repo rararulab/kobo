@@ -183,37 +183,92 @@ pub fn updateIssueLifecycle(
     var num_buf: [32]u8 = undefined;
     const issue_str = std.fmt.bufPrint(&num_buf, "{d}", .{issue_num}) catch return;
 
-    const has_add = if (add_label) |lbl| lbl.len > 0 else false;
-    const has_remove = if (remove_label) |lbl| lbl.len > 0 else false;
-    if (has_add or has_remove) {
-        var edit_argv: std.ArrayList([]const u8) = .empty;
-        defer edit_argv.deinit(gpa);
-        edit_argv.appendSlice(gpa, &.{ "gh", "issue", "edit", issue_str }) catch return;
-        if (add_label) |lbl| {
-            if (lbl.len > 0) edit_argv.appendSlice(gpa, &.{ "--add-label", lbl }) catch return;
+    editIssueLabels(gpa, io, repo_slug, issue_str, add_label, remove_label);
+    postIssueComment(gpa, io, repo_slug, issue_str, comment_body);
+}
+
+fn editIssueLabels(
+    gpa: Allocator,
+    io: Io,
+    repo_slug: ?[]const u8,
+    issue_str: []const u8,
+    add_label: ?[]const u8,
+    remove_label: ?[]const u8,
+) void {
+    const add = if (add_label) |lbl| (if (lbl.len > 0) lbl else null) else null;
+    const remove = if (remove_label) |lbl| (if (lbl.len > 0) lbl else null) else null;
+    if (add == null and remove == null) return;
+
+    const first = runIssueEdit(gpa, io, repo_slug, issue_str, add, remove);
+    if (first == .ok) return;
+
+    // Self-heal missing `kobo:*` repository labels on first transition without
+    // adding extra retries when offline or unauthenticated.
+    if (first == .label_not_found) {
+        if (add) |lbl| {
+            ensureRepoLabelBestEffort(gpa, io, repo_slug, lbl);
+            if (runIssueEdit(gpa, io, repo_slug, issue_str, add, remove) == .ok) return;
+            if (remove != null) {
+                _ = runIssueEdit(gpa, io, repo_slug, issue_str, add, null);
+            }
         }
-        if (remove_label) |lbl| {
-            if (lbl.len > 0) edit_argv.appendSlice(gpa, &.{ "--remove-label", lbl }) catch return;
-        }
-        if (repo_slug) |slug| {
-            if (slug.len > 0) edit_argv.appendSlice(gpa, &.{ "-R", slug }) catch return;
-        }
-        runBestEffort(gpa, io, edit_argv.items);
+    }
+}
+
+const EditResult = enum { ok, label_not_found, failed };
+
+fn runIssueEdit(
+    gpa: Allocator,
+    io: Io,
+    repo_slug: ?[]const u8,
+    issue_str: []const u8,
+    add_label: ?[]const u8,
+    remove_label: ?[]const u8,
+) EditResult {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    argv.appendSlice(gpa, &.{ "gh", "issue", "edit", issue_str }) catch return .failed;
+    if (add_label) |lbl| argv.appendSlice(gpa, &.{ "--add-label", lbl }) catch return .failed;
+    if (remove_label) |lbl| argv.appendSlice(gpa, &.{ "--remove-label", lbl }) catch return .failed;
+    if (repo_slug) |slug| {
+        if (slug.len > 0) argv.appendSlice(gpa, &.{ "-R", slug }) catch return .failed;
     }
 
-    if (comment_body) |body| {
-        if (body.len > 0) {
-            var comment_argv: std.ArrayList([]const u8) = .empty;
-            defer comment_argv.deinit(gpa);
-            comment_argv.appendSlice(gpa, &.{
-                "gh", "issue", "comment", issue_str, "--body", body,
-            }) catch return;
-            if (repo_slug) |slug| {
-                if (slug.len > 0) comment_argv.appendSlice(gpa, &.{ "-R", slug }) catch return;
-            }
-            runBestEffort(gpa, io, comment_argv.items);
-        }
+    const res = std.process.run(gpa, io, .{ .argv = argv.items }) catch return .failed;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    if (exitOk(res.term)) return .ok;
+    if (std.mem.indexOf(u8, res.stderr, "not found") != null) return .label_not_found;
+    return .failed;
+}
+
+fn ensureRepoLabelBestEffort(gpa: Allocator, io: Io, repo_slug: ?[]const u8, label: []const u8) void {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    argv.appendSlice(gpa, &.{ "gh", "label", "create", label, "--force" }) catch return;
+    if (repo_slug) |slug| {
+        if (slug.len > 0) argv.appendSlice(gpa, &.{ "-R", slug }) catch return;
     }
+    runBestEffort(gpa, io, argv.items);
+}
+
+fn postIssueComment(
+    gpa: Allocator,
+    io: Io,
+    repo_slug: ?[]const u8,
+    issue_str: []const u8,
+    comment_body: ?[]const u8,
+) void {
+    const body = comment_body orelse return;
+    if (body.len == 0) return;
+
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    argv.appendSlice(gpa, &.{ "gh", "issue", "comment", issue_str, "--body", body }) catch return;
+    if (repo_slug) |slug| {
+        if (slug.len > 0) argv.appendSlice(gpa, &.{ "-R", slug }) catch return;
+    }
+    runBestEffort(gpa, io, argv.items);
 }
 
 fn applyPlannedLifecycleUpdate(

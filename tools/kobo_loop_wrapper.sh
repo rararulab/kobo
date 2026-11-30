@@ -17,6 +17,9 @@ fi
 if [ -f "${HOME}/.config/kobo/env" ]; then
   . "${HOME}/.config/kobo/env"
 fi
+# kobo loop does not serve HTTP; keep FACTORY_API_TOKEN out of sandboxed
+# coding agents and ephemeral holdout/canary `kobo serve` subprocesses.
+unset FACTORY_API_TOKEN
 
 mkdir -p "$STATE_DIR"
 LOCK_DIR="${STATE_DIR}/loop.lock"
