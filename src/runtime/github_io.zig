@@ -195,11 +195,12 @@ pub fn updateIssueLifecycleInDir(
     comment_body: ?[]const u8,
 ) void {
     limits.assert(issue_num > 0);
+    const effective_cwd: ?[]const u8 = if (cwd) |dir| (if (dir.len > 0) dir else null) else null;
     var num_buf: [32]u8 = undefined;
     const issue_str = std.fmt.bufPrint(&num_buf, "{d}", .{issue_num}) catch return;
 
-    editIssueLabels(gpa, io, cwd, repo_slug, issue_str, add_label, remove_label);
-    postIssueComment(gpa, io, cwd, repo_slug, issue_str, comment_body);
+    editIssueLabels(gpa, io, effective_cwd, repo_slug, issue_str, add_label, remove_label);
+    postIssueComment(gpa, io, effective_cwd, repo_slug, issue_str, comment_body);
 }
 
 fn editIssueLabels(
@@ -380,5 +381,6 @@ test "runtime github_io syncGitHubIssues persists ingested tickets with override
 
     // No-op lifecycle calls return cleanly without spawning `gh` or leaking memory.
     updateIssueLifecycle(gpa, io, null, 7, "", "", "");
+    updateIssueLifecycleInDir(gpa, io, "", null, 7, null, null, null);
     updateIssueLifecycleInDir(gpa, io, ".", null, 7, null, null, null);
 }
