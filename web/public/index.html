@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kobo (工房) — Autonomous Software Factory</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">工</span>
+          <div class="brand-text">
+            <span class="brand-name">Kobo</span>
+            <span class="brand-sub" id="node-name">local</span>
+          </div>
+        </div>
+        <button class="icon-btn" id="btn-cmd" title="Command palette (Cmd+K)" aria-label="Open command palette">
+          <kbd>⌘K</kbd>
+        </button>
+      </div>
+
+      <div class="sidebar-actions">
+        <button class="btn-primary-full" id="btn-new-ticket">
+          <span>New ticket / Ask Kobo</span>
+          <kbd>C</kbd>
+        </button>
+      </div>
+
+      <nav class="nav-group" aria-label="Views">
+        <button class="nav-item active" data-view="pipeline">
+          <span class="nav-dot dot-active"></span>
+          <span class="nav-label">Active Pipeline</span>
+          <span class="nav-count" id="count-pipeline">0</span>
+        </button>
+        <button class="nav-item" data-view="gates">
+          <span class="nav-dot dot-warn"></span>
+          <span class="nav-label">Human Gates</span>
+          <span class="nav-count" id="count-gates">0</span>
+        </button>
+        <button class="nav-item" data-view="gateway">
+          <span class="nav-dot dot-accent"></span>
+          <span class="nav-label">Agent Gateway</span>
+          <span class="nav-count" id="count-usage">0</span>
+        </button>
+        <button class="nav-item" data-view="incidents">
+          <span class="nav-dot dot-danger"></span>
+          <span class="nav-label">Incidents &amp; Feed</span>
+          <span class="nav-count" id="count-incidents">0</span>
+        </button>
+        <button class="nav-item" data-view="receipts">
+          <span class="nav-dot dot-muted"></span>
+          <span class="nav-label">Receipts &amp; Logs</span>
+          <span class="nav-count" id="count-receipts">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-section">
+        <div class="section-heading">Nodes</div>
+        <div id="nodes-list" class="mini-list"></div>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-heading">Projects</div>
+        <div id="projects-list" class="mini-list"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="canary-pill" id="canary-pill">
+          <span class="status-dot" id="canary-dot"></span>
+          <span id="canary-text">Canary ready</span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-only" id="btn-menu" aria-label="Toggle sidebar">☰</button>
+          <span class="crumb-root">Kobo</span>
+          <span class="crumb-sep">/</span>
+          <h1 class="crumb-current" id="view-title">Active Pipeline</h1>
+          <span class="filter-pill hidden" id="active-project-pill"></span>
+        </div>
+
+        <div class="topbar-right">
+          <label class="search-box" aria-label="Filter tickets and logs">
+            <input id="search-input" type="search" placeholder="Filter… (/)" autocomplete="off" />
+          </label>
+          <div class="conn-status" id="conn-status" title="Telemetry connection status">
+            <span class="status-dot live" id="conn-dot"></span>
+            <span id="conn-label">Connecting</span>
+          </div>
+          <button class="btn-ghost" id="btn-autorefresh" title="Toggle 5s auto-refresh">Auto 5s</button>
+          <button class="icon-btn" id="btn-refresh" title="Refresh now (R)" aria-label="Refresh">↻</button>
+          <button class="icon-btn" id="btn-theme" title="Switch theme (T)" aria-label="Toggle color theme">◐</button>
+        </div>
+      </header>
+
+      <section class="composer hidden" id="composer" aria-label="Create ticket or ask planner">
+        <div class="composer-row">
+          <select id="cmp-mode" aria-label="Submission mode">
+            <option value="ticket">Create Ticket</option>
+            <option value="intake">Ask Planner (AI Decompose)</option>
+          </select>
+          <select id="cmp-project" aria-label="Project"></select>
+          <select id="cmp-kind" aria-label="Ticket kind">
+            <option value="feature">feature</option>
+            <option value="bug">bug</option>
+            <option value="research">research</option>
+            <option value="incident">incident</option>
+          </select>
+          <select id="cmp-priority" aria-label="Priority">
+            <option value="0">P0 Urgent</option>
+            <option value="1">P1 High</option>
+            <option value="2" selected>P2 Normal</option>
+            <option value="3">P3 Low</option>
+          </select>
+        </div>
+        <div class="composer-row">
+          <input id="cmp-title" type="text" placeholder="Ticket title or natural-language requirement for Kobo…" />
+          <button class="btn-primary" id="cmp-submit">Create ticket</button>
+          <button class="btn-ghost" id="cmp-cancel">Cancel</button>
+        </div>
+        <div class="composer-msg hidden" id="cmp-msg"></div>
+      </section>
+
+      <main class="workspace" id="workspace">
+        <div id="view-root" class="view-root"></div>
+      </main>
+    </div>
+
+    <aside class="inspector hidden" id="inspector" aria-label="Ticket inspector">
+      <div class="inspector-head">
+        <div class="inspector-id-group">
+          <span class="mono-id" id="insp-id">META-T1</span>
+          <span class="stage-badge" id="insp-stage">implementing</span>
+        </div>
+        <button class="icon-btn" id="insp-close" aria-label="Close inspector">✕</button>
+      </div>
+      <div class="inspector-body" id="insp-body"></div>
+    </aside>
+  </div>
+
+  <dialog class="cmd-dialog" id="cmd-dialog" aria-label="Command palette">
+    <div class="cmd-head">
+      <input id="cmd-input" type="text" placeholder="Jump to view, ticket, or action…" autocomplete="off" />
+      <kbd>ESC</kbd>
+    </div>
+    <div class="cmd-list" id="cmd-list"></div>
+  </dialog>
+
+  <div class="toast-region" id="toast-region" aria-live="polite"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

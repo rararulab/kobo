@@ -12,6 +12,7 @@ const sandbox_mod = @import("../runtime/sandbox.zig");
 const holdout_io = @import("../runtime/holdout_io.zig");
 const github_io = @import("../runtime/github_io.zig");
 const remote_mod = @import("../runtime/remote.zig");
+const telemetry_mod = @import("../runtime/telemetry.zig");
 const driver = @import("../runtime/driver.zig");
 const lifecycle = @import("../runtime/lifecycle.zig");
 const pool = @import("../runtime/pool.zig");
@@ -56,6 +57,7 @@ const command_table = std.StaticStringMap(CommandFn).initComptime(.{
     .{ "issue", cmdIssue },
     .{ "pr", cmdPr },
     .{ "remote", cmdRemote },
+    .{ "telemetry", cmdTelemetry },
     .{ "gate", cmdGate },
     .{ "status", cmdStatus },
     .{ "gateway", cmdGateway },
@@ -409,6 +411,26 @@ fn cmdRemote(ctx: *Context, argv: args_mod.ArgView) !void {
         return ctx.out.print("Remote exec ({s}): passed={s} exit={d}\n{s}{s}\n", .{ argv.items[1], if (out.passed) "true" else "false", out.exit_code, out.stdout, out.stderr });
     }
     try ctx.out.writeAll("Usage: kobo remote status <host> | bootstrap <host> [--dir ~/code/rararulab/kobo] [--repo-url ...] | exec <host> \"<cmd>\" [--dir <dir>]\n");
+}
+
+fn cmdTelemetry(ctx: *Context, argv: args_mod.ArgView) !void {
+    if (argv.items.len >= 1 and std.mem.eql(u8, argv.items[0], "snapshot")) {
+        const flags = args_mod.ArgView.init(argv.items[1..]);
+        const j = try telemetry_mod.buildTelemetryJsonAlloc(ctx.store, flags.strOr("--node", "local"));
+        defer ctx.gpa.free(j);
+        return ctx.out.writeAll(j);
+    }
+    if (argv.items.len >= 1 and std.mem.eql(u8, argv.items[0], "push")) {
+        const flags = args_mod.ArgView.init(argv.items[1..]);
+        const ep = flags.str("--endpoint") orelse ctx.getEnv("KOBO_TELEMETRY_URL") orelse {
+            return ctx.out.writeAll("Usage: kobo telemetry push --endpoint <worker_url> [--node <name>] [--token <secret>]\n");
+        };
+        const tok = flags.str("--token") orelse ctx.getEnv("KOBO_TELEMETRY_TOKEN");
+        const node = flags.strOr("--node", ctx.getEnv("KOBO_NODE_NAME") orelse "local");
+        const ok = try telemetry_mod.pushTelemetry(ctx.store, ep, tok, node);
+        return ctx.out.print("Telemetry push ({s} -> {s}): ok={s}\n", .{ node, ep, if (ok) "true" else "false" });
+    }
+    try ctx.out.writeAll("Usage: kobo telemetry snapshot [--node <name>] | push --endpoint <url> [--node <name>] [--token <secret>]\n");
 }
 
 fn cmdGate(ctx: *Context, argv: args_mod.ArgView) !void {

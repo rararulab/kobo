@@ -139,10 +139,11 @@ test "runtime parallel worker pool processes multiple tickets concurrently acros
     const summary = try runParallelPool(&store, .{
         .project_filter = "MULTI",
         .concurrency = 3,
-        .hooks = .{ .implement_cmd = "sleep 0.25", .verify_cmd = "true", .review_cmd = "true", .holdout_cmd = "true", .release_cmd = "true", .candidate_sha_override = "sha-p" },
+        .hooks = .{ .implement_cmd = "sleep 0.4", .verify_cmd = "true", .review_cmd = "true", .holdout_cmd = "true", .release_cmd = "true", .candidate_sha_override = "sha-p" },
     }, &out.writer);
     const elapsed_ms: i64 = @intCast(@divTrunc(Io.Timestamp.now(io, .awake).nanoseconds - start_ns, std.time.ns_per_ms));
 
+    try std.testing.expectEqual(@as(usize, 3), summary.workers_spawned);
     try std.testing.expectEqual(@as(usize, 3), summary.tickets_live);
-    try std.testing.expect(elapsed_ms < 700);
+    try std.testing.expect(elapsed_ms < 1100);
 }

@@ -22,4 +22,11 @@ if [ ! -x "$BIN" ]; then
   BIN="$FALLBACK_BIN"
 fi
 
-exec "$BIN" --state-dir "$STATE_DIR" loop --once --ci-sync --issue-sync --audit --self-upgrade
+push_telemetry() {
+  if [ -n "${KOBO_TELEMETRY_URL:-}" ]; then
+    "$BIN" --state-dir "$STATE_DIR" telemetry push --endpoint "$KOBO_TELEMETRY_URL" --node "${KOBO_NODE_NAME:-$(hostname -s)}" || true
+  fi
+}
+trap push_telemetry EXIT
+
+"$BIN" --state-dir "$STATE_DIR" loop --once --ci-sync --issue-sync --audit --self-upgrade

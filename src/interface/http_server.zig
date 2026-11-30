@@ -6,6 +6,7 @@ const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const store_mod = @import("../runtime/store.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
+const telemetry = @import("../runtime/telemetry.zig");
 const driver = @import("../runtime/driver.zig");
 
 pub const RouteResponse = struct {
@@ -33,7 +34,11 @@ const routes = [_]Route{
     .{ .method = .GET, .path = "/metrics", .handler = handleMetrics },
     .{ .method = .GET, .path = "/api/v1/state", .handler = handleState },
     .{ .method = .GET, .path = "/api/v1/gateway", .handler = handleGateway },
-    .{ .method = .GET, .path = "/", .handler = handleMobileUi },
+    .{ .method = .GET, .path = "/api/v1/telemetry", .handler = handleTelemetry },
+    .{ .method = .GET, .path = "/api/v1/nodes", .handler = handleNodes },
+    .{ .method = .GET, .path = "/", .handler = handleUiIndex },
+    .{ .method = .GET, .path = "/styles.css", .handler = handleCssAsset },
+    .{ .method = .GET, .path = "/app.js", .handler = handleJsAsset },
     .{ .method = .POST, .path = "/api/v1/intake", .mutating = true, .handler = handleIntake },
     .{ .method = .POST, .path = "/api/v1/tickets", .mutating = true, .handler = handleCreateTicket },
     .{ .method = .POST, .path = "/api/v1/ops/alerts", .mutating = true, .handler = handleOpsAlert },
@@ -121,8 +126,9 @@ pub fn routeRequestWithAuth(
     auth_header: ?[]const u8,
     expected_token: ?[]const u8,
 ) !RouteResponse {
+    const path_only = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
     for (routes) |r| {
-        if (r.method != method or !std.mem.eql(u8, r.path, target)) continue;
+        if (r.method != method or !std.mem.eql(u8, r.path, path_only)) continue;
         if (r.mutating and !isAuthorized(auth_header, expected_token)) {
             return jsonResponse(gpa, .unauthorized, "{\"error\":\"unauthorized\"}\n");
         }
@@ -183,6 +189,16 @@ fn handleGateway(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteRespo
     var gw = try gateway_mod.Gateway.init(gpa, s.io, s.state_dir);
     defer gw.deinit();
     return .{ .status = .ok, .content_type = "application/json", .body = try gw.serializeJsonAlloc(gpa) };
+}
+
+fn handleTelemetry(s: *store_mod.Store, _: Allocator, _: []const u8) !RouteResponse {
+    return .{ .status = .ok, .content_type = "application/json", .body = try telemetry.buildTelemetryJsonAlloc(s, "local") };
+}
+
+fn handleNodes(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
+    s.syncClock();
+    const body = try std.fmt.allocPrint(gpa, "{{\"nodes\":[{{\"name\":\"local\",\"timestamp\":{d}}}]}}\n", .{s.ledger.clock_unix});
+    return .{ .status = .ok, .content_type = "application/json", .body = body };
 }
 
 fn handleIntake(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
@@ -271,7 +287,35 @@ fn handleGateResolve(s: *store_mod.Store, gpa: Allocator, body: []const u8) !Rou
     return .{ .status = .ok, .content_type = "application/json", .body = resp };
 }
 
-fn handleMobileUi(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
+fn handleUiIndex(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
+    if (readAssetAlloc(gpa, s.io, "web/public/index.html")) |html| {
+        return .{ .status = .ok, .content_type = "text/html; charset=utf-8", .body = html };
+    } else |_| {}
+    return handleFallbackUi(s, gpa);
+}
+
+fn handleCssAsset(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
+    const css = readAssetAlloc(gpa, s.io, "web/public/styles.css") catch return jsonResponse(gpa, .not_found, "{\"error\":\"styles.css not found\"}\n");
+    return .{ .status = .ok, .content_type = "text/css; charset=utf-8", .body = css };
+}
+
+fn handleJsAsset(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
+    const js = readAssetAlloc(gpa, s.io, "web/public/app.js") catch return jsonResponse(gpa, .not_found, "{\"error\":\"app.js not found\"}\n");
+    return .{ .status = .ok, .content_type = "application/javascript; charset=utf-8", .body = js };
+}
+
+fn readAssetAlloc(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
+    var file = try Io.Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+    const stat = try file.stat(io);
+    const size: usize = @intCast(@min(stat.size, 512 * 1024));
+    const buf = try gpa.alloc(u8, size);
+    errdefer gpa.free(buf);
+    const n = try file.readPositionalAll(io, buf, 0);
+    return buf[0..n];
+}
+
+fn handleFallbackUi(s: *store_mod.Store, gpa: Allocator) !RouteResponse {
     const l = &s.ledger;
     var out: Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
