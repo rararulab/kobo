@@ -8,8 +8,8 @@ const gateway_mod = @import("gateway.zig");
 const lifecycle = @import("lifecycle.zig");
 
 /// Imperative Telemetry Snapshot & Push Exporter (`kobo telemetry snapshot|push`, `GET /api/v1/telemetry`).
-/// Aggregates ledger, gateway, self-upgrade canary, recent events/usage JSONL, and execution receipts
-/// for both local `kobo serve` UI and NAT-friendly Cloudflare Workers KV push ingestion.
+/// Aggregates ledger, gateway, self-upgrade canary, recent events/usage JSONL, structured runs,
+/// and backward-compatible execution receipts for local `kobo serve` UI and Cloudflare Workers KV.
 pub const ReceiptSummary = struct {
     name: []u8,
     size_bytes: u64,
@@ -19,6 +19,52 @@ pub const ReceiptSummary = struct {
         gpa.free(self.name);
         gpa.free(self.tail);
     }
+};
+
+pub const RunRecord = struct {
+    run_id: []u8,
+    command: []u8,
+    exit_code: u8,
+    duration_ms: i64,
+    stdout: []u8,
+    stderr: []u8,
+    file_name: []u8,
+    size_bytes: u64,
+
+    pub fn deinit(self: *RunRecord, gpa: Allocator) void {
+        gpa.free(self.run_id);
+        gpa.free(self.command);
+        gpa.free(self.stdout);
+        gpa.free(self.stderr);
+        gpa.free(self.file_name);
+    }
+};
+
+const RunCollection = struct {
+    runs: std.ArrayList(RunRecord) = .empty,
+    receipts: std.ArrayList(ReceiptSummary) = .empty,
+
+    fn deinit(self: *RunCollection, gpa: Allocator) void {
+        for (self.runs.items) |*r| r.deinit(gpa);
+        self.runs.deinit(gpa);
+        for (self.receipts.items) |*r| r.deinit(gpa);
+        self.receipts.deinit(gpa);
+    }
+};
+
+const RunFileEntry = struct {
+    name: []u8,
+    size_bytes: u64,
+    mtime_ns: i96,
+};
+
+const RawReceiptJson = struct {
+    run_id: ?[]const u8 = null,
+    command: ?[]const u8 = null,
+    exit_code: ?i64 = null,
+    duration_ms: ?i64 = null,
+    stdout: ?[]const u8 = null,
+    stderr: ?[]const u8 = null,
 };
 
 pub fn buildTelemetryJsonAlloc(store: *store_mod.Store, node_name: []const u8) ![]u8 {
@@ -43,12 +89,11 @@ pub fn buildTelemetryJsonAlloc(store: *store_mod.Store, node_name: []const u8) !
     const usage_arr = try readJsonlTailArrayAlloc(gpa, store.io, store.state_dir, "gateway.usage.jsonl", 50);
     defer gpa.free(usage_arr);
 
-    var receipts = try collectReceipts(gpa, store.io, store.state_dir, 25);
-    defer {
-        for (receipts.items) |*r| r.deinit(gpa);
-        receipts.deinit(gpa);
-    }
-    const receipts_json = try std.json.Stringify.valueAlloc(gpa, receipts.items, .{});
+    var collected = try collectRunsAndReceipts(gpa, store.io, store.state_dir, limits.max_telemetry_runs);
+    defer collected.deinit(gpa);
+    const runs_json = try std.json.Stringify.valueAlloc(gpa, collected.runs.items, .{});
+    defer gpa.free(runs_json);
+    const receipts_json = try std.json.Stringify.valueAlloc(gpa, collected.receipts.items, .{});
     defer gpa.free(receipts_json);
 
     var out: Io.Writer.Allocating = .init(gpa);
@@ -60,9 +105,10 @@ pub fn buildTelemetryJsonAlloc(store: *store_mod.Store, node_name: []const u8) !
         .state_dir = store.state_dir,
         .timestamp = store.ledger.clock_unix,
     }, .{}, w);
-    try w.print(",\n  \"ledger\": {s},\n  \"gateway\": {s},\n  \"self_upgrade\": {s},\n  \"events\": {s},\n  \"usage\": {s},\n  \"receipts\": {s}\n}}\n", .{
-        ledger_json, gw_json, up_json, events_arr, usage_arr, receipts_json,
-    });
+    try w.print(
+        ",\n  \"ledger\": {s},\n  \"gateway\": {s},\n  \"self_upgrade\": {s},\n  \"events\": {s},\n  \"usage\": {s},\n  \"runs\": {s},\n  \"receipts\": {s}\n}}\n",
+        .{ ledger_json, gw_json, up_json, events_arr, usage_arr, runs_json, receipts_json },
+    );
     return out.toOwnedSlice();
 }
 
@@ -131,35 +177,187 @@ fn readJsonlTailArrayAlloc(gpa: Allocator, io: Io, state_dir: []const u8, filena
     return out.toOwnedSlice(gpa);
 }
 
-fn collectReceipts(gpa: Allocator, io: Io, state_dir: []const u8, max_count: usize) !std.ArrayList(ReceiptSummary) {
-    var list: std.ArrayList(ReceiptSummary) = .empty;
-    errdefer {
-        for (list.items) |*r| r.deinit(gpa);
-        list.deinit(gpa);
-    }
+fn collectRunsAndReceipts(gpa: Allocator, io: Io, state_dir: []const u8, max_count: u32) !RunCollection {
+    limits.assert(max_count > 0);
+    limits.assert(max_count <= limits.max_telemetry_run_scan);
+
+    var out: RunCollection = .{};
+    errdefer out.deinit(gpa);
+
     const dir_path = try std.fmt.allocPrint(gpa, "{s}/runs", .{state_dir});
     defer gpa.free(dir_path);
 
-    var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return list;
+    var entries = try scanRunFiles(gpa, io, dir_path);
+    defer {
+        for (entries.items) |e| gpa.free(e.name);
+        entries.deinit(gpa);
+    }
+
+    var dir = Io.Dir.cwd().openDir(io, dir_path, .{}) catch return out;
     defer dir.close(io);
 
-    var it = dir.iterate();
-    while (try it.next(io)) |entry| {
-        if (list.items.len >= max_count) break;
-        if (entry.kind != .file) continue;
-        const fpath = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ dir_path, entry.name });
-        defer gpa.free(fpath);
-        var file = Io.Dir.cwd().openFile(io, fpath, .{}) catch continue;
+    const count = @min(entries.items.len, @as(usize, @intCast(max_count)));
+    for (entries.items[0..count]) |entry| {
+        var file = dir.openFile(io, entry.name, .{}) catch continue;
         defer file.close(io);
-        const stat = file.stat(io) catch continue;
-        const tail = readOpenedFileTailAlloc(gpa, io, file, stat.size, 2048) catch try gpa.dupe(u8, "");
-        try list.append(gpa, .{
-            .name = try gpa.dupe(u8, entry.name),
-            .size_bytes = stat.size,
+
+        const max_read: usize = if (entry.size_bytes <= limits.max_telemetry_run_file_bytes)
+            limits.max_telemetry_run_file_bytes
+        else
+            limits.max_telemetry_run_output_bytes;
+        const raw = readOpenedFileTailAlloc(gpa, io, file, entry.size_bytes, max_read) catch
+            try gpa.dupe(u8, "");
+        defer gpa.free(raw);
+
+        var run = try parseRunRecord(gpa, entry.name, entry.size_bytes, raw);
+        errdefer run.deinit(gpa);
+        try out.runs.append(gpa, run);
+
+        const tail = try gpa.dupe(u8, utf8TailSlice(raw, 2048));
+        errdefer gpa.free(tail);
+        const rec_name = try gpa.dupe(u8, entry.name);
+        errdefer gpa.free(rec_name);
+        try out.receipts.append(gpa, .{
+            .name = rec_name,
+            .size_bytes = entry.size_bytes,
             .tail = tail,
         });
     }
-    return list;
+    return out;
+}
+
+fn scanRunFiles(gpa: Allocator, io: Io, dir_path: []const u8) !std.ArrayList(RunFileEntry) {
+    var entries: std.ArrayList(RunFileEntry) = .empty;
+    errdefer {
+        for (entries.items) |e| gpa.free(e.name);
+        entries.deinit(gpa);
+    }
+
+    var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return entries;
+    defer dir.close(io);
+
+    var it = dir.iterate();
+    for (0..limits.max_telemetry_run_scan) |_| {
+        const entry = (try it.next(io)) orelse break;
+        if (entry.kind != .file) continue;
+        var file = dir.openFile(io, entry.name, .{}) catch continue;
+        defer file.close(io);
+        const stat = file.stat(io) catch continue;
+        const owned_name = try gpa.dupe(u8, entry.name);
+        errdefer gpa.free(owned_name);
+        try entries.append(gpa, .{
+            .name = owned_name,
+            .size_bytes = stat.size,
+            .mtime_ns = stat.mtime.nanoseconds,
+        });
+    }
+
+    std.mem.sort(RunFileEntry, entries.items, {}, runFileNewerFirst);
+    return entries;
+}
+
+fn runFileNewerFirst(_: void, a: RunFileEntry, b: RunFileEntry) bool {
+    if (a.mtime_ns != b.mtime_ns) return a.mtime_ns > b.mtime_ns;
+    return std.mem.order(u8, a.name, b.name) == .gt;
+}
+
+fn parseRunRecord(gpa: Allocator, file_name: []const u8, size_bytes: u64, raw: []const u8) !RunRecord {
+    limits.assert(file_name.len > 0);
+    const fallback_id = stripJsonExtension(file_name);
+    const parsed = std.json.parseFromSlice(RawReceiptJson, gpa, raw, .{
+        .ignore_unknown_fields = true,
+    }) catch {
+        return buildRunRecord(gpa, fallback_id, "", 0, 0, raw, "", file_name, size_bytes);
+    };
+    defer parsed.deinit();
+
+    const v = parsed.value;
+    const has_schema = v.run_id != null or v.command != null or v.exit_code != null or
+        v.duration_ms != null or v.stdout != null or v.stderr != null;
+    if (!has_schema) {
+        return buildRunRecord(gpa, fallback_id, "", 0, 0, raw, "", file_name, size_bytes);
+    }
+
+    return buildRunRecord(
+        gpa,
+        v.run_id orelse fallback_id,
+        v.command orelse "",
+        clampExitCode(v.exit_code orelse 0),
+        v.duration_ms orelse 0,
+        v.stdout orelse "",
+        v.stderr orelse "",
+        file_name,
+        size_bytes,
+    );
+}
+
+fn buildRunRecord(
+    gpa: Allocator,
+    run_id_src: []const u8,
+    command_src: []const u8,
+    exit_code: u8,
+    duration_ms: i64,
+    stdout_src: []const u8,
+    stderr_src: []const u8,
+    file_name_src: []const u8,
+    size_bytes: u64,
+) !RunRecord {
+    limits.assert(file_name_src.len > 0);
+    const max_tail: usize = limits.max_telemetry_run_output_bytes;
+    const bounded_stdout = utf8TailSlice(stdout_src, max_tail);
+    const bounded_stderr = utf8TailSlice(stderr_src, max_tail);
+    limits.assert(bounded_stdout.len <= max_tail);
+    limits.assert(bounded_stderr.len <= max_tail);
+
+    const run_id = try gpa.dupe(u8, run_id_src);
+    errdefer gpa.free(run_id);
+    const command = try gpa.dupe(u8, command_src);
+    errdefer gpa.free(command);
+    const stdout = try gpa.dupe(u8, bounded_stdout);
+    errdefer gpa.free(stdout);
+    const stderr = try gpa.dupe(u8, bounded_stderr);
+    errdefer gpa.free(stderr);
+    const file_name = try gpa.dupe(u8, file_name_src);
+    errdefer gpa.free(file_name);
+
+    return .{
+        .run_id = run_id,
+        .command = command,
+        .exit_code = exit_code,
+        .duration_ms = duration_ms,
+        .stdout = stdout,
+        .stderr = stderr,
+        .file_name = file_name,
+        .size_bytes = size_bytes,
+    };
+}
+
+fn utf8TailSlice(input: []const u8, max_bytes: usize) []const u8 {
+    limits.assert(max_bytes > 0);
+    if (input.len <= max_bytes) return input;
+    var start = input.len - max_bytes;
+    // Skip UTF-8 continuation bytes (10xxxxxx) so truncated tails remain valid UTF-8.
+    for (0..3) |_| {
+        if (start >= input.len) break;
+        if ((input[start] & 0b1100_0000) != 0b1000_0000) break;
+        start += 1;
+    }
+    const result = input[start..];
+    limits.assert(result.len <= max_bytes);
+    return result;
+}
+
+fn stripJsonExtension(file_name: []const u8) []const u8 {
+    if (std.mem.endsWith(u8, file_name, ".json") and file_name.len > 5) {
+        return file_name[0 .. file_name.len - 5];
+    }
+    return file_name;
+}
+
+fn clampExitCode(code: i64) u8 {
+    if (code < 0) return 1;
+    if (code > 255) return 255;
+    return @intCast(code);
 }
 
 fn readFileTailAlloc(gpa: Allocator, io: Io, path: []const u8, max_bytes: usize) ![]u8 {
@@ -181,7 +379,15 @@ fn readOpenedFileTailAlloc(gpa: Allocator, io: Io, file: Io.File, file_size: u64
     return shrunk;
 }
 
-test "runtime telemetry builds valid combined JSON snapshot including ledger, gateway, events, and receipts" {
+fn writeFileWithMtime(io: Io, path: []const u8, data: []const u8, mtime_sec: i64) !void {
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
+    var file = try Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
+    defer file.close(io);
+    const ts = Io.Timestamp.fromNanoseconds(@as(i96, mtime_sec) * std.time.ns_per_s);
+    try file.setTimestamps(io, .{ .modify_timestamp = .{ .new = ts } });
+}
+
+test "runtime telemetry builds structured runs newest-first with fallback and bounded tails" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     const state_dir = ".factory/test-telemetry";
@@ -196,15 +402,62 @@ test "runtime telemetry builds valid combined JSON snapshot including ledger, ga
 
     const rec_dir = ".factory/test-telemetry/runs";
     try Io.Dir.cwd().createDirPath(io, rec_dir);
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = ".factory/test-telemetry/runs/sample.json", .data = "{\"ok\":true}\n" });
+
+    const big_out = try gpa.alloc(u8, 6000);
+    defer gpa.free(big_out);
+    @memset(big_out, 'A');
+    const structured_older = try std.json.Stringify.valueAlloc(gpa, .{
+        .run_id = "verify-META-T1-2",
+        .command = "zig build check",
+        .exit_code = @as(u8, 0),
+        .duration_ms = @as(i64, 1450),
+        .stdout = big_out,
+        .stderr = "warn: minor",
+    }, .{});
+    defer gpa.free(structured_older);
+
+    try writeFileWithMtime(io, ".factory/test-telemetry/runs/verify-META-T1-2.json", structured_older, 1_700_000_100);
+    try writeFileWithMtime(io, ".factory/test-telemetry/runs/plain.log", "non-json fallback line\n", 1_700_000_200);
+    try writeFileWithMtime(io, ".factory/test-telemetry/runs/sample.json", "{\"ok\":true}\n", 1_700_000_050);
 
     const snap = try buildTelemetryJsonAlloc(&store, "local-rara");
     defer gpa.free(snap);
     limits.assert(snap.len > 64);
 
-    var parsed = try std.json.parseFromSlice(std.json.Value, gpa, snap, .{});
+    const SnapCheck = struct {
+        events: []const struct { message: []const u8 },
+        runs: []const struct {
+            run_id: []const u8,
+            command: []const u8,
+            exit_code: u8,
+            duration_ms: i64,
+            stdout: []const u8,
+            stderr: []const u8,
+            file_name: []const u8,
+            size_bytes: u64,
+        },
+        receipts: []const struct { name: []const u8, size_bytes: u64, tail: []const u8 },
+    };
+    const parsed = try std.json.parseFromSlice(SnapCheck, gpa, snap, .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
-    try std.testing.expect(std.mem.indexOf(u8, snap, "\"local-rara\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, snap, "\"sample.json\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, snap, "\"META-T1\"") != null);
+
+    try std.testing.expect(parsed.value.events.len >= 2);
+    try std.testing.expect(parsed.value.events[0].message.len > 0);
+    try std.testing.expectEqual(@as(usize, 3), parsed.value.runs.len);
+    try std.testing.expectEqual(@as(usize, 3), parsed.value.receipts.len);
+
+    // Newest-first order: plain.log (200) -> verify-META-T1-2.json (100) -> sample.json (50).
+    try std.testing.expectEqualStrings("plain.log", parsed.value.runs[0].file_name);
+    try std.testing.expectEqualStrings("non-json fallback line\n", parsed.value.runs[0].stdout);
+
+    const structured = parsed.value.runs[1];
+    try std.testing.expectEqualStrings("verify-META-T1-2", structured.run_id);
+    try std.testing.expectEqualStrings("zig build check", structured.command);
+    try std.testing.expectEqual(@as(u8, 0), structured.exit_code);
+    try std.testing.expectEqual(@as(i64, 1450), structured.duration_ms);
+    try std.testing.expectEqual(@as(usize, limits.max_telemetry_run_output_bytes), structured.stdout.len);
+    try std.testing.expectEqualStrings("warn: minor", structured.stderr);
+
+    try std.testing.expectEqualStrings("sample.json", parsed.value.runs[2].file_name);
+    try std.testing.expectEqualStrings("{\"ok\":true}\n", parsed.value.runs[2].stdout);
 }

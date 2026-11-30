@@ -12,7 +12,7 @@ import { Topbar } from "@/components/topbar";
 import { Button } from "@/components/ui/button";
 import { useTelemetry } from "@/hooks/use-telemetry";
 import { useTheme } from "@/hooks/use-theme";
-import { filterTickets } from "@kobo/sdk";
+import { filterTickets, resolveTelemetryRuns } from "@kobo/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const VIEW_TITLES: Record<ConsoleView, string> = {
@@ -96,7 +96,7 @@ export function App() {
   const incidents = data?.ledger.incidents ?? [];
   const events = data?.events ?? [];
   const usage = data?.usage ?? [];
-  const receipts = data?.receipts ?? [];
+  const runs = useMemo(() => (data ? resolveTelemetryRuns(data) : []), [data]);
 
   const visibleTickets = useMemo(
     () => filterTickets(tickets, selectedProject, search),
@@ -131,7 +131,7 @@ export function App() {
           gates: gates.filter((g) => g.status === "pending").length,
           usage: usage.length,
           incidents: incidents.filter((i) => i.status !== "resolved").length,
-          receipts: receipts.length,
+          receipts: runs.length,
         }}
         selfUpgrade={data?.self_upgrade}
         authUser={auth?.user}
@@ -220,11 +220,11 @@ export function App() {
             />
           ) : (
             <ReceiptsView
-              receipts={receipts}
+              runs={runs}
               search={search}
               selectedName={selectedReceipt}
               onSelect={setSelectedReceipt}
-              onCopied={() => notify("Copied receipt log")}
+              onCopied={() => notify("Copied run log")}
             />
           )}
         </main>
@@ -232,7 +232,8 @@ export function App() {
 
       <TicketInspector
         ticket={selectedTicket}
-        receipts={receipts}
+        runs={runs}
+        events={events}
         onClose={() => setSelectedTicketId("")}
       />
 
