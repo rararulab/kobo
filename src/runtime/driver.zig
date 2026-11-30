@@ -152,7 +152,7 @@ fn emitGitHubLifecycleFeedback(
     defer update.deinit(store.gpa);
 
     const repo_path_opt: ?[]u8 = if (store.ledger.findProjectConst(ticket.project_id)) |proj|
-        store.gpa.dupe(u8, proj.repo_path) catch null
+        store.gpa.dupe(u8, proj.repo_path) catch return
     else
         null;
     defer if (repo_path_opt) |p| store.gpa.free(p);

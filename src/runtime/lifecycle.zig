@@ -115,7 +115,16 @@ pub fn loadUpgradeState(gpa: Allocator, io: Io, state_dir: []const u8) !OwnedUpg
     errdefer arena.deinit();
     const path = try std.fmt.allocPrint(gpa, "{s}/self_upgrade.state.json", .{state_dir});
     defer gpa.free(path);
-    const raw = readFileAlloc(gpa, io, path, 64 * 1024) catch return .{ .state = .{}, .arena = arena };
+    const raw = readFileAlloc(gpa, io, path, 64 * 1024) catch |err| switch (err) {
+        error.FileNotFound => return .{ .state = .{}, .arena = arena },
+        else => return .{
+            .state = .{
+                .frozen = true,
+                .consecutive_failures = self_upgrade.max_consecutive_failures,
+            },
+            .arena = arena,
+        },
+    };
     defer gpa.free(raw);
     return .{ .state = self_upgrade.parseStateFailClosed(arena.allocator(), raw), .arena = arena };
 }
@@ -418,4 +427,23 @@ test "runtime runSelfUpgrade skips rebuild and canary when candidate_sha matches
     try std.testing.expect(frozen_out.frozen);
     try std.testing.expect(!frozen_out.promoted);
     try std.testing.expect(!frozen_out.rolled_back);
+}
+
+test "runtime loadUpgradeState treats missing file as empty and read failures as fail-closed frozen" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const state_dir = ".factory/test-self-upgrade-load";
+    Io.Dir.cwd().deleteTree(io, state_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, state_dir) catch {};
+
+    var missing = try loadUpgradeState(gpa, io, state_dir);
+    defer missing.deinit();
+    try std.testing.expect(!missing.state.frozen);
+    try std.testing.expectEqualStrings("", missing.state.last_good_sha);
+
+    try Io.Dir.cwd().createDirPath(io, ".factory/test-self-upgrade-load/self_upgrade.state.json");
+    var unreadable = try loadUpgradeState(gpa, io, state_dir);
+    defer unreadable.deinit();
+    try std.testing.expect(unreadable.state.frozen);
+    try std.testing.expectEqual(self_upgrade.max_consecutive_failures, unreadable.state.consecutive_failures);
 }

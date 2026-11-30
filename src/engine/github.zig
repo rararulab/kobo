@@ -232,6 +232,7 @@ pub fn planPrOpenedUpdate(
         try std.fmt.allocPrint(gpa, "[kobo] PR opened for `{s}` (`{s}`): {s}", .{ ticket.id, sha_display, pr_url })
     else
         try std.fmt.allocPrint(gpa, "[kobo] PR opened for `{s}` (`{s}`).", .{ ticket.id, sha_display });
+    limits.assert(body.len > 0);
     return .{
         .issue_num = issue_num,
         .add_label = label_pr_open,
@@ -252,6 +253,7 @@ pub fn planPrMergedUpdate(
         try std.fmt.allocPrint(gpa, "[kobo] PR merged for `{s}` (`{s}`): {s}", .{ ticket.id, sha_display, pr_url })
     else
         try std.fmt.allocPrint(gpa, "[kobo] PR merged for `{s}` (`{s}`).", .{ ticket.id, sha_display });
+    limits.assert(body.len > 0);
     return .{
         .issue_num = issue_num,
         .add_label = label_done,
