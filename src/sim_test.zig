@@ -2,6 +2,8 @@ const std = @import("std");
 const Io = std.Io;
 const limits = @import("core/limits.zig");
 const model = @import("core/model.zig");
+const transition = @import("core/transition.zig");
+const machines = @import("core/machines.zig");
 const ledger_mod = @import("core/ledger.zig");
 const blueprint = @import("engine/blueprint.zig");
 const ops = @import("engine/ops.zig");
@@ -142,4 +144,78 @@ test "deterministic simulation preserves all factory invariants across randomize
         if (t.stage == .live) live_count += 1;
     }
     try std.testing.expect(live_count >= 1);
+}
+
+// Pure Sans-I/O Deterministic Simulation Test (ZERO disk, ZERO subprocesses, ZERO file paths):
+// Drives 10,000 randomized steps across Blueprint transitions, SelfUpgradeMachine, AuditMachine,
+// TamperPolicy, and OpsAlertDecision under a fixed PRNG seed in <2ms.
+test "sans-io deterministic simulation verifies 10,000 state-machine steps with zero I/O" {
+    const seed: u64 = 0x5A15_1000_2026_0002;
+    var prng = std.Random.DefaultPrng.init(seed);
+    const rand = prng.random();
+
+    var up: machines.SelfUpgradeMachine = .{};
+    var aud: machines.AuditMachine = .{};
+    var stage: model.Stage = .queued;
+    var retries: u32 = 0;
+    var rounds: u32 = 0;
+
+    for (0..10_000) |_| {
+        // 1. Pure Blueprint transition invariant
+        const prev = stage;
+        const dec = switch (stage) {
+            .queued => transition.onQueued(if (rand.boolean()) .feature else .research),
+            .researching => blk: {
+                rounds += 1;
+                break :blk transition.onResearch(rand.boolean(), rounds, 2);
+            },
+            .implementing => transition.onImplement(rand.intRangeAtMost(u8, 0, 3) != 0, false, false, retries, 2),
+            .verifying => transition.onVerify(rand.boolean(), retries, 2),
+            .reviewing => transition.onReview(rand.boolean()),
+            .holdout => transition.onHoldout(rand.boolean(), retries, 2),
+            .releasing => transition.onRelease(rand.boolean()),
+            else => transition.TransitionDecision{ .next_stage = .queued, .note = "reset" },
+        };
+        if (prev.isRunnable()) limits.assert(transition.isLegalTransition(prev, dec.next_stage));
+        if (dec.reset_verify_retries) retries = 0;
+        if (dec.increment_verify_retries) retries += 1;
+        stage = if (dec.next_stage.isTerminal() or dec.next_stage == .waiting_human) blk: {
+            retries = 0;
+            rounds = 0;
+            break :blk .queued;
+        } else dec.next_stage;
+
+        // 2. Pure SelfUpgradeMachine invariant (never promotes while frozen; >=2 failures always freezes)
+        const eff = up.step(.begin);
+        if (eff == .emit_freeze_alert) {
+            limits.assert(up.frozen);
+            if (rand.intRangeAtMost(u8, 0, 4) == 0) _ = up.step(.unfreeze);
+        } else {
+            limits.assert(eff == .run_build and !up.frozen);
+            if (rand.boolean()) {
+                limits.assert(up.step(.build_ok) == .run_canary);
+                if (rand.boolean()) {
+                    limits.assert(up.step(.canary_ok) == .promote_atomic);
+                    limits.assert(up.consecutive_failures == 0 and !up.frozen);
+                } else {
+                    _ = up.step(.canary_fail);
+                    limits.assert(up.consecutive_failures < machines.max_consecutive_upgrade_failures or up.frozen);
+                }
+            } else {
+                _ = up.step(.build_fail);
+                limits.assert(up.consecutive_failures < machines.max_consecutive_upgrade_failures or up.frozen);
+            }
+        }
+
+        // 3. Pure Audit & Tamper & Ops invariants
+        aud.ingestRecord(if (rand.boolean()) "blueprint.verify_failed" else "blueprint.tamper_blocked");
+        limits.assert(machines.countProtectedViolations("src/tools/lint.zig\n", .feature) == 1);
+        limits.assert(machines.countProtectedViolations("src/tools/lint.zig\n", .maintenance) == 0);
+        const od = machines.decideOpsAlert(rand.boolean(), .p0, true);
+        limits.assert(od.deduplicated != od.should_rollback);
+    }
+
+    try std.testing.expectEqual(@as(u32, 10_000), aud.total_events);
+    try std.testing.expect(aud.graduationCandidates() >= 1);
+    try std.testing.expect(up.upgrades_succeeded >= 100);
 }

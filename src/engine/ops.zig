@@ -1,6 +1,7 @@
 const std = @import("std");
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
+const machines = @import("../core/machines.zig");
 const ledger_mod = @import("../core/ledger.zig");
 const runner = @import("../runtime/runner.zig");
 const acceptance = @import("acceptance.zig");
@@ -20,6 +21,11 @@ pub const AlertIngestResult = struct {
     rollback_release_id: []const u8,
     ticket_id: []const u8,
     occurrences: u32,
+};
+
+const RollbackOutcome = struct {
+    rolled_back: bool = false,
+    release_id: []const u8 = "",
 };
 
 pub fn ingestAlert(l: *ledger_mod.Ledger, alert: AlertInput) !AlertIngestResult {
@@ -42,8 +48,9 @@ pub fn ingestAlert(l: *ledger_mod.Ledger, alert: AlertInput) !AlertIngestResult 
         };
     }
 
-    const rb = try attemptP0Rollback(l, proj, alert);
-    const ticket_id = try createIncidentTicket(l, alert);
+    const decision = machines.decideOpsAlert(false, alert.severity, proj.previous_good_sha.len > 0);
+    const rb: RollbackOutcome = if (decision.should_rollback) try attemptP0Rollback(l, proj, alert) else .{};
+    const ticket_id = try createIncidentTicket(l, alert, decision.ticket_priority);
 
     const inc_id = try l.fmtStr("INC-{d}", .{l.next_incident_num});
     l.next_incident_num += 1;
@@ -68,7 +75,7 @@ pub fn ingestAlert(l: *ledger_mod.Ledger, alert: AlertInput) !AlertIngestResult 
     return .{ .incident_id = inc_id, .deduplicated = false, .rolled_back = rb.rolled_back, .rollback_release_id = rb.release_id, .ticket_id = ticket_id, .occurrences = 1 };
 }
 
-fn attemptP0Rollback(l: *ledger_mod.Ledger, proj: *model.Project, alert: AlertInput) !struct { rolled_back: bool, release_id: []const u8 } {
+fn attemptP0Rollback(l: *ledger_mod.Ledger, proj: *model.Project, alert: AlertInput) !RollbackOutcome {
     if (alert.severity != .p0 or proj.previous_good_sha.len == 0) return .{ .rolled_back = false, .release_id = "" };
     const prev_good = proj.previous_good_sha;
 
@@ -93,16 +100,11 @@ fn attemptP0Rollback(l: *ledger_mod.Ledger, proj: *model.Project, alert: AlertIn
     return .{ .rolled_back = true, .release_id = rel.release_id };
 }
 
-fn createIncidentTicket(l: *ledger_mod.Ledger, alert: AlertInput) ![]const u8 {
+fn createIncidentTicket(l: *ledger_mod.Ledger, alert: AlertInput, prio: u8) ![]const u8 {
     const title = try std.fmt.allocPrint(l.gpa, "[{s}] {s}", .{ @tagName(alert.severity), alert.fingerprint });
     defer l.gpa.free(title);
     const brief = try std.fmt.allocPrint(l.gpa, "Production alert on {s}: {s}. Reproduce in sandbox, add regression test, fix via GitOps PR.", .{ alert.release_sha, alert.summary });
     defer l.gpa.free(brief);
-    const prio: u8 = switch (alert.severity) {
-        .p0 => 0,
-        .p1 => 1,
-        .p2 => 2,
-    };
     return (try l.createTicket(alert.project_id, title, brief, .incident, prio, null)).id;
 }
 

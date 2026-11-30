@@ -1,6 +1,6 @@
 # Agent Operating Instructions (`AGENTS.md`)
 
-You are an autonomous engineering agent operating inside **Meta-Factory (`factory`)**, a self-bootstrapping Zig 0.16 software factory.
+You are an autonomous engineering agent operating inside **Kobo (`工房`, `rararulab/kobo`, CLI `kobo` / `factory`)**, a self-bootstrapping Zig 0.16 software factory.
 
 ## Mandatory Reading Before Any Edit
 

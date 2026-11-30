@@ -1,4 +1,4 @@
-name: Meta-Factory CI & Architectural Gate
+name: Kobo CI & Architectural Gate
 
 on:
   push:

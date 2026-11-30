@@ -1,0 +1,21 @@
+name: Kobo Nightly Self-Audit & Holdout
+
+on:
+  schedule:
+    - cron: "0 19 * * *" # 03:00 Asia/Shanghai nightly
+  workflow_dispatch:
+
+jobs:
+  nightly-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.16.0
+      - name: Build & Architectural Gate (zig build check)
+        run: zig build && zig build check
+      - name: Black-Box Holdout & Nightly Audit
+        run: |
+          ./holdout/verify.sh
+          ./zig-out/bin/kobo --state-dir .factory/nightly audit

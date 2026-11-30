@@ -1,6 +1,6 @@
-# Meta-Factory Living Specification (`SPEC.md`)
+# Kobo (`工房`) Living Specification (`SPEC.md`)
 
-> This repository is **Meta-Factory (`factory`)** — a self-bootstrapping, Zig-native "Factory of Factories" designed for One-Person Companies (OPC). It orchestrates external coding agents (via `magpie`, `codex`, `claude`, `gemini`, or shell runners) across the full software service lifecycle with minimal human intervention.
+> This repository is **Kobo (`rararulab/kobo`, CLI: `kobo` / compat alias `factory`)** — a self-bootstrapping, Zig 0.16 "Factory of Factories" designed for One-Person Companies (OPC). It orchestrates external coding agents (`agy`, `gemini`, `codex`, `claude`, `goose`, optionally backed by `yetone/magpie`) across the full software lifecycle with minimal human intervention.
 
 ## 1. Mission & Non-Goals
 

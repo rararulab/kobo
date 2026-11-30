@@ -3,24 +3,13 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
+const machines = @import("../core/machines.zig");
 const runner = @import("../runtime/runner.zig");
 
-/// Tamper-proof Acceptance & External Holdout Engine.
-/// Enforces separation of powers (StrongDM Holdout + mechanical diff guard):
-///   1. Protected-path diff guard blocks feature/bug/incident tickets from weakening
-///      holdouts, AST linters, style gates, skills, or governance invariants.
-///   2. External isolated holdouts live in `<state_dir>/holdouts/<project_id>/`,
-///      completely outside the repo and hidden from implementing sandboxes.
-///   3. Production incidents automatically lock permanent regression holdout scripts.
-pub const protected_prefixes = [_][]const u8{
-    "holdout/",
-    "tools/",
-    "src/tools/",
-    ".agents/skills/",
-    ".github/workflows/",
-    "INVARIANTS.md",
-    "docs/ZIG_STANDARDS.md",
-};
+/// Tamper-proof Acceptance & External Holdout Engine (I/O shell over `core/machines` TamperPolicy).
+pub const protected_prefixes = machines.protected_prefixes;
+pub const isProtectedPath = machines.isProtectedPath;
+pub const ticketMayModifyProtected = machines.ticketMayModifyProtected;
 
 pub const DiffAuditResult = struct {
     passed: bool,
@@ -42,19 +31,6 @@ pub const ExternalHoldoutRun = struct {
         gpa.free(self.receipt_path);
     }
 };
-
-pub fn isProtectedPath(rel_path: []const u8) bool {
-    const trimmed = std.mem.trim(u8, rel_path, " \t\r\n");
-    if (trimmed.len == 0) return false;
-    for (protected_prefixes) |prefix| {
-        if (std.mem.startsWith(u8, trimmed, prefix)) return true;
-    }
-    return false;
-}
-
-pub fn ticketMayModifyProtected(kind: model.TicketKind) bool {
-    return kind == .maintenance or kind == .bootstrap;
-}
 
 /// Pure function: checks newline-delimited changed file paths against protected governance prefixes.
 pub fn auditChangedPathList(gpa: Allocator, changed_paths: []const u8, kind: model.TicketKind) !DiffAuditResult {

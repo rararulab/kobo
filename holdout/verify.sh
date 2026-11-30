@@ -3,14 +3,16 @@
 # Coding agents are prohibited from relaxing these black-box assertions.
 set -eu
 
-BIN="${FACTORY_BIN:-./zig-out/bin/factory}"
-WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/factory-holdout.XXXXXX")"
+BIN="${KOBO_BIN:-${FACTORY_BIN:-./zig-out/bin/kobo}}"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kobo-holdout.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 echo "[holdout] 1. Verify required living docs, AST architectural lint & binary"
 test -x "$BIN"
+test -x ./zig-out/bin/factory
 test -f SPEC.md
 test -f INVARIANTS.md
+test -f LESSONS.md
 test -f src/tools/lint.zig
 sh tools/check_zig_style.sh
 if [ -x ./zig-out/bin/arch-lint ]; then
@@ -79,5 +81,8 @@ test -f "$WORK_DIR/child-api/.agents/skills/zig-tiger-style/SKILL.md"
 "$BIN" --state-dir "$WORK_DIR/state" holdout list CHILD | grep -q "suite.sh"
 "$BIN" --state-dir "$WORK_DIR/state" holdout list META | grep -q "reg-INC-1.sh"
 "$BIN" --state-dir "$WORK_DIR/state" audit | grep -q "Nightly Audit complete"
+"$BIN" --state-dir "$WORK_DIR/state" self-upgrade | grep -q "Kobo Self-Upgrade Status"
+"$BIN" --state-dir "$WORK_DIR/state" loop --once --audit --project NONE | grep -q "Kobo Autonomous Loop"
+"$BIN" --state-dir "$WORK_DIR/state" daemon | grep -q "com.rararulab.kobo"
 
 echo "[holdout] ALL BLACK-BOX HOLDOUT CHECKS PASSED!"

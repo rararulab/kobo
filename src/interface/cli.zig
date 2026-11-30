@@ -14,6 +14,7 @@ const bootstrap = @import("../engine/bootstrap.zig");
 const templates = @import("../engine/templates.zig");
 const acceptance = @import("../engine/acceptance.zig");
 const audit = @import("../engine/audit.zig");
+const self_upgrade = @import("../engine/self_upgrade.zig");
 const http_server = @import("http_server.zig");
 const mcp = @import("mcp.zig");
 const args_mod = @import("args.zig");
@@ -39,6 +40,9 @@ const command_table = std.StaticStringMap(CommandFn).initComptime(.{
     .{ "ticket", cmdTicket },
     .{ "tick", cmdTick },
     .{ "run", cmdRun },
+    .{ "loop", cmdLoop },
+    .{ "self-upgrade", cmdSelfUpgrade },
+    .{ "daemon", cmdDaemon },
     .{ "research", cmdResearch },
     .{ "ops", cmdOps },
     .{ "holdout", cmdHoldout },
@@ -240,6 +244,82 @@ fn cmdRun(ctx: *Context, argv: args_mod.ArgView) !void {
     });
 }
 
+fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
+    const hooks = parseStepHooks(argv, true);
+    const max_cycles: u32 = if (argv.has("--once")) 1 else argv.intOr(u32, "--max-cycles", 1);
+    const concurrency = argv.intOr(usize, "--concurrency", 3);
+    const run_audit = argv.has("--audit");
+    const do_upgrade = argv.has("--self-upgrade");
+
+    for (0..max_cycles) |cycle| {
+        try ctx.out.print("=== Kobo Autonomous Loop [cycle {d}/{d}] ===\n", .{ cycle + 1, max_cycles });
+        const sum = try scheduler.runParallelPool(ctx.ledger, .{
+            .project_filter = argv.str("--project"),
+            .concurrency = concurrency,
+            .max_steps_per_ticket = argv.intOr(usize, "--max-steps", 15),
+            .hooks = hooks,
+        }, ctx.out);
+        try ctx.out.print("  pool: tickets={d} live={d} waiting_human={d}\n", .{ sum.tickets_processed, sum.tickets_live, sum.tickets_waiting_human });
+
+        if (run_audit) {
+            var rep = try audit.runNightlyAudit(ctx.ledger);
+            defer rep.deinit(ctx.gpa);
+            try ctx.out.print("  audit: events={d} graduation_candidates={d} report={s}\n", .{ rep.total_events, rep.graduation_candidates, rep.report_path });
+        }
+        if (do_upgrade) {
+            var up = try self_upgrade.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir });
+            defer up.deinit(ctx.gpa);
+            try ctx.out.print("  self-upgrade: promoted={s} rolled_back={s} frozen={s} ({s})\n", .{
+                if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", up.note,
+            });
+            if (up.frozen) break;
+        }
+    }
+}
+
+fn cmdSelfUpgrade(ctx: *Context, argv: args_mod.ArgView) !void {
+    if (argv.has("--unfreeze")) {
+        try self_upgrade.unfreezeState(ctx.gpa, ctx.io, ctx.state_dir);
+        return ctx.out.writeAll("Unfroze Kobo self-evolution state (consecutive_failures reset to 0).\n");
+    }
+    if (argv.has("--run")) {
+        var up = try self_upgrade.runSelfUpgrade(ctx.gpa, ctx.io, .{
+            .state_dir = ctx.state_dir,
+            .canary_cmd = argv.strOr("--canary-cmd", "./holdout/verify.sh"),
+        });
+        defer up.deinit(ctx.gpa);
+        return ctx.out.print("Self-upgrade: promoted={s} rolled_back={s} frozen={s}\n  live: {s}\n  prev: {s}\n  note: {s}\n", .{
+            if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", up.live_binary_path, up.prev_binary_path, up.note,
+        });
+    }
+    var owned = try self_upgrade.loadState(ctx.gpa, ctx.io, ctx.state_dir);
+    defer owned.deinit();
+    const st = owned.state;
+    try ctx.out.print("Kobo Self-Upgrade Status (state={s})\n  frozen: {s} | consecutive_failures: {d}/{d}\n  succeeded: {d} | rolled_back: {d} | last_good_sha: {s}\n", .{
+        ctx.state_dir, if (st.frozen) "true" else "false", st.consecutive_failures, self_upgrade.max_consecutive_failures, st.upgrades_succeeded, st.upgrades_rolled_back, st.last_good_sha,
+    });
+}
+
+fn cmdDaemon(ctx: *Context, argv: args_mod.ArgView) !void {
+    const cwd_abs = try std.process.currentPathAlloc(ctx.io, ctx.gpa);
+    defer ctx.gpa.free(cwd_abs);
+    const bin_abs = try std.fmt.allocPrint(ctx.gpa, "{s}/zig-out/bin/kobo", .{cwd_abs});
+    defer ctx.gpa.free(bin_abs);
+    const state_abs = if (std.fs.path.isAbsolute(ctx.state_dir))
+        try ctx.gpa.dupe(u8, ctx.state_dir)
+    else
+        try std.fmt.allocPrint(ctx.gpa, "{s}/{s}", .{ cwd_abs, ctx.state_dir });
+    defer ctx.gpa.free(state_abs);
+
+    const plist = try self_upgrade.renderLaunchdPlist(ctx.gpa, bin_abs, cwd_abs, state_abs, argv.intOr(u32, "--interval", 300));
+    defer ctx.gpa.free(plist);
+    if (argv.str("--out")) |out_path| {
+        try Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = out_path, .data = plist });
+        return ctx.out.print("Wrote macOS launchd plist to {s}\n", .{out_path});
+    }
+    try ctx.out.writeAll(plist);
+}
+
 fn cmdResearch(ctx: *Context, argv: args_mod.ArgView) !void {
     if (argv.items.len < 4) return ctx.out.writeAll("Usage: factory research <project_id> <ticket_id> <question> <poc_cmd>\n");
     const adr_dir = try std.fmt.allocPrint(ctx.gpa, "{s}/adrs", .{ctx.state_dir});
@@ -435,9 +515,9 @@ fn parseStepHooks(flags: args_mod.ArgView, default_sandbox_auto: bool) blueprint
 
 fn printUsage(out: *Io.Writer) !void {
     try out.writeAll(
-        \\Meta-Factory (Zig 0.16) — Self-Bootstrapping Factory of Factories
+        \\Kobo (工房) — Zig 0.16 Self-Bootstrapping Software Factory (rararulab/kobo)
         \\
-        \\Usage: factory [--state-dir <path>] <command> [args]
+        \\Usage: kobo [--state-dir <path>] <command> [args]   (alias: factory)
         \\
         \\Commands:
         \\  init                        Initialize durable ledger
@@ -448,6 +528,9 @@ fn printUsage(out: *Io.Writer) !void {
         \\  ticket create ...           Create a feature/bug/research/incident ticket
         \\  tick [ticket_id] [flags]    Advance one deterministic blueprint step
         \\  run [--concurrency N]       Run parallel sandboxed worker pool
+        \\  loop [--once] [--audit] [--self-upgrade]  Run autonomous self-bootstrap cycle
+        \\  self-upgrade [--run|--unfreeze]           Run or inspect A/B Canary self-upgrade
+        \\  daemon [--interval 300] [--out plist]     Generate macOS launchd plist for 24/7 loop
         \\  research <pid> <tid> ...    Run time-boxed PoC research & write ADR + Knowledge
         \\  ops ingest ...              Ingest prod alert (dedup + P0 auto-rollback + SRE ticket)
         \\  holdout list|add ...        Inspect or lock external isolated black-box holdout scenarios

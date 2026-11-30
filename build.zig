@@ -10,18 +10,27 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    const exe_root = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "factory", .module = mod },
+        },
+    });
+
     const exe = b.addExecutable(.{
-        .name = "factory",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "factory", .module = mod },
-            },
-        }),
+        .name = "kobo",
+        .root_module = exe_root,
     });
     b.installArtifact(exe);
+
+    // Compatibility alias binary so scripts invoking `./zig-out/bin/factory` continue working seamlessly.
+    const factory_alias = b.addExecutable(.{
+        .name = "factory",
+        .root_module = exe_root,
+    });
+    b.installArtifact(factory_alias);
 
     const lint_exe = b.addExecutable(.{
         .name = "arch-lint",

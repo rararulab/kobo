@@ -1,45 +1,51 @@
-# Meta-Factory (`factory`) — Zig Self-Bootstrapping Factory of Factories
+# Kobo (`工房`) — Self-Bootstrapping Zig 0.16 Software Factory
 
-A zero-dependency **Zig 0.16** autonomous software meta-factory designed for One-Person Companies (OPC). It orchestrates heterogeneous coding agents (`agy`, `gemini`, `codex`, `claude`, `goose`, or custom cloud shell runners) through a **Magpie-inspired Unified Agent Gateway** across the full software lifecycle:
+> **`rararulab/kobo`** — A zero-dependency **Zig 0.16.0** autonomous software factory for One-Person Companies (OPC), built with TigerStyle invariants, Magpie-inspired engineering governance, sandboxed multi-agent orchestration, and tamper-proof external holdout acceptance.
 
-`Idea/Spec → Research-to-Unblock (PoC + ADR) → Isolated Worktree Implementation → Deterministic Verification → Independent Cross-Agent Review → External Holdout Gate → GitOps Release → Day-2 Ops Auto-Rollback & Self-Healing → Continuous Iteration`
-
-## Two-Layer Gateway Architecture (Meta-Factory + `yetone/magpie`)
-
-- **Layer 1 — Meta-Factory Unified Agent Gateway (`src/gateway.zig`)**: Sits *above* coding CLIs (`agy`, `gemini`, `codex`, `claude`, `goose`). Provides role-based Routing Groups (`implement`, `review`, `research`, `sre`), `agy-impl` (`--mode auto --dangerously-skip-permissions`) / `agy-plan` (`--mode plan`) primary routing, automatic 429/quota detection + failover + per-profile cooldown, and structured usage logging (`.factory/gateway.usage.jsonl`).
-- **Layer 2 — `yetone/magpie` LLM Gateway (Optional)**: Sits *below* coding CLIs (`http://127.0.0.1:3425/v1` or remote Magpie). Configure once via `factory gateway set-magpie http://127.0.0.1:3425/v1` and Meta-Factory injects the proper base URL env overrides into spawned agents so Magpie pools all your subscriptions, translates APIs across vendors, and masks secrets.
+```text
+Idea / Ask ──► Planner + Hidden Holdouts ──► Sandboxed Parallel Workers ──► Deterministic Verify (zig build check)
+                                                                                     │
+  ┌── Day-2 Ops Auto-Rollback & Regression Ratchet ◄── A/B Canary Self-Upgrade ◄─────┴── Tamper Diff Guard + Independent Review + Isolated Holdout
+  └── Nightly Audit (LESSONS.md -> 3-Strikes Graduation into AST Lint / Guard Tests)
+```
 
 ## Quickstart
 
 ```sh
-# 1. Build & run all 12 unit/integration tests (<1s in Zig 0.16)
-zig build test
+# 1. Build `kobo` (+ `factory` compat alias) & enforce fmt + AST lint + DeadFilesDetector + all unit/DST tests
+zig build && zig build check
 
-# 2. Run the end-to-end self-bootstrap ("Factory of Factories") loop
-zig build bootstrap
-
-# 3. Inspect Unified Agent Gateway (Gemini primary + Codex/Claude failover)
-./zig-out/bin/factory gateway status
-
-# 4. Dispatch a real Gemini review pass through the Unified Gateway
-./zig-out/bin/factory gateway dispatch review "Review SPEC.md and INVARIANTS.md"
-
-# 5. Wire an optional yetone/magpie LLM proxy endpoint
-./zig-out/bin/factory gateway set-magpie http://127.0.0.1:3425/v1
-
-# 6. Run the isolated black-box Holdout Verification Suite (CLI + HTTP + MCP + Ops + Gateway)
+# 2. Run the full black-box external holdout suite (CLI, HTTP, MCP, Ops, Quality Pack spawn, Audit, Loop)
 ./holdout/verify.sh
+
+# 3. Spawn a new child service with built-in Quality Pack (layered skeleton, skills, CI, AST lint, external holdout)
+./zig-out/bin/kobo spawn BILL billing-api ./services/billing-api --stack zig
+
+# 4. Drop a natural-language requirement -> autonomous decomposition + hidden holdouts -> parallel sandboxed delivery
+./zig-out/bin/kobo ask BILL "Add /v1/invoices endpoint with idempotency key" --run --concurrency 3 --sandbox auto
+
+# 5. Run a single autonomous cycle (pool + nightly audit + A/B canary self-upgrade)
+./zig-out/bin/kobo loop --once --audit --self-upgrade
+
+# 6. Generate a macOS launchd plist for unattended 24/7 operation
+./zig-out/bin/kobo daemon --interval 300 --out ~/Library/LaunchAgents/com.rararulab.kobo.plist
 ```
 
-## Core Modules
+## Strict 4-Layer Acyclic Architecture (`interface -> engine -> runtime -> core`)
 
-- **`SPEC.md` & `INVARIANTS.md`**: Living specification and mechanical invariants dogfooded by the factory itself.
-- **`src/ledger.zig`**: Crash-safe event-sourced JSONL (`ledger.events.jsonl`) + atomic JSON snapshot (`ledger.state.json`) control-plane ledger.
-- **`src/gateway.zig`**: Unified Multi-Agent Gateway (`gemini-impl` / `gemini-plan` primary, `codex-impl` / `claude-impl` failover, cooldowns, `gateway.usage.jsonl`, Magpie bridge).
-- **`src/worktree.zig`**: Git worktree isolation (`.factory/worktrees/<ticket-id>` on `factory/<ticket-id>`) so parallel agents never corrupt `main`.
-- **`src/blueprint.zig`**: Deterministic state machine with hard retry & budget circuit breakers (2 consecutive verify failures automatically trip `Research-to-Unblock`; budget caps open non-blocking `HumanGate`).
-- **`src/research.zig`**: Time-boxed `Research-to-Unblock` engine executing empirical PoCs, generating Markdown ADRs, and storing reusable `Knowledge`.
-- **`src/ops.zig`**: Day-2 Ops alert router with `(project, fingerprint, release_sha)` deduplication, immediate deterministic P0 GitOps rollback, and automatic SRE Incident ticket creation.
-- **`src/http_server.zig`**: HTTP Control Plane (`GET /` mobile Human Gate UI, `/healthz`, `/metrics`, `/api/v1/state`, `/api/v1/gateway`, `POST /api/v1/tickets`, `POST /api/v1/ops/alerts`, `POST /api/v1/gates/resolve`).
-- **`src/mcp.zig`**: Model Context Protocol (MCP) JSON-RPC 2.0 stdio server (`factory mcp`).
-- **`src/bootstrap.zig`**: Self-bootstrap loop + Paved-Road multi-cloud GitOps service generator (`factory spawn`).
+Mechanically enforced by our compiler-grade Zig AST linter ([src/tools/lint.zig](src/tools/lint.zig)) on every `zig build check`:
+
+- **`src/core/`**: `limits.zig` (hard bounds + always-on `limits.assert`), `model.zig` (zero `usize` wire types), `transition.zig` (pure Push-I/O state machine + SHA pinning), `ledger.zig` (event-sourced JSONL + atomic snapshot).
+- **`src/runtime/`**: `runner.zig` (subprocess receipts), `sandbox.zig` (`docker`/`k8s`/`seatbelt` drivers + `git clone --no-hardlinks` + Seatbelt kernel read-denial on hidden holdouts), `worktree.zig`, `gateway.zig` (multi-agent router for `agy`/`gemini`/`codex`/`claude`/`goose` + optional `yetone/magpie` LLM proxy bridge).
+- **`src/engine/`**: `blueprint.zig` (stage orchestrator), `acceptance.zig` (protected-path diff guard + external isolated holdouts + Red-Green falsification), `planner.zig` (requirement decomposer + hidden acceptance generator), `scheduler.zig` (parallel coding pool + serialized heavy verify slot), `research.zig` (`Research-to-Unblock` PoC + ADR), `ops.zig` (P0 auto-rollback + regression holdout ratchet), `audit.zig` (nightly postmortem + 3-strikes graduation), `self_upgrade.zig` (A/B dual-slot binary canary + 2-failure freeze breaker), `templates.zig` (Zig/Rust/Go/TS Quality Packs), `bootstrap.zig`.
+- **`src/interface/`**: `args.zig` (`ArgView`), `cli.zig` (`StaticStringMap` subcommand table), `http_server.zig` (`std.http.Server` + declarative routes + Bearer auth + mobile gate UI), `mcp.zig` (JSON-RPC 2.0 stdio MCP server).
+- **`src/tools/lint.zig` & `src/sim_test.zig`**: AST architectural gate (`<= 75` lines/fn, `<= 600` lines/file, acyclic DAG, TigerBeetle `DeadFilesDetector`) and seeded deterministic simulation test.
+
+## Governance & Living Docs
+
+- [SPEC.md](SPEC.md) — Architecture & lifecycle contracts
+- [INVARIANTS.md](INVARIANTS.md) — Mechanical invariants
+- [LESSONS.md](LESSONS.md) — Nightly postmortem & 3-strikes graduation log
+- [docs/subsystems/README.md](docs/subsystems/README.md) — Subsystem design references
+- [docs/ZIG_STANDARDS.md](docs/ZIG_STANDARDS.md) — matklad / TigerStyle rules
+- [.agents/skills/](.agents/skills/) — Vendored community `zig-0-16` & `zig-tiger-style` agent skills

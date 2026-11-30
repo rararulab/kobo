@@ -13,6 +13,8 @@ const Allocator = std.mem.Allocator;
 ///   6. Zero unannotated `while (true)` loops
 ///   7. Zero `usize` in `src/core/model.zig` and zero `std.debug.assert` in `src/`
 ///   8. TigerBeetle `DeadFilesDetector`: zero orphaned `.zig` files ignored by lazy compilation
+///   9. Strict Sans-I/O Core: pure `src/core/` state machines (`limits`, `model`, `transition`, `machines`)
+///      MUST NOT touch `std.Io`, `std.fs`, `std.process`, or `std.posix`
 const max_fn_lines: u32 = 75;
 const max_file_lines: u32 = 600;
 const max_else_if_depth_general: u32 = 2;
@@ -184,6 +186,7 @@ fn checkAstNodes(
             checkBuiltinImport(state, tree, node, full_path, rel_under_src, layer);
         }
         if (tag == .field_access and layer != .tools) checkDebugAssert(state, tree, node, full_path);
+        if (tag == .field_access and isSansIoCoreFile(rel_under_src)) checkSansIoPurity(state, tree, node, full_path);
         if (std.mem.eql(u8, rel_under_src, "core/model.zig") and tag == .identifier) {
             const tok = tree.nodeMainToken(node);
             if (std.mem.eql(u8, tree.tokenSlice(tok), "usize")) {
@@ -330,6 +333,22 @@ fn checkDebugAssert(state: *LintState, tree: *const Ast, node: Ast.Node.Index, f
     if (std.mem.eql(u8, src, "std.debug.assert")) {
         const line = tree.tokenLocation(0, tree.nodeMainToken(node)).line + 1;
         state.fail(full_path, line, "use always-on 'limits.assert' instead of 'std.debug.assert'", .{});
+    }
+}
+
+fn isSansIoCoreFile(rel_under_src: []const u8) bool {
+    if (!std.mem.startsWith(u8, rel_under_src, "core/")) return false;
+    return !std.mem.eql(u8, rel_under_src, "core/ledger.zig");
+}
+
+fn checkSansIoPurity(state: *LintState, tree: *const Ast, node: Ast.Node.Index, full_path: []const u8) void {
+    const src = tree.getNodeSource(node);
+    const forbidden_io = [_][]const u8{ "std.Io", "std.fs", "std.process", "std.posix" };
+    for (forbidden_io) |bad| {
+        if (std.mem.eql(u8, src, bad)) {
+            const line = tree.tokenLocation(0, tree.nodeMainToken(node)).line + 1;
+            state.fail(full_path, line, "Sans-I/O violation in pure core module: forbidden '{s}' (push I/O to runtime/engine)", .{bad});
+        }
     }
 }
 
