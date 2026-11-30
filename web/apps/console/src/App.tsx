@@ -3,6 +3,7 @@ import { ComposerBar } from "@/components/composer-bar";
 import { GatesView } from "@/components/gates-view";
 import { GatewayView } from "@/components/gateway-view";
 import { IncidentsView } from "@/components/incidents-view";
+import { LoginGate } from "@/components/login-gate";
 import { PipelineView } from "@/components/pipeline-view";
 import { ReceiptsView } from "@/components/receipts-view";
 import { type ConsoleView, Sidebar } from "@/components/sidebar";
@@ -47,7 +48,10 @@ export function App() {
 
   const searchRef = useRef<HTMLInputElement | null>(null);
   const { theme, toggleTheme } = useTheme();
-  const { client, nodes, data, loading, error, refresh } = useTelemetry(selectedNode, autoRefresh);
+  const { client, auth, nodes, data, loading, error, refresh } = useTelemetry(
+    selectedNode,
+    autoRefresh,
+  );
 
   const notify = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -108,6 +112,10 @@ export function App() {
   const connLabel =
     error && !data ? "Disconnected" : `${activeNodeName} · ${fmtTime(data?.node.timestamp)}`;
 
+  if (!loading && auth && !auth.authenticated) {
+    return <LoginGate oauthConfigured={auth.oauth_configured} />;
+  }
+
   return (
     <div className="flex h-screen overflow-hidden bg-background text-foreground">
       <Sidebar
@@ -126,6 +134,8 @@ export function App() {
           receipts: receipts.length,
         }}
         selfUpgrade={data?.self_upgrade}
+        authUser={auth?.user}
+        authMode={auth?.mode}
         onSelectView={(v) => {
           setView(v);
           setSidebarOpen(false);

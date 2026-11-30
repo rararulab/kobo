@@ -1,4 +1,5 @@
 import type {
+  AuthStatus,
   CreateTicketInput,
   IntakeInput,
   NodeSummary,
@@ -52,6 +53,10 @@ export class KoboClient {
       throw new Error(msg);
     }
     return parsed as T;
+  }
+
+  async fetchAuthStatus(): Promise<AuthStatus> {
+    return this.requestJson<AuthStatus>("/auth/me");
   }
 
   async fetchNodes(): Promise<NodeSummary[]> {

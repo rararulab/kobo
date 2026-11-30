@@ -1,11 +1,18 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { type NodeSummary, type Project, type SelfUpgradeState, shortSha } from "@kobo/sdk";
+import {
+  type AuthUser,
+  type NodeSummary,
+  type Project,
+  type SelfUpgradeState,
+  shortSha,
+} from "@kobo/sdk";
 import {
   Activity,
   Command,
   FileTerminal,
   GitBranch,
+  LogOut,
   Plus,
   ShieldAlert,
   Sparkles,
@@ -31,6 +38,8 @@ interface SidebarProps {
   selectedProject: string;
   counts: SidebarCounts;
   selfUpgrade?: SelfUpgradeState;
+  authUser?: AuthUser | null;
+  authMode?: "github-oauth" | "local";
   onSelectView: (v: ConsoleView) => void;
   onSelectNode: (name: string) => void;
   onToggleProject: (pid: string) => void;
@@ -86,6 +95,8 @@ export function Sidebar({
   selectedProject,
   counts,
   selfUpgrade,
+  authUser,
+  authMode,
   onSelectView,
   onSelectNode,
   onToggleProject,
@@ -204,7 +215,7 @@ export function Sidebar({
         )}
       </div>
 
-      <div className="mt-auto border-t border-border pt-2">
+      <div className="mt-auto flex flex-col gap-1 border-t border-border pt-2">
         <div className="flex items-center gap-2 px-2 py-1 text-[11.5px] text-muted-foreground">
           <span
             className={cn(
@@ -218,6 +229,18 @@ export function Sidebar({
               : `Canary ok · ${selfUpgrade?.upgrades_succeeded ?? 0} promoted`}
           </span>
         </div>
+        {authUser ? (
+          <div className="flex items-center justify-between gap-2 px-2 py-1 text-[11.5px]">
+            <span className="truncate font-mono text-muted-foreground">@{authUser.login}</span>
+            {authMode === "github-oauth" ? (
+              <Button variant="ghost" size="sm" asChild title="Sign out">
+                <a href="/auth/logout" aria-label="Sign out">
+                  <LogOut className="h-3 w-3" />
+                </a>
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </aside>
   );

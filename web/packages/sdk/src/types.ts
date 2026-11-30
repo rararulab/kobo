@@ -182,3 +182,16 @@ export interface ResolveGateInput {
   note: string;
   extra_budget_cents: number;
 }
+
+export interface AuthUser {
+  login: string;
+  name: string;
+  avatar_url: string;
+}
+
+export interface AuthStatus {
+  authenticated: boolean;
+  oauth_configured: boolean;
+  mode: "github-oauth" | "local";
+  user: AuthUser | null;
+}

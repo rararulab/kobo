@@ -1,8 +1,9 @@
-import { KoboClient, type NodeSummary, type TelemetrySnapshot } from "@kobo/sdk";
+import { type AuthStatus, KoboClient, type NodeSummary, type TelemetrySnapshot } from "@kobo/sdk";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 export function useTelemetry(selectedNode: string, autoRefresh: boolean) {
   const client = useMemo(() => new KoboClient(), []);
+  const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [nodes, setNodes] = useState<NodeSummary[]>([]);
   const [data, setData] = useState<TelemetrySnapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -10,6 +11,22 @@ export function useTelemetry(selectedNode: string, autoRefresh: boolean) {
 
   const refresh = useCallback(async () => {
     try {
+      const authStatus = await client.fetchAuthStatus().catch(
+        (): AuthStatus => ({
+          authenticated: false,
+          oauth_configured: false,
+          mode: "github-oauth",
+          user: null,
+        }),
+      );
+      setAuth(authStatus);
+      if (!authStatus.authenticated) {
+        setData(null);
+        setNodes([]);
+        setError("");
+        return;
+      }
+
       const fetchedNodes = await client.fetchNodes().catch(() => [] as NodeSummary[]);
       if (fetchedNodes.length > 0) setNodes(fetchedNodes);
       const target = selectedNode || fetchedNodes[0]?.name || "";
@@ -28,12 +45,12 @@ export function useTelemetry(selectedNode: string, autoRefresh: boolean) {
   }, [refresh]);
 
   useEffect(() => {
-    if (!autoRefresh) return;
+    if (!autoRefresh || !auth?.authenticated) return;
     const id = window.setInterval(() => {
       void refresh();
     }, 5000);
     return () => window.clearInterval(id);
-  }, [autoRefresh, refresh]);
+  }, [autoRefresh, auth?.authenticated, refresh]);
 
-  return { client, nodes, data, loading, error, refresh };
+  return { client, auth, nodes, data, loading, error, refresh };
 }

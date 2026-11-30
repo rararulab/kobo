@@ -31,6 +31,7 @@ const Route = struct {
 /// Declarative HTTP Control Plane routing table (zero `if/else if` route chains).
 const routes = [_]Route{
     .{ .method = .GET, .path = "/healthz", .handler = handleHealthz },
+    .{ .method = .GET, .path = "/auth/me", .handler = handleAuthMe },
     .{ .method = .GET, .path = "/metrics", .handler = handleMetrics },
     .{ .method = .GET, .path = "/api/v1/state", .handler = handleState },
     .{ .method = .GET, .path = "/api/v1/gateway", .handler = handleGateway },
@@ -152,6 +153,10 @@ fn jsonResponse(gpa: Allocator, status: http.Status, body: []const u8) !RouteRes
 
 fn handleHealthz(_: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
     return jsonResponse(gpa, .ok, "{\"status\":\"ok\",\"service\":\"kobo\"}\n");
+}
+
+fn handleAuthMe(_: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
+    return jsonResponse(gpa, .ok, "{\"authenticated\":true,\"oauth_configured\":false,\"mode\":\"local\",\"user\":{\"login\":\"local\",\"name\":\"Local Operator\",\"avatar_url\":\"\"}}\n");
 }
 
 fn handleMetrics(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {

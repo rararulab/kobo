@@ -18,7 +18,10 @@
     "directory": "../console/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/healthz"]
+    "run_worker_first": ["/api/*", "/auth/*", "/healthz"]
+  },
+  "vars": {
+    "KOBO_ALLOWED_GITHUB_USERS": "crrow,crrowbot"
   },
   "kv_namespaces": [
     {
@@ -27,5 +30,5 @@
     }
   ]
   // Secrets (set via `wrangler secret put`):
-  //   KOBO_INGEST_TOKEN, KOBO_UPSTREAM_URL, KOBO_UPSTREAM_TOKEN
+  //   KOBO_INGEST_TOKEN, KOBO_SESSION_SECRET, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET
 }

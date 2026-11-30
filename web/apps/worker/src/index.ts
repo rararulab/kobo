@@ -1,6 +1,19 @@
 /// <reference types="@cloudflare/workers-types" />
 
 import { type NodeSummary, type TelemetrySnapshot, createEmptyTelemetry } from "@kobo/sdk";
+import {
+  type SessionUser,
+  buildClearOAuthStateCookie,
+  buildClearSessionCookie,
+  buildOAuthStateCookie,
+  buildSessionCookie,
+  getOAuthStateCookie,
+  getSessionCookie,
+  isAllowedGitHubUser,
+  randomHex,
+  signSessionToken,
+  verifySessionToken,
+} from "./auth";
 
 export interface Env {
   ASSETS: Fetcher;
@@ -8,21 +21,22 @@ export interface Env {
   KOBO_INGEST_TOKEN?: string;
   KOBO_UPSTREAM_URL?: string;
   KOBO_UPSTREAM_TOKEN?: string;
+  GITHUB_CLIENT_ID?: string;
+  GITHUB_CLIENT_SECRET?: string;
+  KOBO_SESSION_SECRET?: string;
+  KOBO_ALLOWED_GITHUB_USERS?: string;
 }
 
 const MAX_INGEST_BYTES = 2 * 1024 * 1024;
 const NODES_INDEX_KEY = "kobo:nodes:index";
 const SNAPSHOT_PREFIX = "kobo:snapshot:";
 
-function json(body: unknown, status = 200): Response {
-  return new Response(`${JSON.stringify(body)}\n`, {
-    status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      "x-kobo-edge": "cloudflare-worker",
-    },
-  });
+function json(body: unknown, status = 200, extraHeaders?: HeadersInit): Response {
+  const headers = new Headers(extraHeaders);
+  headers.set("content-type", "application/json; charset=utf-8");
+  headers.set("cache-control", "no-store");
+  headers.set("x-kobo-edge", "cloudflare-worker");
+  return new Response(`${JSON.stringify(body)}\n`, { status, headers });
 }
 
 function timingSafeEqualStr(a: string, b: string): boolean {
@@ -40,6 +54,146 @@ function verifyBearer(req: Request, expected: string | undefined): boolean {
   return timingSafeEqualStr(auth.slice(7), expected);
 }
 
+function isOAuthConfigured(env: Env): boolean {
+  return Boolean(
+    env.GITHUB_CLIENT_ID &&
+      env.GITHUB_CLIENT_SECRET &&
+      env.KOBO_SESSION_SECRET &&
+      env.KOBO_ALLOWED_GITHUB_USERS,
+  );
+}
+
+async function resolveAuthenticatedUser(request: Request, env: Env): Promise<SessionUser | null> {
+  if (!env.KOBO_SESSION_SECRET) return null;
+  const user = await verifySessionToken(getSessionCookie(request), env.KOBO_SESSION_SECRET);
+  if (!user) return null;
+  if (!isAllowedGitHubUser(user.login, env.KOBO_ALLOWED_GITHUB_USERS)) return null;
+  return user;
+}
+
+function handleAuthLogin(request: Request, env: Env): Response {
+  const url = new URL(request.url);
+  if (!isOAuthConfigured(env)) {
+    return json(
+      {
+        error:
+          "GitHub OAuth secrets (GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, KOBO_SESSION_SECRET) are not configured on this Worker.",
+      },
+      503,
+    );
+  }
+  const state = randomHex(24);
+  const redirectUri = `${url.origin}/auth/callback`;
+  const ghUrl = new URL("https://github.com/login/oauth/authorize");
+  ghUrl.searchParams.set("client_id", env.GITHUB_CLIENT_ID ?? "");
+  ghUrl.searchParams.set("redirect_uri", redirectUri);
+  ghUrl.searchParams.set("scope", "read:user");
+  ghUrl.searchParams.set("state", state);
+
+  const secure = url.protocol === "https:";
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location: ghUrl.toString(),
+      "set-cookie": buildOAuthStateCookie(state, secure),
+      "cache-control": "no-store",
+    },
+  });
+}
+
+async function handleAuthCallback(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const secure = url.protocol === "https:";
+  if (!isOAuthConfigured(env)) return json({ error: "GitHub OAuth is not configured" }, 503);
+
+  const code = url.searchParams.get("code") ?? "";
+  const state = url.searchParams.get("state") ?? "";
+  const expectedState = getOAuthStateCookie(request) ?? "";
+  if (!code || !state || !expectedState || !timingSafeEqualStr(state, expectedState)) {
+    return json({ error: "invalid or expired OAuth state" }, 400);
+  }
+
+  const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
+    method: "POST",
+    headers: {
+      accept: "application/json",
+      "content-type": "application/json",
+      "user-agent": "kobo-control-plane",
+    },
+    body: JSON.stringify({
+      client_id: env.GITHUB_CLIENT_ID,
+      client_secret: env.GITHUB_CLIENT_SECRET,
+      code,
+      redirect_uri: `${url.origin}/auth/callback`,
+    }),
+  });
+  const tokenJson = (await tokenRes.json()) as { access_token?: string; error?: string };
+  if (!tokenRes.ok || !tokenJson.access_token) {
+    return json(
+      { error: `GitHub token exchange failed: ${tokenJson.error ?? tokenRes.status}` },
+      401,
+    );
+  }
+
+  const userRes = await fetch("https://api.github.com/user", {
+    headers: {
+      authorization: `Bearer ${tokenJson.access_token}`,
+      accept: "application/vnd.github+json",
+      "user-agent": "kobo-control-plane",
+    },
+  });
+  if (!userRes.ok) return json({ error: "Failed to fetch GitHub user profile" }, 401);
+
+  const ghUser = (await userRes.json()) as { login?: string; name?: string; avatar_url?: string };
+  const login = ghUser.login ?? "";
+  if (!isAllowedGitHubUser(login, env.KOBO_ALLOWED_GITHUB_USERS)) {
+    console.warn(JSON.stringify({ event: "kobo.auth_denied", login }));
+    return new Response(
+      `Access denied: GitHub account "@${login}" is not in KOBO_ALLOWED_GITHUB_USERS.`,
+      {
+        status: 403,
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "set-cookie": buildClearOAuthStateCookie(secure),
+        },
+      },
+    );
+  }
+
+  const sessionToken = await signSessionToken(
+    { login, name: ghUser.name ?? login, avatar_url: ghUser.avatar_url ?? "" },
+    env.KOBO_SESSION_SECRET ?? "",
+  );
+  console.log(JSON.stringify({ event: "kobo.auth_login", login }));
+
+  const headers = new Headers({ location: "/", "cache-control": "no-store" });
+  headers.append("set-cookie", buildSessionCookie(sessionToken, secure));
+  headers.append("set-cookie", buildClearOAuthStateCookie(secure));
+  return new Response(null, { status: 302, headers });
+}
+
+function handleAuthLogout(request: Request): Response {
+  const secure = new URL(request.url).protocol === "https:";
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location: "/",
+      "set-cookie": buildClearSessionCookie(secure),
+      "cache-control": "no-store",
+    },
+  });
+}
+
+async function handleAuthMe(request: Request, env: Env): Promise<Response> {
+  const user = await resolveAuthenticatedUser(request, env);
+  return json({
+    authenticated: Boolean(user),
+    oauth_configured: isOAuthConfigured(env),
+    mode: "github-oauth",
+    user: user ? { login: user.login, name: user.name, avatar_url: user.avatar_url } : null,
+  });
+}
+
 async function handleIngest(request: Request, env: Env): Promise<Response> {
   if (!verifyBearer(request, env.KOBO_INGEST_TOKEN)) {
     return json(
@@ -47,9 +201,8 @@ async function handleIngest(request: Request, env: Env): Promise<Response> {
       401,
     );
   }
-  if (!env.KOBO_STATE) {
-    return json({ error: "KOBO_STATE KV namespace not bound in wrangler.jsonc" }, 503);
-  }
+  if (!env.KOBO_STATE) return json({ error: "KOBO_STATE KV namespace not bound" }, 503);
+
   const contentLen = Number(request.headers.get("content-length") ?? "0");
   if (contentLen > MAX_INGEST_BYTES) return json({ error: "payload too large" }, 413);
 
@@ -162,25 +315,49 @@ export default {
       const url = new URL(request.url);
       const path = url.pathname;
 
+      // Public health probe & machine-to-machine Bearer-authenticated ingest
       if (request.method === "GET" && path === "/healthz") {
-        return json({ status: "ok", service: "kobo-control-plane" });
+        return json({ status: "ok", service: "kobo-control-plane", auth: "github-oauth" });
       }
       if (request.method === "POST" && path === "/api/v1/ingest") {
         return await handleIngest(request, env);
       }
-      if (request.method === "GET" && path === "/api/v1/nodes") {
-        return await handleNodes(env);
+
+      // GitHub OAuth endpoints
+      if (request.method === "GET" && path === "/auth/login") return handleAuthLogin(request, env);
+      if (request.method === "GET" && path === "/auth/callback")
+        return await handleAuthCallback(request, env);
+      if ((request.method === "GET" || request.method === "POST") && path === "/auth/logout") {
+        return handleAuthLogout(request);
       }
-      if (request.method === "GET" && path === "/api/v1/telemetry") {
-        return await handleTelemetryGet(request, env);
-      }
-      if (
-        request.method === "POST" &&
-        (path === "/api/v1/intake" ||
-          path === "/api/v1/tickets" ||
-          path === "/api/v1/gates/resolve")
-      ) {
-        return await proxyMutation(request, env, path);
+      if (request.method === "GET" && path === "/auth/me") return await handleAuthMe(request, env);
+
+      // Fail-closed auth gate on ALL protected /api/* routes
+      if (path.startsWith("/api/")) {
+        const user = await resolveAuthenticatedUser(request, env);
+        if (!user) {
+          return json(
+            {
+              error: isOAuthConfigured(env)
+                ? "authentication required"
+                : "GitHub OAuth not configured",
+            },
+            isOAuthConfigured(env) ? 401 : 503,
+          );
+        }
+        if (request.method === "GET" && path === "/api/v1/nodes") return await handleNodes(env);
+        if (request.method === "GET" && path === "/api/v1/telemetry") {
+          return await handleTelemetryGet(request, env);
+        }
+        if (
+          request.method === "POST" &&
+          (path === "/api/v1/intake" ||
+            path === "/api/v1/tickets" ||
+            path === "/api/v1/gates/resolve")
+        ) {
+          return await proxyMutation(request, env, path);
+        }
+        return json({ error: "not found" }, 404);
       }
 
       return await env.ASSETS.fetch(request);
