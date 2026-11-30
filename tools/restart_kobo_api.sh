@@ -56,9 +56,15 @@ fi
 UID_NUM="$(/usr/bin/id -u)"
 TARGET="gui/${UID_NUM}/${SERVICE_LABEL}"
 
-if ! /bin/launchctl print "$TARGET" >/dev/null 2>&1; then
-  echo "[kobo-api] Launchd service ${TARGET} is not installed; skipping restart."
+PRINT_RC=0
+/bin/launchctl print "$TARGET" >/dev/null 2>&1 || PRINT_RC=$?
+if [ "$PRINT_RC" -eq 113 ] || [ "$PRINT_RC" -eq 112 ]; then
+  echo "[kobo-api] Launchd service ${TARGET} is not installed (launchctl print exit ${PRINT_RC}); skipping restart."
   exit 0
+fi
+if [ "$PRINT_RC" -ne 0 ]; then
+  echo "[kobo-api] ERROR: /bin/launchctl print ${TARGET} failed with exit ${PRINT_RC}." >&2
+  exit 1
 fi
 
 echo "[kobo-api] Restarting ${TARGET}..."

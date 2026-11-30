@@ -58,6 +58,18 @@ pub fn formatLaunchdTargetAlloc(
     return std.fmt.allocPrint(gpa, "gui/{s}/{s}", .{ uid, service_label });
 }
 
+/// macOS `launchctl print` exit codes when the service or user GUI domain is absent.
+const launchctl_missing_domain_exit: u8 = 112;
+const launchctl_missing_service_exit: u8 = 113;
+
+pub fn classifyLaunchctlPrintExit(exit_code: u8) !bool {
+    return switch (exit_code) {
+        0 => true,
+        launchctl_missing_domain_exit, launchctl_missing_service_exit => false,
+        else => error.LaunchctlInspectFailed,
+    };
+}
+
 fn isInstalled(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
     if (cfg.check_installed_cmd) |cmd| {
         return (try runCommandExitCode(io, &.{ "/bin/sh", "-c", cmd })) == 0;
@@ -67,7 +79,8 @@ fn isInstalled(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
     defer gpa.free(uid);
     const target = try formatLaunchdTargetAlloc(gpa, uid, cfg.service_label);
     defer gpa.free(target);
-    return (try runCommandExitCode(io, &.{ "/bin/launchctl", "print", target })) == 0;
+    const code = try runCommandExitCode(io, &.{ "/bin/launchctl", "print", target });
+    return classifyLaunchctlPrintExit(code);
 }
 
 fn kickstart(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
@@ -102,6 +115,7 @@ fn waitForHealthz(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
 }
 
 fn probeHealthzOnce(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
+    limits.assert(cfg.healthz_url.len > 0);
     if (cfg.healthz_probe_cmd) |cmd| {
         return runCommandOk(io, &.{ "/bin/sh", "-c", cmd });
     }
@@ -195,6 +209,12 @@ test "formatLaunchdTargetAlloc builds macOS gui domain target" {
     try std.testing.expect(!isHttpStatus200("503"));
     try std.testing.expect(!isHttpStatus200("000"));
     try std.testing.expect(!isHttpStatus200(""));
+
+    try std.testing.expect(try classifyLaunchctlPrintExit(0));
+    try std.testing.expect(!(try classifyLaunchctlPrintExit(112)));
+    try std.testing.expect(!(try classifyLaunchctlPrintExit(113)));
+    try std.testing.expectError(error.LaunchctlInspectFailed, classifyLaunchctlPrintExit(1));
+    try std.testing.expectError(error.LaunchctlInspectFailed, classifyLaunchctlPrintExit(64));
 }
 
 test "restartAndVerify handles skipped, healthy, restart_failed, and healthz_failed" {
