@@ -3,6 +3,7 @@ const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
 const runner = @import("../runtime/runner.zig");
+const acceptance = @import("acceptance.zig");
 
 pub const AlertInput = struct {
     project_id: []const u8,
@@ -112,7 +113,16 @@ pub fn resolveIncident(l: *ledger_mod.Ledger, incident_id: []const u8, regressio
     const title = try std.fmt.allocPrint(l.gpa, "Postmortem & Regression Ratchet: {s}", .{inc.id});
     defer l.gpa.free(title);
     _ = try l.recordKnowledge(inc.project_id, title, regression_note, inc.ticket_id);
+
+    const reg_name = try std.fmt.allocPrint(l.gpa, "reg-{s}", .{inc.id});
+    defer l.gpa.free(reg_name);
+    const reg_script = try std.fmt.allocPrint(l.gpa, "# Regression ratchet for {s} ({s})\n# {s}\ntest -f SPEC.md\n", .{ inc.id, inc.fingerprint, regression_note });
+    defer l.gpa.free(reg_script);
+    const reg_path = try acceptance.writeHoldoutScript(l.gpa, l.io, l.state_dir, inc.project_id, reg_name, reg_script);
+    defer l.gpa.free(reg_path);
+
     try l.appendEvent("ops.incident_resolved", "sre-agent", inc.project_id, inc.id, regression_note);
+    try l.appendEvent("acceptance.regression_locked", "sre-agent", inc.project_id, inc.id, reg_path);
     try l.save();
     return l.findIncident(incident_id).?;
 }

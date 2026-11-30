@@ -71,4 +71,12 @@ curl -sf -X POST "http://127.0.0.1:$PORT/api/v1/ops/alerts" \
   -d '{"project_id":"META","fingerprint":"holdout_probe_p1","release_sha":"meta-sha-v3","severity":"p1","summary":"Synthetic latency alert"}' \
   | grep -q '"incident_id"'
 
+echo "[holdout] 6. Verify Paved-Road Quality Pack spawn & external isolated holdout CLI"
+"$BIN" --state-dir "$WORK_DIR/state" spawn CHILD child-api "$WORK_DIR/child-api" --stack zig > "$WORK_DIR/spawn.log"
+grep -q "zig build check" "$WORK_DIR/spawn.log"
+test -f "$WORK_DIR/child-api/src/tools/lint.zig"
+test -f "$WORK_DIR/child-api/.agents/skills/zig-tiger-style/SKILL.md"
+"$BIN" --state-dir "$WORK_DIR/state" holdout list CHILD | grep -q "suite.sh"
+"$BIN" --state-dir "$WORK_DIR/state" holdout list META | grep -q "reg-INC-1.sh"
+
 echo "[holdout] ALL BLACK-BOX HOLDOUT CHECKS PASSED!"

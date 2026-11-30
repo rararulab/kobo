@@ -11,6 +11,8 @@ const research = @import("../engine/research.zig");
 const planner = @import("../engine/planner.zig");
 const ops = @import("../engine/ops.zig");
 const bootstrap = @import("../engine/bootstrap.zig");
+const templates = @import("../engine/templates.zig");
+const acceptance = @import("../engine/acceptance.zig");
 const http_server = @import("http_server.zig");
 const mcp = @import("mcp.zig");
 const args_mod = @import("args.zig");
@@ -38,6 +40,7 @@ const command_table = std.StaticStringMap(CommandFn).initComptime(.{
     .{ "run", cmdRun },
     .{ "research", cmdResearch },
     .{ "ops", cmdOps },
+    .{ "holdout", cmdHoldout },
     .{ "gate", cmdGate },
     .{ "status", cmdStatus },
     .{ "gateway", cmdGateway },
@@ -96,19 +99,30 @@ fn cmdBootstrap(ctx: *Context, _: args_mod.ArgView) !void {
 }
 
 fn cmdSpawn(ctx: *Context, argv: args_mod.ArgView) !void {
-    if (argv.items.len < 3) return ctx.out.writeAll("Usage: factory spawn <project_id> <service_name> <target_dir>\n");
+    if (argv.items.len < 3) return ctx.out.writeAll("Usage: factory spawn <project_id> <service_name> <target_dir> [--stack zig|rust|go|typescript]\n");
     const pid = argv.items[0];
     const name = argv.items[1];
     const dir = argv.items[2];
-    try bootstrap.spawnPavedRoadService(ctx.gpa, ctx.io, dir, name);
+    const flags = args_mod.ArgView.init(argv.items[3..]);
+    const stack = templates.stackFromString(flags.strOr("--stack", "zig")) orelse .zig;
+
+    const cfg = try templates.spawnQualityProject(ctx.gpa, ctx.io, .{
+        .target_dir = dir,
+        .service_name = name,
+        .stack = stack,
+        .state_dir = ctx.state_dir,
+        .project_id = pid,
+    });
     _ = try ctx.ledger.registerProject(.{
         .id = pid,
         .name = name,
         .repo_path = dir,
-        .verify_cmd = "test -f SPEC.md && test -f infra/main.tf",
-        .holdout_cmd = "sh holdout/verify.sh",
+        .verify_cmd = cfg.verify_cmd,
+        .holdout_cmd = cfg.holdout_cmd,
     });
-    try ctx.out.print("Spawned Paved-Road multi-cloud project {s} ({s}) at {s}\n", .{ pid, name, dir });
+    try ctx.out.print("Spawned Paved-Road {s} project {s} ({s}) at {s}\n  verify_cmd:  {s}\n  holdout_dir: {s}/holdouts/{s}\n", .{
+        @tagName(stack), pid, name, dir, cfg.verify_cmd, ctx.state_dir, pid,
+    });
 }
 
 fn cmdProject(ctx: *Context, argv: args_mod.ArgView) !void {
@@ -152,8 +166,8 @@ fn cmdAsk(ctx: *Context, argv: args_mod.ArgView) !void {
     var plan_res = try planner.intakeRequirement(ctx.ledger, pid, req, null);
     defer plan_res.deinit(ctx.gpa);
 
-    try ctx.out.print("Factory Planner ({s}) decomposed requirement into {d} ticket(s):\nRationale: {s}\n", .{
-        plan_res.winner_profile, plan_res.created_ticket_ids.items.len, plan_res.rationale,
+    try ctx.out.print("Factory Planner ({s}) decomposed requirement into {d} ticket(s) ({d} external holdout(s) locked):\nRationale: {s}\n", .{
+        plan_res.winner_profile, plan_res.created_ticket_ids.items.len, plan_res.holdouts_locked, plan_res.rationale,
     });
     for (plan_res.created_ticket_ids.items) |tid| {
         const t = ctx.ledger.findTicket(tid).?;
@@ -257,6 +271,26 @@ fn cmdOps(ctx: *Context, argv: args_mod.ArgView) !void {
         res.ticket_id,
         res.occurrences,
     });
+}
+
+fn cmdHoldout(ctx: *Context, argv: args_mod.ArgView) !void {
+    if (argv.items.len >= 2 and std.mem.eql(u8, argv.items[0], "list")) {
+        var list = try acceptance.listProjectHoldouts(ctx.gpa, ctx.io, ctx.state_dir, argv.items[1]);
+        defer {
+            for (list.items) |s| ctx.gpa.free(s);
+            list.deinit(ctx.gpa);
+        }
+        try ctx.out.print("External isolated holdouts for {s} ({d}):\n", .{ argv.items[1], list.items.len });
+        for (list.items) |name| try ctx.out.print("  - {s}\n", .{name});
+        return;
+    }
+    if (argv.items.len >= 4 and std.mem.eql(u8, argv.items[0], "add")) {
+        const path = try acceptance.writeHoldoutScript(ctx.gpa, ctx.io, ctx.state_dir, argv.items[1], argv.items[2], argv.items[3]);
+        defer ctx.gpa.free(path);
+        try ctx.out.print("Locked external holdout scenario at {s}\n", .{path});
+        return;
+    }
+    try ctx.out.writeAll("Usage: factory holdout list <project_id> | factory holdout add <project_id> <name> <script_cmd>\n");
 }
 
 fn cmdGate(ctx: *Context, argv: args_mod.ArgView) !void {
@@ -393,14 +427,15 @@ fn printUsage(out: *Io.Writer) !void {
         \\Commands:
         \\  init                        Initialize durable ledger
         \\  bootstrap                   Run end-to-end self-bootstrap verification loop
-        \\  spawn <id> <name> <dir>     Spawn a multi-cloud Paved-Road GitOps child service
+        \\  spawn <id> <name> <dir> [--stack zig|rust|go|typescript]  Spawn Paved-Road service + Quality Pack
         \\  project register ...        Register a managed project & BYOA runner config
-        \\  ask <pid> "<req>" [--run]   Drop a natural-language requirement for autonomous decomposition
+        \\  ask <pid> "<req>" [--run]   Decompose requirement + lock hidden acceptance holdouts
         \\  ticket create ...           Create a feature/bug/research/incident ticket
         \\  tick [ticket_id] [flags]    Advance one deterministic blueprint step
         \\  run [--concurrency N]       Run parallel sandboxed worker pool
         \\  research <pid> <tid> ...    Run time-boxed PoC research & write ADR + Knowledge
         \\  ops ingest ...              Ingest prod alert (dedup + P0 auto-rollback + SRE ticket)
+        \\  holdout list|add ...        Inspect or lock external isolated black-box holdout scenarios
         \\  gate list | resolve ...     Inspect or approve/reject async Human Gates
         \\  status [--json]             Print factory ledger status
         \\  gateway status|set-magpie|dispatch  Manage Unified Multi-Agent Gateway

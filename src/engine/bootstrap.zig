@@ -5,6 +5,7 @@ const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
 const blueprint = @import("blueprint.zig");
 const ops = @import("ops.zig");
+const templates = @import("templates.zig");
 
 pub const BootstrapSummary = struct {
     meta_project_id: []const u8,
@@ -19,70 +20,11 @@ pub const BootstrapSummary = struct {
 };
 
 pub fn spawnPavedRoadService(gpa: Allocator, io: Io, target_dir: []const u8, service_name: []const u8) !void {
-    try Io.Dir.cwd().createDirPath(io, target_dir);
-    for ([_][]const u8{ "gitops", "infra", "holdout", "docs/adr" }) |sub| {
-        const full = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ target_dir, sub });
-        defer gpa.free(full);
-        try Io.Dir.cwd().createDirPath(io, full);
-    }
-
-    try writeTemplate(gpa, io, target_dir, "SPEC.md",
-        \\# {s} Living Specification
-        \\- Exposes `/healthz` and `/metrics` (OpenTelemetry / Prometheus).
-        \\- Deployed declaratively via `gitops/deployment.yaml` and `infra/main.tf`.
-        \\- Verified by external black-box suite `holdout/verify.sh`.
-        \\
-    , .{service_name});
-
-    try writeTemplate(gpa, io, target_dir, "gitops/deployment.yaml",
-        \\apiVersion: apps/v1
-        \\kind: Deployment
-        \\metadata:
-        \\  name: {s}
-        \\spec:
-        \\  replicas: 2
-        \\  template:
-        \\    spec:
-        \\      containers:
-        \\        - name: {s}
-        \\          env:
-        \\            - name: OTEL_SERVICE_NAME
-        \\              value: "{s}"
-        \\          livenessProbe:
-        \\            httpGet:
-        \\              path: /healthz
-        \\              port: 8080
-        \\
-    , .{ service_name, service_name, service_name });
-
-    try writeTemplate(gpa, io, target_dir, "infra/main.tf",
-        \\variable "cloud_provider" {{
-        \\  type    = string
-        \\  default = "kubernetes"
-        \\}}
-        \\output "service" {{
-        \\  value = "{s}"
-        \\}}
-        \\
-    , .{service_name});
-
-    try writeTemplate(gpa, io, target_dir, "holdout/verify.sh",
-        \\#!/bin/sh
-        \\set -eu
-        \\test -f SPEC.md && test -f gitops/deployment.yaml && test -f infra/main.tf
-        \\grep -q "/healthz" gitops/deployment.yaml
-        \\grep -q "OTEL_SERVICE_NAME" gitops/deployment.yaml
-        \\echo "holdout passed for {s}"
-        \\
-    , .{service_name});
-}
-
-fn writeTemplate(gpa: Allocator, io: Io, dir: []const u8, rel: []const u8, comptime fmt: []const u8, args: anytype) !void {
-    const path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ dir, rel });
-    defer gpa.free(path);
-    const data = try std.fmt.allocPrint(gpa, fmt, args);
-    defer gpa.free(data);
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
+    _ = try templates.spawnQualityProject(gpa, io, .{
+        .target_dir = target_dir,
+        .service_name = service_name,
+        .stack = .zig,
+    });
 }
 
 fn driveToTerminal(l: *ledger_mod.Ledger, tid: []const u8, hooks: blueprint.StepHooks) !void {
@@ -130,13 +72,19 @@ fn phaseRegisterProjects(l: *ledger_mod.Ledger, venture_dir: []const u8, out: *I
         .gitops_deploy_cmd = "echo '[gitops] reconciled META'",
         .gitops_rollback_cmd = "echo '[gitops] rolled back META'",
     });
-    try spawnPavedRoadService(l.gpa, l.io, venture_dir, "opc-venture-1");
+    _ = try templates.spawnQualityProject(l.gpa, l.io, .{
+        .target_dir = venture_dir,
+        .service_name = "opc-venture-1",
+        .stack = .zig,
+        .state_dir = l.state_dir,
+        .project_id = "V1",
+    });
     _ = try l.registerProject(.{
         .id = "V1",
         .name = "OPC Child Venture #1",
         .repo_path = venture_dir,
         .budget_cents = 1000,
-        .verify_cmd = "test -f SPEC.md && test -f infra/main.tf",
+        .verify_cmd = "test -f SPEC.md && test -f infra/main.tf && test -f src/tools/lint.zig",
         .holdout_cmd = "sh holdout/verify.sh",
         .gitops_deploy_cmd = "echo '[gitops] reconciled V1'",
         .gitops_rollback_cmd = "echo '[gitops] rolled back V1'",

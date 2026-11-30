@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
+const acceptance = @import("acceptance.zig");
 
 pub const PlannedTicket = struct {
     title: []const u8,
@@ -11,6 +12,8 @@ pub const PlannedTicket = struct {
     kind: []const u8 = "feature",
     priority: u8 = 2,
     budget_cents: u64 = 300,
+    /// Hidden black-box acceptance shell script locked outside the repo (never shown to Implementer).
+    acceptance_script: []const u8 = "",
 };
 
 pub const DecompositionPlan = struct {
@@ -23,6 +26,7 @@ pub const IntakeResult = struct {
     winner_profile: []const u8,
     receipt_path: []u8,
     rationale: []u8,
+    holdouts_locked: u32 = 0,
     created_ticket_ids: std.ArrayList([]const u8),
 
     pub fn deinit(self: *IntakeResult, gpa: Allocator) void {
@@ -44,6 +48,7 @@ pub fn intakeRequirement(l: *ledger_mod.Ledger, project_id: []const u8, requirem
 
     var created: std.ArrayList([]const u8) = .empty;
     errdefer created.deinit(l.gpa);
+    var holdouts_locked: u32 = 0;
 
     if (parsed.value.tickets.len == 0) {
         const t = try l.createTicket(project_id, requirement, requirement, .feature, 1, null);
@@ -54,6 +59,12 @@ pub fn intakeRequirement(l: *ledger_mod.Ledger, project_id: []const u8, requirem
             const brief = if (pt.brief.len > 0) pt.brief else pt.title;
             const t = try l.createTicket(project_id, pt.title, brief, kind, @min(@as(u8, 3), pt.priority), if (pt.budget_cents > 0) pt.budget_cents else null);
             try created.append(l.gpa, t.id);
+            if (std.mem.trim(u8, pt.acceptance_script, " \t\r\n").len > 0) {
+                const hp = try acceptance.writeHoldoutScript(l.gpa, l.io, l.state_dir, project_id, t.id, pt.acceptance_script);
+                defer l.gpa.free(hp);
+                holdouts_locked += 1;
+                try l.appendEvent("acceptance.holdout_locked", agent_out.winner, project_id, t.id, hp);
+            }
         }
     }
 
@@ -62,7 +73,14 @@ pub fn intakeRequirement(l: *ledger_mod.Ledger, project_id: []const u8, requirem
     try l.appendEvent("planner.decomposed", agent_out.winner, project_id, project_id, rationale);
     try l.save();
 
-    return .{ .project_id = proj.id, .winner_profile = agent_out.winner, .receipt_path = agent_out.receipt, .rationale = rationale, .created_ticket_ids = created };
+    return .{
+        .project_id = proj.id,
+        .winner_profile = agent_out.winner,
+        .receipt_path = agent_out.receipt,
+        .rationale = rationale,
+        .holdouts_locked = holdouts_locked,
+        .created_ticket_ids = created,
+    };
 }
 
 fn runPlannerOrOverride(l: *ledger_mod.Ledger, proj: *const model.Project, requirement: []const u8, override_json: ?[]const u8) !struct { raw: []u8, receipt: []u8, winner: []const u8 } {
@@ -70,14 +88,15 @@ fn runPlannerOrOverride(l: *ledger_mod.Ledger, proj: *const model.Project, requi
         return .{ .raw = try l.gpa.dupe(u8, fixed), .receipt = try l.gpa.dupe(u8, "inline"), .winner = "deterministic-override" };
     }
     const prompt = try std.fmt.allocPrint(l.gpa,
-        \\You are the Meta-Factory Planner Agent for project "{s}" ({s}).
-        \\Read SPEC.md, INVARIANTS.md, and docs/ZIG_STANDARDS.md and decompose the requirement into 1 to 3 small, independent, verifiable tickets. Do NOT edit any files.
+        \\You are the Meta-Factory Planner & QA Architect for project "{s}" ({s}).
+        \\Read SPEC.md, INVARIANTS.md, and AGENTS.md and decompose the requirement into 1 to 3 small, independent, verifiable tickets. Do NOT edit any files.
+        \\For each ticket, also write a concise POSIX `sh` black-box `acceptance_script` that verifies real behavior (it will be stored OUTSIDE the repo as a hidden Holdout scenario, invisible to the implementing agent).
         \\
         \\Requirement:
         \\{s}
         \\
         \\Respond with ONLY raw JSON:
-        \\{{"rationale":"...","tickets":[{{"title":"...","brief":"...","kind":"feature|bug|research|maintenance","priority":1,"budget_cents":300}}]}}
+        \\{{"rationale":"...","tickets":[{{"title":"...","brief":"...","kind":"feature|bug|research|maintenance","priority":1,"budget_cents":300,"acceptance_script":"test -f ..."}}]}}
         \\
     , .{ proj.id, proj.name, requirement });
     defer l.gpa.free(prompt);
@@ -125,12 +144,15 @@ test "planner extracts fenced JSON and decomposes requirement into multiple tick
     const sample =
         \\```json
         \\{"rationale":"Split into two tickets","tickets":[
-        \\  {"title":"Complete SPEC","brief":"Docs","kind":"maintenance","priority":1,"budget_cents":200},
-        \\  {"title":"Add Auth","brief":"Bearer token","kind":"feature","priority":1,"budget_cents":300}
+        \\  {"title":"Complete SPEC","brief":"Docs","kind":"maintenance","priority":1,"budget_cents":200,"acceptance_script":"test -f SPEC.md"},
+        \\  {"title":"Add Auth","brief":"Bearer token","kind":"feature","priority":1,"budget_cents":300,"acceptance_script":"grep -q FACTORY_API_TOKEN src/interface/http_server.zig"}
         \\]}
         \\```
     ;
     var res = try intakeRequirement(&l, "META", "Harden spec and auth", sample);
     defer res.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 2), res.created_ticket_ids.items.len);
+    try std.testing.expectEqual(@as(u32, 2), res.holdouts_locked);
+    try Io.Dir.cwd().access(io, ".factory/test-planner/holdouts/META/META-T1.sh", .{});
+    try Io.Dir.cwd().access(io, ".factory/test-planner/holdouts/META/META-T2.sh", .{});
 }

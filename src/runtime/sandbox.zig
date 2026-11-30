@@ -24,6 +24,8 @@ pub const SandboxPolicy = struct {
     cpu_limit: []const u8 = "2",
     pids_limit: u32 = 256,
     allow_network: bool = true,
+    /// Optional absolute host path (e.g. `<state_dir>/holdouts`) kernel-denied for reads during implementation.
+    hidden_read_dir: ?[]const u8 = null,
 };
 
 pub const SandboxHandle = struct {
@@ -189,7 +191,7 @@ fn execDocker(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
 }
 
 fn execSeatbelt(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
-    const profile = try buildMacosSeatbeltProfile(gpa, req.handle.root_dir, req.policy.allow_network);
+    const profile = try buildMacosSeatbeltProfile(gpa, req.handle.root_dir, req.policy.allow_network, req.policy.hidden_read_dir);
     defer gpa.free(profile);
 
     var sb_argv: std.ArrayList([]const u8) = .empty;
@@ -226,13 +228,19 @@ pub fn fetchVerifiedCommitToHost(gpa: Allocator, io: Io, host_repo_path: []const
     return runner.gitHeadSha(gpa, io, handle.workspace_dir);
 }
 
-pub fn buildMacosSeatbeltProfile(gpa: Allocator, sandbox_root: []const u8, allow_network: bool) ![]u8 {
+pub fn buildMacosSeatbeltProfile(gpa: Allocator, sandbox_root: []const u8, allow_network: bool, hidden_read_dir: ?[]const u8) ![]u8 {
     const net_rule = if (allow_network) "(allow network*)" else "(deny network*)";
     const home_str: []const u8 = if (std.c.getenv("HOME")) |h| std.mem.span(h) else "/tmp";
+    const hide_rule = if (hidden_read_dir) |hd|
+        try std.fmt.allocPrint(gpa, "(deny file-read* (subpath \"{s}\"))\n", .{hd})
+    else
+        try gpa.dupe(u8, "");
+    defer gpa.free(hide_rule);
+
     return std.fmt.allocPrint(gpa,
         \\(version 1)
         \\(allow default)
-        \\(deny file-write*)
+        \\{s}(deny file-write*)
         \\(allow file-write*
         \\  (subpath "{s}")
         \\  (subpath "/tmp")
@@ -243,7 +251,7 @@ pub fn buildMacosSeatbeltProfile(gpa: Allocator, sandbox_root: []const u8, allow
         \\  (subpath "{s}/.gemini"))
         \\{s}
         \\
-    , .{ sandbox_root, home_str, home_str, net_rule });
+    , .{ hide_rule, sandbox_root, home_str, home_str, net_rule });
 }
 
 pub fn renderK8sJobManifest(gpa: Allocator, ticket_id: []const u8, policy: SandboxPolicy) ![]u8 {

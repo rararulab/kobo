@@ -14,6 +14,8 @@ pub const runtime = struct {
 };
 
 pub const engine = struct {
+    pub const acceptance = @import("engine/acceptance.zig");
+    pub const templates = @import("engine/templates.zig");
     pub const research = @import("engine/research.zig");
     pub const planner = @import("engine/planner.zig");
     pub const ops = @import("engine/ops.zig");
@@ -38,6 +40,8 @@ test {
     _ = runtime.worktree;
     _ = runtime.sandbox;
     _ = runtime.gateway;
+    _ = engine.acceptance;
+    _ = engine.templates;
     _ = engine.research;
     _ = engine.planner;
     _ = engine.ops;
