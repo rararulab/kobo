@@ -72,11 +72,11 @@ export function GatewayView({
         </div>
 
         <div className="grid gap-3 md:grid-cols-2">
-          <div className="rounded-xl border border-surface-border bg-surface p-4">
+          <div className="rounded-xl border-[0.5px] border-surface-border bg-surface p-4 shadow-[var(--surface-shadow)]">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <span className="grid h-9 w-9 place-items-center rounded-lg border border-surface-border bg-surface-raised">
-                  <Cpu className="h-4 w-4 text-primary" />
+                <span className="grid h-9 w-9 place-items-center rounded-lg bg-muted/70">
+                  <Cpu className="h-4 w-4 text-foreground" />
                 </span>
                 <div>
                   <div className="flex items-center gap-2">
@@ -103,9 +103,9 @@ export function GatewayView({
             </div>
           </div>
 
-          <div className="rounded-xl border border-surface-border bg-surface p-4">
-            <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-              <Route className="h-3.5 w-3.5 text-primary" />
+          <div className="rounded-xl border-[0.5px] border-surface-border bg-surface p-4 shadow-[var(--surface-shadow)]">
+            <div className="flex items-center gap-2 text-caption font-medium text-muted-foreground">
+              <Route className="h-3.5 w-3.5 text-foreground" />
               Routing Groups ({groups.length})
             </div>
             <div className="mt-2.5 flex flex-wrap gap-2">
@@ -150,7 +150,7 @@ export function GatewayView({
             return (
               <div
                 key={p.id}
-                className="flex flex-col gap-3 rounded-xl border border-surface-border bg-surface p-4 transition-colors hover:border-primary/35"
+                className="flex flex-col gap-3 rounded-xl border-[0.5px] border-surface-border bg-surface p-4 shadow-[var(--surface-shadow)] transition-colors duration-150 hover:border-foreground/15"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5">

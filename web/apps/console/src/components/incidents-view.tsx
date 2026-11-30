@@ -58,7 +58,7 @@ export function IncidentsView({
         </div>
 
         <div className="grid gap-3 md:grid-cols-2">
-          <div className="rounded-xl border border-surface-border bg-surface p-4">
+          <div className="rounded-xl border-[0.5px] border-surface-border bg-surface p-4 shadow-[var(--surface-shadow)]">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <span className="grid h-8 w-8 place-items-center rounded-lg bg-[var(--state-active-soft)] text-[var(--state-active)]">
@@ -82,7 +82,7 @@ export function IncidentsView({
             </p>
           </div>
 
-          <div className="rounded-xl border border-surface-border bg-surface p-4">
+          <div className="rounded-xl border-[0.5px] border-surface-border bg-surface p-4 shadow-[var(--surface-shadow)]">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <span className="grid h-8 w-8 place-items-center rounded-lg bg-[var(--state-live-soft)] text-[var(--state-live)]">

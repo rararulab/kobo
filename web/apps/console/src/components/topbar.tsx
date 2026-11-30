@@ -1,8 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { Columns3, List, Menu, RefreshCw, X } from "lucide-react";
+import { Columns3, List, Menu, RefreshCw, Search, X } from "lucide-react";
 import type { RefObject } from "react";
 
 export type IssueLayoutMode = "board" | "list";
@@ -43,8 +42,8 @@ export function Topbar({
   onRefresh,
 }: TopbarProps) {
   return (
-    <header className="sticky top-0 z-10 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-surface-border bg-page-canvas px-4">
-      <div className="flex min-w-0 items-center gap-2.5">
+    <header className="sticky top-0 z-10 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-page-canvas px-4">
+      <div className="flex min-w-0 items-center gap-3">
         <Button
           variant="ghost"
           size="icon"
@@ -55,9 +54,7 @@ export function Topbar({
           <Menu className="h-4 w-4" />
         </Button>
 
-        <h1 className="truncate text-[14px] font-semibold tracking-tight text-foreground">
-          {title}
-        </h1>
+        <h1 className="truncate text-body font-semibold tracking-tight text-foreground">{title}</h1>
 
         {selectedProject ? (
           <button type="button" onClick={onClearProject} className="cursor-pointer">
@@ -72,7 +69,7 @@ export function Topbar({
           <div
             role="tablist"
             aria-label="Issue layout mode"
-            className="ml-1 inline-flex items-center rounded-lg border border-surface-border bg-surface p-0.5"
+            className="inline-flex items-center rounded-lg bg-muted/60 p-0.5"
           >
             <button
               type="button"
@@ -80,9 +77,9 @@ export function Topbar({
               aria-selected={layoutMode === "board"}
               onClick={() => onLayoutModeChange("board")}
               className={cn(
-                "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors",
+                "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-2 text-caption font-medium transition-[background-color,color] duration-150",
                 layoutMode === "board"
-                  ? "bg-surface-selected text-foreground shadow-2xs"
+                  ? "bg-surface text-foreground shadow-[var(--surface-shadow)]"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -95,9 +92,9 @@ export function Topbar({
               aria-selected={layoutMode === "list"}
               onClick={() => onLayoutModeChange("list")}
               className={cn(
-                "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors",
+                "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-2 text-caption font-medium transition-[background-color,color] duration-150",
                 layoutMode === "list"
-                  ? "bg-surface-selected text-foreground shadow-2xs"
+                  ? "bg-surface text-foreground shadow-[var(--surface-shadow)]"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -109,24 +106,27 @@ export function Topbar({
       </div>
 
       <div className="flex items-center gap-2">
-        <Input
-          ref={searchInputRef}
-          type="search"
-          value={search}
-          onChange={(e) => onSearchChange(e.target.value)}
-          placeholder="Filter… (/)"
-          className="w-40 bg-surface transition-[width] focus:w-56"
-          aria-label="Filter issues and runs"
-        />
+        <div className="relative flex items-center">
+          <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-faint-foreground" />
+          <input
+            ref={searchInputRef}
+            type="search"
+            value={search}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="Filter…"
+            aria-label="Filter issues and runs"
+            className="h-7 w-36 rounded-md bg-muted/50 pl-8 pr-2.5 text-caption text-foreground placeholder:text-faint-foreground transition-[width,background-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-muted/80 focus:w-52 focus:bg-surface focus:outline-none focus:ring-1 focus:ring-ring"
+          />
+        </div>
 
-        <div className="hidden items-center gap-1.5 rounded-full border border-surface-border bg-surface px-2.5 py-1 text-[11px] text-muted-foreground md:flex">
+        <div className="hidden items-center gap-1.5 px-2 text-micro text-muted-foreground md:flex">
           <span
             className={cn(
               "h-1.5 w-1.5 rounded-full",
               connected ? "bg-[var(--state-live)]" : "bg-[var(--state-danger)]",
             )}
           />
-          <span className="font-mono">{connLabel}</span>
+          <span className="font-mono tabular-nums">{connLabel}</span>
         </div>
 
         <Button
@@ -135,7 +135,7 @@ export function Topbar({
           onClick={onToggleAutoRefresh}
           title="Toggle 5s live polling"
         >
-          Live 5s
+          Live
         </Button>
 
         <Button

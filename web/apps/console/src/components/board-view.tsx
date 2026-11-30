@@ -7,6 +7,7 @@ import {
   type Ticket,
   type UsageRecord,
   isShaPinned,
+  matchesTicketId,
   shortSha,
 } from "@kobo/sdk";
 import { Check, GitCommitHorizontal, RotateCw } from "lucide-react";
@@ -22,10 +23,18 @@ interface BoardViewProps {
 function findLatestAgent(ticketId: string, usage: UsageRecord[]): UsageRecord | null {
   for (let i = usage.length - 1; i >= 0; i--) {
     const u = usage[i];
-    if (u?.run_id.includes(ticketId)) return u;
+    if (u && matchesTicketId(u.run_id, ticketId)) return u;
   }
   return null;
 }
+
+const ACTIVE_STAGES = new Set([
+  "implementing",
+  "verifying",
+  "reviewing",
+  "holdout_testing",
+  "releasing",
+]);
 
 export function BoardView({
   tickets,
@@ -42,7 +51,7 @@ export function BoardView({
   }
 
   return (
-    <div className="flex h-full gap-3 overflow-x-auto p-4">
+    <div className="scrollbar-slim flex h-full gap-3 overflow-x-auto p-4">
       {BOARD_COLUMNS.map((col) => {
         const colTickets = tickets
           .filter((t) => col.stages.includes(t.stage))
@@ -54,21 +63,21 @@ export function BoardView({
           <section
             key={col.id}
             aria-label={`${col.label} column`}
-            className="flex w-[292px] shrink-0 flex-col rounded-xl border border-surface-border/70 bg-board-column"
+            className="flex w-[296px] shrink-0 flex-col rounded-xl bg-board-column p-2"
           >
-            <header className="flex items-center justify-between px-3 py-2.5">
+            <header className="flex items-center justify-between px-1.5 pb-2 pt-1">
               <div className="flex items-center gap-2">
                 <StageIcon stage={representativeStage} />
-                <h2 className="text-[12.5px] font-semibold text-foreground">{col.label}</h2>
+                <h2 className="text-label font-medium text-foreground">{col.label}</h2>
+                <span className="font-mono text-caption tabular-nums text-faint-foreground">
+                  {colTickets.length}
+                </span>
               </div>
-              <span className="rounded-md bg-surface px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-                {colTickets.length}
-              </span>
             </header>
 
-            <div className="flex flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2.5">
+            <div className="scrollbar-slim flex flex-1 flex-col gap-2 overflow-y-auto">
               {colTickets.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-surface-border/60 px-3 py-6 text-center text-[11.5px] text-faint-foreground">
+                <div className="px-2 py-8 text-center text-caption text-faint-foreground">
                   No issues
                 </div>
               ) : (
@@ -77,6 +86,7 @@ export function BoardView({
                   const latestUsage = findLatestAgent(t.id, usage);
                   const runCount = runCountByTicket.get(t.id) ?? 0;
                   const showSubStage = col.stages.length > 1;
+                  const isRunning = ACTIVE_STAGES.has(t.stage);
 
                   return (
                     <button
@@ -84,88 +94,96 @@ export function BoardView({
                       type="button"
                       onClick={() => onSelectTicket(t.id)}
                       className={cn(
-                        "group flex w-full cursor-pointer flex-col gap-2 rounded-lg border bg-board-card p-3 text-left transition-all",
-                        "hover:border-primary/45 hover:bg-board-card-hover",
+                        "group flex w-full cursor-pointer flex-col rounded-lg border-[0.5px] bg-board-card px-3 py-2.5 text-left shadow-[var(--surface-shadow)]",
+                        "transition-[background-color,border-color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.99]",
                         selectedTicketId === t.id
-                          ? "border-primary bg-surface-selected shadow-xs"
-                          : "border-surface-border/80",
+                          ? "border-brand/60 bg-surface-selected"
+                          : "border-board-card-border hover:border-foreground/15 hover:bg-board-card-hover",
                       )}
                     >
+                      {/* Row 1: Priority + Identifier + Live Activity */}
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex min-w-0 items-center gap-1.5">
                           <PriorityBars priority={t.priority} />
-                          <span className="font-mono text-[11px] font-medium text-muted-foreground">
+                          <span className="truncate font-mono text-caption text-muted-foreground">
                             {t.id}
                           </span>
                         </div>
-                        <KindPill kind={t.kind} />
+                        {isRunning ? (
+                          <span
+                            title={STAGE_LABELS[t.stage]}
+                            className="inline-flex items-center gap-1 text-micro text-[var(--state-active)]"
+                          >
+                            <span className="h-1.5 w-1.5 rounded-full bg-[var(--state-active)]" />
+                            <span>{STAGE_LABELS[t.stage].split(" ")[0]}</span>
+                          </span>
+                        ) : showSubStage ? (
+                          <span className="text-micro text-faint-foreground">
+                            {STAGE_LABELS[t.stage]}
+                          </span>
+                        ) : null}
                       </div>
 
-                      <div className="line-clamp-2 text-[13px] font-medium leading-snug text-foreground">
+                      {/* Row 2: Title */}
+                      <p className="mt-1.5 line-clamp-2 text-body font-medium leading-snug text-foreground">
                         {t.title}
+                      </p>
+
+                      {/* Row 3: Quiet Chips & Metadata */}
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                        <KindPill kind={t.kind} />
+                        {t.verify_retries > 0 ? (
+                          <span
+                            title={`${t.verify_retries} verify retries`}
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--state-warn-soft)] px-1.5 py-0.5 font-mono text-micro tabular-nums text-[var(--state-warn)]"
+                          >
+                            <RotateCw className="h-2.5 w-2.5" />
+                            {t.verify_retries}
+                          </span>
+                        ) : null}
+                        {t.candidate_sha ? (
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-micro",
+                              pinned
+                                ? "bg-[var(--state-live-soft)] text-[var(--state-live)]"
+                                : "bg-muted/65 text-muted-foreground",
+                            )}
+                          >
+                            {pinned ? (
+                              <Check className="h-2.5 w-2.5" />
+                            ) : (
+                              <GitCommitHorizontal className="h-2.5 w-2.5" />
+                            )}
+                            {shortSha(t.candidate_sha)}
+                          </span>
+                        ) : null}
                       </div>
 
-                      {showSubStage ? (
-                        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                          <StageIcon stage={t.stage} className="h-3 w-3" />
-                          <span>{STAGE_LABELS[t.stage]}</span>
-                          {runCount > 0 ? (
-                            <span className="ml-auto font-mono text-[10.5px] text-faint-foreground">
-                              {runCount} {runCount === 1 ? "run" : "runs"}
-                            </span>
-                          ) : null}
-                        </div>
-                      ) : null}
-
-                      <div className="mt-0.5 flex items-center justify-between gap-2 border-t border-surface-border/50 pt-2">
-                        <div className="flex min-w-0 items-center gap-1.5">
+                      {/* Row 4: Footer — Assignee + Run count */}
+                      {latestUsage || runCount > 0 ? (
+                        <div className="mt-2.5 flex items-center justify-between gap-2">
                           {latestUsage ? (
-                            <>
+                            <div className="flex min-w-0 items-center gap-1.5">
                               <AgentAvatar
                                 name={latestUsage.profile_id}
                                 kind={latestUsage.agent_kind}
                                 size="xs"
                               />
-                              <span className="truncate font-mono text-[10.5px] text-muted-foreground">
+                              <span className="truncate text-caption text-muted-foreground">
                                 {latestUsage.profile_id}
                               </span>
-                            </>
+                            </div>
                           ) : (
-                            <span className="font-mono text-[10.5px] text-faint-foreground">
-                              {t.project_id}
-                            </span>
+                            <span />
                           )}
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {t.verify_retries > 0 ? (
-                            <span
-                              title={`${t.verify_retries} verify retries`}
-                              className="inline-flex items-center gap-0.5 font-mono text-[10.5px] text-[var(--state-warn)]"
-                            >
-                              <RotateCw className="h-2.5 w-2.5" />
-                              {t.verify_retries}
-                            </span>
-                          ) : null}
-                          {t.candidate_sha ? (
-                            <span
-                              className={cn(
-                                "inline-flex items-center gap-1 rounded px-1.5 py-[1px] font-mono text-[10px]",
-                                pinned
-                                  ? "bg-[var(--state-live-soft)] text-[var(--state-live)]"
-                                  : "bg-surface-raised text-muted-foreground",
-                              )}
-                            >
-                              {pinned ? (
-                                <Check className="h-2.5 w-2.5" />
-                              ) : (
-                                <GitCommitHorizontal className="h-2.5 w-2.5" />
-                              )}
-                              {shortSha(t.candidate_sha)}
+                          {runCount > 0 ? (
+                            <span className="shrink-0 font-mono text-micro tabular-nums text-faint-foreground">
+                              {runCount} {runCount === 1 ? "run" : "runs"}
                             </span>
                           ) : null}
                         </div>
-                      </div>
+                      ) : null}
                     </button>
                   );
                 })

@@ -7,10 +7,10 @@ interface LoginGateProps {
 
 export function LoginGate({ oauthConfigured }: LoginGateProps) {
   return (
-    <div className="grid min-h-screen place-items-center bg-background px-4 text-foreground">
-      <div className="w-full max-w-sm rounded-lg border border-border bg-card p-6">
-        <div className="mb-4 flex items-center gap-2.5">
-          <span className="grid h-7 w-7 place-items-center rounded bg-primary text-xs font-semibold text-primary-foreground">
+    <div className="grid min-h-screen place-items-center bg-app-shell px-4 text-foreground">
+      <div className="w-full max-w-sm rounded-xl border-[0.5px] border-surface-border bg-surface p-6 shadow-[var(--floating-shadow)]">
+        <div className="mb-4 flex items-center gap-3">
+          <span className="grid h-8 w-8 place-items-center rounded-lg bg-primary text-label font-bold text-primary-foreground shadow-[var(--surface-shadow)]">
             工
           </span>
           <div>

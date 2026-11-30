@@ -3,16 +3,16 @@ import { type VariantProps, cva } from "class-variance-authority";
 import type * as React from "react";
 
 const badgeVariants = cva(
-  "inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap",
+  "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-micro font-medium whitespace-nowrap tabular-nums",
   {
     variants: {
       variant: {
-        default: "border-border text-muted-foreground bg-transparent",
-        live: "border-transparent bg-[var(--state-live-soft)] text-[var(--state-live)]",
-        active: "border-transparent bg-[var(--state-active-soft)] text-[var(--state-active)]",
-        warn: "border-transparent bg-[var(--state-warn-soft)] text-[var(--state-warn)]",
-        danger: "border-transparent bg-[var(--state-danger-soft)] text-[var(--state-danger)]",
-        accent: "border-transparent bg-primary/15 text-foreground",
+        default: "bg-muted/70 text-muted-foreground",
+        live: "bg-[var(--state-live-soft)] text-[var(--state-live)]",
+        active: "bg-[var(--state-active-soft)] text-[var(--state-active)]",
+        warn: "bg-[var(--state-warn-soft)] text-[var(--state-warn)]",
+        danger: "bg-[var(--state-danger-soft)] text-[var(--state-danger)]",
+        accent: "bg-surface-selected text-foreground",
       },
     },
     defaultVariants: {

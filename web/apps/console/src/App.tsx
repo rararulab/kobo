@@ -200,7 +200,7 @@ export function App() {
       />
 
       <div className="flex min-w-0 flex-1 flex-col p-1.5 pl-0 lg:p-2 lg:pl-0">
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-surface-border bg-page-canvas shadow-xs">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border-[0.5px] border-surface-border bg-page-canvas shadow-[var(--surface-shadow)]">
           {selectedTicket ? (
             <TicketDetail
               ticket={selectedTicket}
