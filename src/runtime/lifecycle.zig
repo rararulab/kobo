@@ -94,9 +94,22 @@ pub fn syncGitHubCi(store: *store_mod.Store, project_id: []const u8, repo_slug: 
 }
 
 fn fetchGhRuns(gpa: Allocator, io: Io, repo_slug: ?[]const u8) ![]u8 {
+    // Query default branches first so active factory/* PR runs cannot crowd out main CI status.
+    const branch_probes = [_]?[]const u8{ "main", "master", null };
+    for (branch_probes) |branch| {
+        const out = try runGhRunList(gpa, io, repo_slug, branch);
+        if (branch == null or ci_watch.hasJsonRunEntries(out)) return out;
+        gpa.free(out);
+    }
+    unreachable;
+}
+
+fn runGhRunList(gpa: Allocator, io: Io, repo_slug: ?[]const u8, branch: ?[]const u8) ![]u8 {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
-    try argv.appendSlice(gpa, &.{ "gh", "run", "list", "--limit", "5", "--json", "databaseId,workflowName,headSha,headBranch,conclusion,url" });
+    const fields = "databaseId,workflowName,headSha,headBranch,conclusion,event,url";
+    try argv.appendSlice(gpa, &.{ "gh", "run", "list", "--limit", "10", "--json", fields });
+    if (branch) |b| try argv.appendSlice(gpa, &.{ "--branch", b });
     if (repo_slug) |slug| if (slug.len > 0) try argv.appendSlice(gpa, &.{ "-R", slug });
 
     const res = try std.process.run(gpa, io, .{ .argv = argv.items });
