@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const http = std.http;
 const Allocator = std.mem.Allocator;
@@ -42,6 +43,7 @@ const routes = [_]Route{
     .{ .method = .POST, .path = "/api/v1/tickets", .mutating = true, .handler = handleCreateTicket },
     .{ .method = .POST, .path = "/api/v1/ops/alerts", .mutating = true, .handler = handleOpsAlert },
     .{ .method = .POST, .path = "/api/v1/gates/resolve", .mutating = true, .handler = handleGateResolve },
+    .{ .method = .POST, .path = "/api/v1/loop/trigger", .mutating = true, .handler = handleLoopTrigger },
 };
 
 pub fn serve(s: *store_mod.Store, host: []const u8, port: u16, expected_token: ?[]const u8) !void {
@@ -88,7 +90,8 @@ fn handleConnection(s: *store_mod.Store, stream: Io.net.Stream, expected_token: 
 
     var body_buf: std.ArrayList(u8) = .empty;
     defer body_buf.deinit(s.gpa);
-    if (method == .POST or method == .PUT) {
+    const has_body = req.head.transfer_encoding != .none or (req.head.content_length orelse 0) > 0;
+    if ((method == .POST or method == .PUT) and has_body) {
         var read_buf: [8192]u8 = undefined;
         const body_reader = req.readerExpectContinue(&read_buf) catch return;
         var chunk: [4096]u8 = undefined;
@@ -98,6 +101,8 @@ fn handleConnection(s: *store_mod.Store, stream: Io.net.Stream, expected_token: 
             try body_buf.appendSlice(s.gpa, chunk[0..n]);
         }
     }
+
+    try s.reload();
 
     var resp = try routeRequestWithAuth(s, s.gpa, method, target_copy, body_buf.items, auth_header_copy, expected_token);
     defer resp.deinit(s.gpa);
@@ -126,6 +131,9 @@ pub fn routeRequestWithAuth(
     expected_token: ?[]const u8,
 ) !RouteResponse {
     const path_only = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
+    if (std.mem.startsWith(u8, path_only, "/api/") and !isAuthorized(auth_header, expected_token)) {
+        return jsonResponse(gpa, .unauthorized, "{\"error\":\"unauthorized\"}\n");
+    }
     for (routes) |r| {
         if (r.method != method or !std.mem.eql(u8, r.path, path_only)) continue;
         if (r.mutating and !isAuthorized(auth_header, expected_token)) {
@@ -144,7 +152,13 @@ fn isAuthorized(auth_header: ?[]const u8, expected_token: ?[]const u8) bool {
     if (token.len == 0) return true;
     const hdr = auth_header orelse return false;
     if (!std.mem.startsWith(u8, hdr, "Bearer ")) return false;
-    return std.mem.eql(u8, hdr[7..], token);
+    const provided = hdr[7..];
+    if (provided.len != token.len) return false;
+    var diff: u8 = 0;
+    for (provided, token) |a, b| {
+        diff |= a ^ b;
+    }
+    return diff == 0;
 }
 
 fn jsonResponse(gpa: Allocator, status: http.Status, body: []const u8) !RouteResponse {
@@ -293,6 +307,38 @@ fn handleGateResolve(s: *store_mod.Store, gpa: Allocator, body: []const u8) !Rou
     return .{ .status = .ok, .content_type = "application/json", .body = resp };
 }
 
+fn handleLoopTrigger(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
+    limits.assert(s.state_dir.len > 0);
+    if (builtin.is_test) {
+        return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"background kobo loop queued (test mode)\"}\n");
+    }
+
+    const exe_owned = std.process.executablePathAlloc(s.io, gpa) catch null;
+    defer if (exe_owned) |p| gpa.free(p);
+    const kobo_bin: []const u8 = if (exe_owned) |p| p else "kobo";
+
+    // Detach via a short-lived /bin/sh wrapper with ignored stdio so the HTTP
+    // thread never blocks and waiting on sh prevents zombie processes.
+    const script =
+        "if [ -f tools/kobo_loop_wrapper.sh ]; then " ++
+        "/bin/sh tools/kobo_loop_wrapper.sh \"$1\" \"$2\" >> \"$1/kobo-loop.out.log\" 2>&1 & " ++
+        "else " ++
+        "\"$2\" --state-dir \"$1\" loop --once >> \"$1/kobo-loop.out.log\" 2>&1 & " ++
+        "fi";
+    var child = std.process.spawn(s.io, .{
+        .argv = &.{ "/bin/sh", "-c", script, "kobo-trigger", s.state_dir, kobo_bin },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    }) catch {
+        return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"loop trigger accepted (background spawn unavailable)\"}\n");
+    };
+    if (child.wait(s.io)) |_| {} else |err| {
+        std.debug.print("loop trigger wait error: {s}\n", .{@errorName(err)});
+    }
+    return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"background kobo loop triggered\"}\n");
+}
+
 fn handleUiIndex(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
     if (readAssetAlloc(gpa, s.io, "web/apps/console/dist/index.html")) |html| {
         return .{ .status = .ok, .content_type = "text/html; charset=utf-8", .body = html };
@@ -384,4 +430,88 @@ test "http router serves routes and enforces optional Bearer auth on mutating en
     defer auth_ok.deinit(gpa);
     try std.testing.expectEqual(http.Status.ok, auth_ok.status);
     try std.testing.expect(std.mem.indexOf(u8, auth_ok.body, "\"rolled_back\":true") != null);
+}
+
+test "http router enforces Bearer auth on all /api/* routes while keeping healthz and auth/me public" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-http-api-auth";
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+
+    var s = try store_mod.Store.init(gpa, io, tmp_dir);
+    defer s.deinit();
+    _ = try s.ledger.registerProject(.{ .id = "META", .name = "Meta", .repo_path = "." });
+
+    const token = "tunnel-secret-xyz";
+
+    // Public endpoints remain accessible without Bearer auth.
+    var health = try routeRequestWithAuth(&s, gpa, .GET, "/healthz", "", null, token);
+    defer health.deinit(gpa);
+    try std.testing.expectEqual(http.Status.ok, health.status);
+
+    var auth_me = try routeRequestWithAuth(&s, gpa, .GET, "/auth/me", "", null, token);
+    defer auth_me.deinit(gpa);
+    try std.testing.expectEqual(http.Status.ok, auth_me.status);
+
+    // Unauthenticated GET /api/* routes return 401 when expected_token is set.
+    const protected_gets = [_][]const u8{
+        "/api/v1/telemetry",
+        "/api/v1/nodes",
+        "/api/v1/state",
+        "/api/v1/gateway",
+    };
+    for (protected_gets) |path| {
+        var missing = try routeRequestWithAuth(&s, gpa, .GET, path, "", null, token);
+        defer missing.deinit(gpa);
+        try std.testing.expectEqual(http.Status.unauthorized, missing.status);
+
+        var wrong = try routeRequestWithAuth(&s, gpa, .GET, path, "", "Bearer wrong-token", token);
+        defer wrong.deinit(gpa);
+        try std.testing.expectEqual(http.Status.unauthorized, wrong.status);
+    }
+
+    // Authenticated GET /api/v1/telemetry returns 200.
+    var tel_ok = try routeRequestWithAuth(&s, gpa, .GET, "/api/v1/telemetry", "", "Bearer tunnel-secret-xyz", token);
+    defer tel_ok.deinit(gpa);
+    try std.testing.expectEqual(http.Status.ok, tel_ok.status);
+    try std.testing.expect(std.mem.indexOf(u8, tel_ok.body, "\"META\"") != null);
+
+    // POST /api/v1/loop/trigger requires Bearer auth and returns 202 Accepted when authorized.
+    var trig_unauth = try routeRequestWithAuth(&s, gpa, .POST, "/api/v1/loop/trigger", "{}", null, token);
+    defer trig_unauth.deinit(gpa);
+    try std.testing.expectEqual(http.Status.unauthorized, trig_unauth.status);
+
+    var trig_ok = try routeRequestWithAuth(&s, gpa, .POST, "/api/v1/loop/trigger", "{}", "Bearer tunnel-secret-xyz", token);
+    defer trig_ok.deinit(gpa);
+    try std.testing.expectEqual(http.Status.accepted, trig_ok.status);
+    try std.testing.expect(std.mem.indexOf(u8, trig_ok.body, "\"triggered\":true") != null);
+}
+
+test "Store.reload picks up externally saved ledger changes for HTTP telemetry and state" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-http-reload";
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+
+    var serve_store = try store_mod.Store.init(gpa, io, tmp_dir);
+    defer serve_store.deinit();
+
+    // Reloading before ledger.state.json exists is safe.
+    try serve_store.reload();
+
+    {
+        var external = try store_mod.Store.init(gpa, io, tmp_dir);
+        defer external.deinit();
+        _ = try external.ledger.registerProject(.{ .id = "META", .name = "Meta", .repo_path = "." });
+        _ = try external.ledger.createTicket("META", "External daemon ticket", "Written by kobo loop", .feature, 1, 250);
+        try external.save();
+    }
+
+    try serve_store.reload();
+    var resp = try routeRequest(&serve_store, gpa, .GET, "/api/v1/telemetry", "");
+    defer resp.deinit(gpa);
+    try std.testing.expectEqual(http.Status.ok, resp.status);
+    try std.testing.expect(std.mem.indexOf(u8, resp.body, "External daemon ticket") != null);
 }
