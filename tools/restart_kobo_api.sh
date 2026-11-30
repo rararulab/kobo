@@ -26,18 +26,20 @@ while [ $# -gt 0 ]; do
 done
 
 case "$TIMEOUT_SECS" in
-  ''|0*|*[!0-9]*)
-    echo "[kobo-api] ERROR: --timeout must be a positive integer (got '${TIMEOUT_SECS}')" >&2
+  ''|0*|*[!0-9]*|???*)
+    echo "[kobo-api] ERROR: --timeout must be an integer between 1 and 60 (got '${TIMEOUT_SECS}')" >&2
     exit 2
     ;;
 esac
+if [ "$TIMEOUT_SECS" -lt 1 ] || [ "$TIMEOUT_SECS" -gt 60 ]; then
+  echo "[kobo-api] ERROR: --timeout must be an integer between 1 and 60 (got '${TIMEOUT_SECS}')" >&2
+  exit 2
+fi
 
-case "$SERVICE_LABEL" in
-  ''|*[[:space:]]*|*[[:cntrl:]]*|*/*)
-    echo "[kobo-api] ERROR: --service must be a valid non-empty launchd label (got '${SERVICE_LABEL}')" >&2
-    exit 2
-    ;;
-esac
+if ! (LC_ALL=C; case "$SERVICE_LABEL" in ''|*[![:graph:]]*|*/*) exit 1 ;; *) exit 0 ;; esac); then
+  echo "[kobo-api] ERROR: --service must be a valid non-empty ASCII launchd label (got '${SERVICE_LABEL}')" >&2
+  exit 2
+fi
 if [ -z "$HEALTHZ_URL" ]; then
   echo "[kobo-api] ERROR: --healthz-url must be non-empty" >&2
   exit 2
