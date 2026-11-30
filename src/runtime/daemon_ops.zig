@@ -30,7 +30,7 @@ pub const RestartResult = enum {
 pub fn isValidServiceLabel(label: []const u8) bool {
     if (label.len == 0) return false;
     for (label) |ch| {
-        if (ch == '/' or std.ascii.isWhitespace(ch) or std.ascii.isControl(ch)) return false;
+        if (ch == '/' or !std.ascii.isPrint(ch) or std.ascii.isWhitespace(ch)) return false;
     }
     return true;
 }
@@ -112,6 +112,10 @@ fn kickstart(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
 }
 
 fn waitForHealthz(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
+    limits.assert(cfg.healthz_timeout_secs > 0);
+    limits.assert(cfg.healthz_timeout_secs <= limits.max_healthz_timeout_secs);
+    limits.assert(cfg.healthz_poll_ms > 0);
+
     const start_ns = Io.Timestamp.now(io, .awake).nanoseconds;
     const budget_ns: i96 = @as(i96, cfg.healthz_timeout_secs) * std.time.ns_per_s;
     const poll_ns: i96 = @as(i96, cfg.healthz_poll_ms) * std.time.ns_per_ms;
@@ -124,7 +128,7 @@ fn waitForHealthz(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
 
         const sleep_ns = @min(budget_ns - elapsed_ns, poll_ns);
         if (sleep_ns > 0) {
-            Io.sleep(io, Io.Duration.fromNanoseconds(sleep_ns), .awake) catch {};
+            Io.sleep(io, Io.Duration.fromNanoseconds(sleep_ns), .awake) catch return false;
         }
     }
     return false;
@@ -223,6 +227,8 @@ test "formatLaunchdTargetAlloc builds macOS gui domain target" {
     try std.testing.expect(!isValidServiceLabel("bad label"));
     try std.testing.expect(!isValidServiceLabel("bad\tlabel"));
     try std.testing.expect(!isValidServiceLabel("bad\x00label"));
+    try std.testing.expect(!isValidServiceLabel("bad\x7flabel"));
+    try std.testing.expect(!isValidServiceLabel("bad\x80label"));
     try std.testing.expect(isValidUid("501"));
     try std.testing.expect(!isValidUid(""));
     try std.testing.expect(!isValidUid("501a"));

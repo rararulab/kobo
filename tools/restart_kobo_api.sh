@@ -33,7 +33,7 @@ case "$TIMEOUT_SECS" in
 esac
 
 case "$SERVICE_LABEL" in
-  ''|*[[:space:]]*|*/*)
+  ''|*[[:space:]]*|*[[:cntrl:]]*|*/*)
     echo "[kobo-api] ERROR: --service must be a valid non-empty launchd label (got '${SERVICE_LABEL}')" >&2
     exit 2
     ;;
