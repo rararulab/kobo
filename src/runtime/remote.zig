@@ -29,7 +29,7 @@ pub const RemoteHostStatus = struct {
 };
 
 const probe_script =
-    \\zsh -lc 'echo "HOST=$(hostname)"; echo "ARCH=$(uname -m)"; echo "ZIG=$(zig version 2>/dev/null || echo missing)"; for b in codex agy claude docker; do if command -v "$b" >/dev/null 2>&1; then echo "BIN_${b}=yes"; else echo "BIN_${b}=no"; fi; done; if gh auth status >/dev/null 2>&1; then echo "GH_AUTH=yes"; else echo "GH_AUTH=no"; fi'
+    \\zsh -lc 'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; echo "HOST=$(hostname)"; echo "ARCH=$(uname -m)"; echo "ZIG=$(zig version 2>/dev/null || echo missing)"; for b in codex agy claude docker; do if command -v "$b" >/dev/null 2>&1; then echo "BIN_${b}=yes"; else echo "BIN_${b}=no"; fi; done; if gh auth status >/dev/null 2>&1; then echo "GH_AUTH=yes"; else echo "GH_AUTH=no"; fi'
 ;
 
 pub fn probeHost(gpa: Allocator, io: Io, host: []const u8) !RemoteHostStatus {
@@ -85,10 +85,11 @@ pub fn parseProbeOutput(gpa: Allocator, host: []const u8, reachable: bool, stdou
 }
 
 pub fn buildLoginShellCmd(gpa: Allocator, remote_dir: ?[]const u8, cmd: []const u8) ![]u8 {
+    const path_prefix = "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; ";
     const inner = if (remote_dir) |dir|
-        if (dir.len > 0) try std.fmt.allocPrint(gpa, "cd {s} && {s}", .{ dir, cmd }) else try gpa.dupe(u8, cmd)
+        if (dir.len > 0) try std.fmt.allocPrint(gpa, "{s}cd {s} && {s}", .{ path_prefix, dir, cmd }) else try std.fmt.allocPrint(gpa, "{s}{s}", .{ path_prefix, cmd })
     else
-        try gpa.dupe(u8, cmd);
+        try std.fmt.allocPrint(gpa, "{s}{s}", .{ path_prefix, cmd });
     defer gpa.free(inner);
 
     const quoted = try shellSingleQuote(gpa, inner);
@@ -172,5 +173,5 @@ test "remote probe parser and single-quote builder work deterministically offlin
 
     const wrapped = try buildLoginShellCmd(gpa, "~/code/rararulab/kobo", "zig version && echo 'ok'");
     defer gpa.free(wrapped);
-    try std.testing.expect(std.mem.startsWith(u8, wrapped, "zsh -lc 'cd ~/code/rararulab/kobo && zig version"));
+    try std.testing.expect(std.mem.indexOf(u8, wrapped, "cd ~/code/rararulab/kobo && zig version") != null);
 }

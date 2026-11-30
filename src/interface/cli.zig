@@ -400,13 +400,13 @@ fn cmdRemote(ctx: *Context, argv: args_mod.ArgView) !void {
         const flags = args_mod.ArgView.init(argv.items[2..]);
         var out = try remote_mod.bootstrapRemote(ctx.gpa, ctx.io, argv.items[1], flags.strOr("--repo-url", "https://github.com/rararulab/kobo.git"), flags.strOr("--dir", "~/code/rararulab/kobo"), ctx.state_dir);
         defer out.deinit(ctx.gpa);
-        return ctx.out.print("Remote bootstrap ({s}): passed={s} exit={d}\n{s}\n", .{ argv.items[1], if (out.passed) "true" else "false", out.exit_code, out.stdout });
+        return ctx.out.print("Remote bootstrap ({s}): passed={s} exit={d}\n{s}{s}\n", .{ argv.items[1], if (out.passed) "true" else "false", out.exit_code, out.stdout, out.stderr });
     }
     if (argv.items.len >= 3 and std.mem.eql(u8, argv.items[0], "exec")) {
         const flags = args_mod.ArgView.init(argv.items[3..]);
         var out = try remote_mod.execRemote(ctx.gpa, ctx.io, argv.items[1], flags.str("--dir"), argv.items[2], ctx.state_dir, "remote-exec");
         defer out.deinit(ctx.gpa);
-        return ctx.out.print("Remote exec ({s}): passed={s} exit={d}\n{s}\n", .{ argv.items[1], if (out.passed) "true" else "false", out.exit_code, out.stdout });
+        return ctx.out.print("Remote exec ({s}): passed={s} exit={d}\n{s}{s}\n", .{ argv.items[1], if (out.passed) "true" else "false", out.exit_code, out.stdout, out.stderr });
     }
     try ctx.out.writeAll("Usage: kobo remote status <host> | bootstrap <host> [--dir ~/code/rararulab/kobo] [--repo-url ...] | exec <host> \"<cmd>\" [--dir <dir>]\n");
 }
