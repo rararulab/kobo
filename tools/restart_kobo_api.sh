@@ -49,29 +49,63 @@ if ! LC_ALL=C /bin/sh -c '
     *) exit 1 ;;
   esac
   auth="${rest%%[/?#]*}"
+  validate_port() {
+    case "$1" in ""|0*|*[!0123456789]*|??????*) exit 1 ;; esac
+    [ "$1" -ge 1 ] && [ "$1" -le 65535 ] || exit 1
+  }
+  validate_ipv6() {
+    case "$1" in
+      ""|":"|*[!0123456789A-Fa-f:.]*|*:::*|*..*|*::*::*|.*|*.) exit 1 ;;
+      :[!:]*) exit 1 ;;
+      *[!:]":") exit 1 ;;
+      *:*) ;;
+      *) exit 1 ;;
+    esac
+  }
+  validate_host() {
+    h="$1"
+    if [ "${#h}" -gt 1 ]; then
+      case "$h" in *.) h="${h%.}" ;; esac
+    fi
+    [ -n "$h" ] && [ "${#h}" -le 253 ] || exit 1
+    case "$h" in
+      *[!0123456789A-Za-z.-]*|.*|*.|-*|*-|*..*|*.-*|*-.*) exit 1 ;;
+    esac
+    old_ifs="$IFS"
+    IFS="."
+    set -f
+    for lbl in $h; do
+      [ -n "$lbl" ] && [ "${#lbl}" -le 63 ] || exit 1
+    done
+    set +f
+    IFS="$old_ifs"
+  }
   case "$auth" in
     ""|*@*) exit 1 ;;
     \[*\])
       inner="${auth#\[}"
       inner="${inner%\]}"
-      case "$inner" in ""|*\]*) exit 1 ;; esac
+      case "$inner" in *\]*) exit 1 ;; esac
+      validate_ipv6 "$inner"
       ;;
     \[*\]:*)
       inner="${auth#\[}"
       inner="${inner%%\]:*}"
-      port="${auth##*\]:}"
-      case "$inner" in ""|*\]*) exit 1 ;; esac
-      case "$port" in ""|0*|*[!0123456789]*|??????*) exit 1 ;; esac
-      [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || exit 1
+      port="${auth#*\]:}"
+      case "$inner" in *\]*) exit 1 ;; esac
+      validate_ipv6 "$inner"
+      validate_port "$port"
       ;;
     \[*) exit 1 ;;
-    [0123456789A-Za-z]*:*)
+    *:*)
+      host="${auth%%:*}"
       port="${auth#*:}"
-      case "$port" in ""|0*|*[!0123456789]*|??????*) exit 1 ;; esac
-      [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || exit 1
+      validate_host "$host"
+      validate_port "$port"
       ;;
-    [0123456789A-Za-z]*) ;;
-    *) exit 1 ;;
+    *)
+      validate_host "$auth"
+      ;;
   esac
   exit 0
 ' _ "$HEALTHZ_URL"; then
@@ -122,7 +156,7 @@ DEADLINE=$(( $(date +%s) + TIMEOUT_SECS ))
 ATTEMPT=0
 while [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; do
   CURL_RC=0
-  CODE="$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --connect-timeout 1 --max-time 2 -- "$HEALTHZ_URL" 2>/dev/null)" || CURL_RC=$?
+  CODE="$(curl -s -g --noproxy '*' -o /dev/null -w '%{http_code}' --connect-timeout 1 --max-time 2 -- "$HEALTHZ_URL" 2>/dev/null)" || CURL_RC=$?
   CODE="${CODE:-000}"
   if [ "$CURL_RC" -eq 0 ] && [ "$CODE" = "200" ]; then
     echo "[kobo-api] Healthcheck passed (${HEALTHZ_URL} -> HTTP 200)."

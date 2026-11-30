@@ -58,14 +58,38 @@ fn isValidHttpAuthority(auth: []const u8) bool {
     if (std.mem.indexOfScalar(u8, auth, '@') != null) return false;
     if (auth[0] == '[') {
         const close_idx = std.mem.indexOfScalar(u8, auth, ']') orelse return false;
-        if (close_idx <= 1) return false;
+        if (!isValidIpv6Literal(auth[1..close_idx])) return false;
         const suffix = auth[close_idx + 1 ..];
         if (suffix.len == 0) return true;
         return suffix[0] == ':' and isValidPort(suffix[1..]);
     }
-    if (!std.ascii.isAlphanumeric(auth[0])) return false;
-    if (std.mem.indexOfScalar(u8, auth, ':')) |colon_idx| {
-        return colon_idx > 0 and isValidPort(auth[colon_idx + 1 ..]);
+    const host = if (std.mem.indexOfScalar(u8, auth, ':')) |colon_idx| blk: {
+        if (!isValidPort(auth[colon_idx + 1 ..])) return false;
+        break :blk auth[0..colon_idx];
+    } else auth;
+    return isValidHostName(host);
+}
+
+fn isValidIpv6Literal(inner: []const u8) bool {
+    if (inner.len == 0) return false;
+    _ = Io.net.Ip6Address.parse(inner, 0) catch return false;
+    return true;
+}
+
+fn isValidHostName(raw_host: []const u8) bool {
+    if (raw_host.len == 0 or raw_host.len > 253) return false;
+    const host = if (raw_host.len > 1 and raw_host[raw_host.len - 1] == '.')
+        raw_host[0 .. raw_host.len - 1]
+    else
+        raw_host;
+    var labels = std.mem.splitScalar(u8, host, '.');
+    while (labels.next()) |label| {
+        if (label.len == 0 or label.len > 63) return false;
+        if (!std.ascii.isAlphanumeric(label[0])) return false;
+        if (!std.ascii.isAlphanumeric(label[label.len - 1])) return false;
+        for (label) |ch| {
+            if (!std.ascii.isAlphanumeric(ch) and ch != '-') return false;
+        }
     }
     return true;
 }
@@ -183,6 +207,7 @@ fn probeHealthzOnce(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
         .argv = &.{
             "curl",
             "-s",
+            "-g",
             "--noproxy",
             "*",
             "-o",
@@ -277,7 +302,9 @@ test "formatLaunchdTargetAlloc builds macOS gui domain target" {
     try std.testing.expect(isValidHttpUrl("https://kobo.crownni.com/healthz"));
     try std.testing.expect(isValidHttpUrl("http://[::1]:8787/healthz"));
     try std.testing.expect(isValidHttpUrl("http://[::1]/healthz"));
+    try std.testing.expect(isValidHttpUrl("http://[::ffff:127.0.0.1]:8787/healthz"));
     try std.testing.expect(isValidHttpUrl("http://localhost/healthz"));
+    try std.testing.expect(isValidHttpUrl("http://localhost./healthz"));
     try std.testing.expect(!isValidHttpUrl(""));
     try std.testing.expect(!isValidHttpUrl("http://"));
     try std.testing.expect(!isValidHttpUrl("http:///healthz"));
@@ -289,12 +316,22 @@ test "formatLaunchdTargetAlloc builds macOS gui domain target" {
     try std.testing.expect(!isValidHttpUrl("http://["));
     try std.testing.expect(!isValidHttpUrl("http://[]"));
     try std.testing.expect(!isValidHttpUrl("http://[::1"));
+    try std.testing.expect(!isValidHttpUrl("http://[[::1]/healthz"));
+    try std.testing.expect(!isValidHttpUrl("http://[localhost]/healthz"));
+    try std.testing.expect(!isValidHttpUrl("http://[::1::2]/healthz"));
+    try std.testing.expect(!isValidHttpUrl("http://[::1]:80]:80/healthz"));
     try std.testing.expect(!isValidHttpUrl("http://[::1]extra/healthz"));
     try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:/healthz"));
     try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:0/healthz"));
     try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:080/healthz"));
     try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:70000/healthz"));
     try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:abc/healthz"));
+    try std.testing.expect(!isValidHttpUrl("http://127.0.0.1!evil:8787/healthz"));
+    try std.testing.expect(!isValidHttpUrl("http://a;evil/healthz"));
+    try std.testing.expect(!isValidHttpUrl("http://a..b/healthz"));
+    try std.testing.expect(!isValidHttpUrl("http://a-/healthz"));
+    try std.testing.expect(!isValidHttpUrl("http://./healthz"));
+    try std.testing.expect(!isValidHttpUrl("http://../healthz"));
     try std.testing.expect(!isValidHttpUrl("file:///etc/passwd"));
     try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:8787/healthz bad"));
     try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:8787/\x7f"));
