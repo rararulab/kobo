@@ -48,6 +48,11 @@ if [ "$(uname -s)" != "Darwin" ]; then
   exit 0
 fi
 
+if [ ! -x /bin/launchctl ]; then
+  echo "[kobo-api] ERROR: /bin/launchctl is unavailable on macOS host." >&2
+  exit 1
+fi
+
 UID_NUM="$(/usr/bin/id -u)"
 TARGET="gui/${UID_NUM}/${SERVICE_LABEL}"
 

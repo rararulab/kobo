@@ -60,14 +60,14 @@ pub fn formatLaunchdTargetAlloc(
 
 fn isInstalled(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
     if (cfg.check_installed_cmd) |cmd| {
-        return runCommandOk(io, &.{ "/bin/sh", "-c", cmd });
+        return (try runCommandExitCode(io, &.{ "/bin/sh", "-c", cmd })) == 0;
     }
     if (builtin.os.tag != .macos) return false;
     const uid = currentUidAlloc(gpa, io) orelse return error.UidLookupFailed;
     defer gpa.free(uid);
     const target = try formatLaunchdTargetAlloc(gpa, uid, cfg.service_label);
     defer gpa.free(target);
-    return runCommandOk(io, &.{ "/bin/launchctl", "print", target });
+    return (try runCommandExitCode(io, &.{ "/bin/launchctl", "print", target })) == 0;
 }
 
 fn kickstart(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
@@ -163,21 +163,26 @@ fn currentUidAlloc(gpa: Allocator, io: Io) ?[]u8 {
     return gpa.dupe(u8, trimmed) catch null;
 }
 
-fn runCommandOk(io: Io, argv: []const []const u8) bool {
+fn runCommandExitCode(io: Io, argv: []const []const u8) !u8 {
     limits.assert(argv.len > 0);
     // Ignore stdio so verbose commands like `launchctl print` never fail on
     // output buffer limits or allocate unneeded memory.
-    var child = std.process.spawn(io, .{
+    var child = try std.process.spawn(io, .{
         .argv = argv,
         .stdin = .ignore,
         .stdout = .ignore,
         .stderr = .ignore,
-    }) catch return false;
-    const term = child.wait(io) catch return false;
+    });
+    const term = try child.wait(io);
     return switch (term) {
-        .exited => |code| code == 0,
-        else => false,
+        .exited => |code| code,
+        else => error.CommandTerminatedAbnormally,
     };
+}
+
+fn runCommandOk(io: Io, argv: []const []const u8) bool {
+    const code = runCommandExitCode(io, argv) catch return false;
+    return code == 0;
 }
 
 test "formatLaunchdTargetAlloc builds macOS gui domain target" {
@@ -314,4 +319,10 @@ test "runCommandOk handles large stdout output without stream limit failures" {
         "printf '0123456789abcdef0123456789abcdef\\n'; i=$((i + 1)); done";
     try std.testing.expect(runCommandOk(io, &.{ "/bin/sh", "-c", verbose_cmd }));
     try std.testing.expect(!runCommandOk(io, &.{ "/bin/sh", "-c", verbose_cmd ++ "; exit 1" }));
+    try std.testing.expectEqual(@as(u8, 0), try runCommandExitCode(io, &.{ "/bin/sh", "-c", "exit 0" }));
+    try std.testing.expectEqual(@as(u8, 113), try runCommandExitCode(io, &.{ "/bin/sh", "-c", "exit 113" }));
+    try std.testing.expectError(
+        error.FileNotFound,
+        runCommandExitCode(io, &.{"/nonexistent-kobo-launchctl-binary"}),
+    );
 }
