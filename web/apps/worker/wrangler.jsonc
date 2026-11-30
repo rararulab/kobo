@@ -21,7 +21,8 @@
     "run_worker_first": ["/api/*", "/auth/*", "/healthz"]
   },
   "vars": {
-    "KOBO_ALLOWED_GITHUB_USERS": "crrow,crrowbot"
+    "KOBO_ALLOWED_GITHUB_USERS": "crrow,crrowbot",
+    "KOBO_UPSTREAM_URL": "https://api-kobo.crownni.com"
   },
   "kv_namespaces": [
     {
