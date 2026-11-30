@@ -35,3 +35,8 @@ Inspired by `yetone/magpie`'s autonomous engineering loop: Meta-Factory code is 
 - **Why**: macOS links `libSystem` implicitly, hiding `std.c.getenv` dependencies that fail on Linux without `-lc`.
 - **Mechanical Guard (Graduated)**: `src/tools/lint.zig` (Rule #10) forbids `std.c.*` calls across `src/`; environment values are injected explicitly from `std.process.Init.environ_map`, and `tools/check_zig_style.sh` cross-compiles `x86_64-linux` locally.
 - **Seen**: 1× (Graduated immediately due to Linux CI red on `b259c0f`).
+
+### 7. Wall-clock timing assertions flake on shared CI runners
+- **Why**: Asserting tight wall-clock bounds (e.g. `elapsed_ms < 700` across multi-worker subprocess & atomic-save tests) fails spuriously under 2-vCPU CI contention while loosening the timeout makes concurrency assertions vacuous.
+- **Rule**: Prove concurrency and mutual exclusion deterministically via synchronization primitives (rendezvous barriers and atomic lock directories) paired with negative-space tests rather than wall-clock thresholds.
+- **Seen**: 1× (Watching — triggered by Linux CI red on `08c9a76`).

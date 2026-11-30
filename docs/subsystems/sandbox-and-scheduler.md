@@ -2,7 +2,8 @@
 
 ## Source of Truth
 - Pluggable sandbox drivers: `src/runtime/sandbox.zig` (`BackendDriver`, `provision`, `execInSandbox`, `buildMacosSeatbeltProfile`, `fetchVerifiedCommitToHost`)
-- Parallel worker pool & verify slot serialization: `src/engine/scheduler.zig` (`runParallelPool`, `workerLoop`)
+- Pure scheduler queue: `src/engine/scheduler.zig` (`ScheduleQueue`, `countRunnable`, `countStage`)
+- Parallel worker pool & verify slot serialization: `src/runtime/pool.zig` (`runParallelPool`, `workerLoop`)
 
 ## Contracts & Invariants
 1. **Isolated Workspace Clones**: Each ticket runs in `<state_dir>/sandboxes/<ticket_id>/workspace` created via `git clone --no-hardlinks` (zero shared `.git` hooks with host). Verified commits are pulled back exclusively by trusted host code via `fetchVerifiedCommitToHost`.
@@ -10,4 +11,4 @@
 3. **Parallel Coding, Serialized Heavy Verification**: Workers unlock `ledger_mutex` during slow agent I/O so multiple tickets code concurrently, while acquiring `verify_mutex` during heavy `verifying`/`holdout` suites so full builds never thrash a single host machine.
 
 ## Verification
-- `zig build test` (`runtime.sandbox`, `engine.scheduler`)
+- `zig build test` (`runtime.sandbox`, `engine.scheduler`, `runtime.pool`)
