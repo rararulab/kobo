@@ -109,11 +109,24 @@ pub fn syncGitHubCi(store: *store_mod.Store, project_id: []const u8, repo_slug: 
     return sum;
 }
 
-fn fetchGhRuns(gpa: Allocator, io: Io, repo_slug: ?[]const u8) ![]u8 {
+fn buildGhRunListArgv(gpa: Allocator, repo_slug: ?[]const u8, branch: []const u8) !std.ArrayList([]const u8) {
+    limits.assert(branch.len > 0);
     var argv: std.ArrayList([]const u8) = .empty;
+    errdefer argv.deinit(gpa);
+    try argv.appendSlice(gpa, &.{
+        "gh",                       "run",    "list",
+        "--branch",                 branch,   "--limit",
+        ci_watch.default_run_limit, "--json", ci_watch.gh_run_json_fields,
+    });
+    if (repo_slug) |slug| {
+        if (slug.len > 0) try argv.appendSlice(gpa, &.{ "-R", slug });
+    }
+    return argv;
+}
+
+fn fetchGhRunsForBranch(gpa: Allocator, io: Io, repo_slug: ?[]const u8, branch: []const u8) ![]u8 {
+    var argv = try buildGhRunListArgv(gpa, repo_slug, branch);
     defer argv.deinit(gpa);
-    try argv.appendSlice(gpa, &.{ "gh", "run", "list", "--limit", "5", "--json", "databaseId,workflowName,headSha,headBranch,conclusion,url" });
-    if (repo_slug) |slug| if (slug.len > 0) try argv.appendSlice(gpa, &.{ "-R", slug });
 
     const res = try std.process.run(gpa, io, .{ .argv = argv.items });
     defer gpa.free(res.stderr);
@@ -124,6 +137,14 @@ fn fetchGhRuns(gpa: Allocator, io: Io, repo_slug: ?[]const u8) ![]u8 {
     };
     if (!ok) return error.GhCliFailed;
     return res.stdout;
+}
+
+fn fetchGhRuns(gpa: Allocator, io: Io, repo_slug: ?[]const u8) ![]u8 {
+    // Query the production default branch directly so active PRs cannot push main runs out of the window.
+    const main_json = try fetchGhRunsForBranch(gpa, io, repo_slug, ci_watch.default_watch_branch);
+    if (!std.mem.eql(u8, std.mem.trim(u8, main_json, " \t\r\n"), "[]")) return main_json;
+    gpa.free(main_json);
+    return fetchGhRunsForBranch(gpa, io, repo_slug, ci_watch.fallback_watch_branch);
 }
 
 pub fn loadUpgradeState(gpa: Allocator, io: Io, state_dir: []const u8) !OwnedUpgradeState {
@@ -366,4 +387,34 @@ test "runtime lifecycle runs self-bootstrap and materializes Zig Quality Pack pa
         else => false,
     };
     try std.testing.expect(ok);
+}
+
+test "runtime syncGitHubCi scopes gh run list to default branch and ignores factory PR failures" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    var argv = try buildGhRunListArgv(gpa, "rararulab/kobo", ci_watch.default_watch_branch);
+    defer argv.deinit(gpa);
+    try std.testing.expectEqualStrings("--branch", argv.items[3]);
+    try std.testing.expectEqualStrings("main", argv.items[4]);
+    try std.testing.expect(std.mem.indexOf(u8, argv.items[8], "event") != null);
+    try std.testing.expectEqualStrings("-R", argv.items[9]);
+    try std.testing.expectEqualStrings("rararulab/kobo", argv.items[10]);
+
+    const state_dir = ".factory/test-lifecycle-ci-sync";
+    Io.Dir.cwd().deleteTree(io, state_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, state_dir) catch {};
+
+    var store = try store_mod.Store.init(gpa, io, state_dir);
+    defer store.deinit();
+    _ = try store.ledger.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." });
+
+    const pr_fail_json =
+        \\[{"databaseId":46503732969,"workflowName":"Kobo CI & Architectural Gate","headSha":"6ddb3fdc651bd6dde5794811cb2fe1ccd7f97a5b","headBranch":"factory/META-T5","conclusion":"failure","event":"pull_request","url":"https://github.com/rararulab/kobo/actions/runs/46503732969"}]
+    ;
+    const sum = try syncGitHubCi(&store, "META", "rararulab/kobo", pr_fail_json);
+    try std.testing.expectEqual(@as(u32, 0), sum.failures_detected);
+    try std.testing.expectEqual(@as(u32, 0), sum.incidents_opened);
+    try std.testing.expect(!sum.main_ci_red);
+    try std.testing.expectEqual(@as(usize, 0), store.ledger.incidents.items.len);
 }

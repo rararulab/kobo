@@ -1,17 +1,25 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
 const ops = @import("ops.zig");
 
 /// 100% Sans-I/O GitHub Actions CI Failure Decision & Ledger Sync Engine.
-/// ZERO `std.Io`, ZERO subprocesses (`gh` execution lives in `src/runtime/driver.zig`).
+/// ZERO `std.Io`, ZERO subprocesses (`gh` execution lives in `src/runtime/lifecycle.zig`).
+pub const factory_branch_prefix = "factory/";
+pub const default_watch_branch = "main";
+pub const fallback_watch_branch = "master";
+pub const default_run_limit = "10";
+pub const gh_run_json_fields = "databaseId,workflowName,headSha,headBranch,conclusion,event,url";
+
 pub const GhRun = struct {
     databaseId: u64 = 0,
     workflowName: []const u8 = "",
     headSha: []const u8 = "",
     headBranch: []const u8 = "",
     conclusion: []const u8 = "",
+    event: []const u8 = "",
     url: []const u8 = "",
 };
 
@@ -28,47 +36,110 @@ pub const CiSyncSummary = struct {
     main_ci_red: bool = false,
 };
 
+pub fn isFactoryCandidateBranch(branch: []const u8) bool {
+    return std.mem.startsWith(u8, branch, factory_branch_prefix);
+}
+
+pub fn isPullRequestEvent(event: []const u8) bool {
+    return std.mem.eql(u8, event, "pull_request") or std.mem.eql(u8, event, "pull_request_target");
+}
+
+pub fn isDefaultBranch(branch: []const u8) bool {
+    return std.mem.eql(u8, branch, default_watch_branch) or std.mem.eql(u8, branch, fallback_watch_branch);
+}
+
 pub fn decideCiRun(branch: []const u8, conclusion: []const u8) CiDecision {
+    return decideCiRunEvent(branch, conclusion, "");
+}
+
+pub fn decideCiRunEvent(branch: []const u8, conclusion: []const u8, event: []const u8) CiDecision {
     const is_failed = std.mem.eql(u8, conclusion, "failure") or std.mem.eql(u8, conclusion, "timed_out");
-    if (!is_failed) return .{ .should_alert = false, .severity = .p2, .blocks_self_upgrade = false };
-    const is_main = std.mem.eql(u8, branch, "main") or std.mem.eql(u8, branch, "master");
-    return .{
+    if (!is_failed) {
+        return .{ .should_alert = false, .severity = .p2, .blocks_self_upgrade = false };
+    }
+    // Pre-merge PR checks and Kobo's own `factory/*` ticket branches are owned by the
+    // ticket's release loop; turning them into production alerts causes incident storms.
+    if (isFactoryCandidateBranch(branch) or isPullRequestEvent(event)) {
+        return .{ .should_alert = false, .severity = .p2, .blocks_self_upgrade = false };
+    }
+    const is_main = isDefaultBranch(branch);
+    const decision: CiDecision = .{
         .should_alert = true,
         .severity = if (is_main) .p0 else .p1,
         .blocks_self_upgrade = is_main,
     };
+    limits.assert(!isFactoryCandidateBranch(branch));
+    limits.assert(!isPullRequestEvent(event));
+    return decision;
 }
 
 pub fn applyCiRunsJson(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: []const u8) !CiSyncSummary {
+    limits.assert(project_id.len > 0);
     var parsed = std.json.parseFromSlice([]const GhRun, l.gpa, raw_json, .{ .ignore_unknown_fields = true }) catch return error.InvalidCiJson;
     defer parsed.deinit();
+
+    var seen_latest: std.StringHashMapUnmanaged(void) = .empty;
+    defer freeStringSet(l.gpa, &seen_latest);
 
     var sum: CiSyncSummary = .{};
     for (parsed.value) |run| {
         sum.runs_checked += 1;
-        const dec = decideCiRun(run.headBranch, run.conclusion);
+        if (isFactoryCandidateBranch(run.headBranch) or isPullRequestEvent(run.event)) continue;
+        if (run.conclusion.len == 0) continue;
+
+        const wf = if (run.workflowName.len > 0) run.workflowName else "default";
+        if (try markLatestSeen(l.gpa, &seen_latest, wf, run.headBranch)) continue;
+
+        const dec = decideCiRunEvent(run.headBranch, run.conclusion, run.event);
         if (!dec.should_alert) continue;
         sum.failures_detected += 1;
         if (dec.blocks_self_upgrade) sum.main_ci_red = true;
 
-        const fp = try std.fmt.allocPrint(l.gpa, "ci:{s}", .{if (run.workflowName.len > 0) run.workflowName else "default"});
-        defer l.gpa.free(fp);
-        const sha = if (run.headSha.len > 0) run.headSha else "HEAD";
-        const msg = try std.fmt.allocPrint(l.gpa, "GitHub Actions CI failed on {s} ({s}): {s}", .{ run.headBranch, run.workflowName, run.url });
-        defer l.gpa.free(msg);
-
-        const alert: ops.AlertInput = .{
-            .project_id = project_id,
-            .fingerprint = fp,
-            .release_sha = sha,
-            .severity = dec.severity,
-            .summary = msg,
-        };
-        const plan = try ops.beginAlert(l, alert);
-        const res = try ops.finalizeAlert(l, alert, plan, false);
-        if (!res.deduplicated) sum.incidents_opened += 1;
+        const opened = try recordCiIncident(l, project_id, wf, run, dec.severity);
+        if (opened) sum.incidents_opened += 1;
     }
     return sum;
+}
+
+fn recordCiIncident(l: *ledger_mod.Ledger, project_id: []const u8, wf: []const u8, run: GhRun, severity: model.Severity) !bool {
+    const fp = try std.fmt.allocPrint(l.gpa, "ci:{s}", .{wf});
+    defer l.gpa.free(fp);
+    const sha = if (run.headSha.len > 0) run.headSha else "HEAD";
+    const msg = try std.fmt.allocPrint(l.gpa, "GitHub Actions CI failed on {s} ({s}): {s}", .{ run.headBranch, run.workflowName, run.url });
+    defer l.gpa.free(msg);
+
+    const alert: ops.AlertInput = .{
+        .project_id = project_id,
+        .fingerprint = fp,
+        .release_sha = sha,
+        .severity = severity,
+        .summary = msg,
+    };
+    const plan = try ops.beginAlert(l, alert);
+    const res = try ops.finalizeAlert(l, alert, plan, false);
+    return !res.deduplicated;
+}
+
+fn markLatestSeen(
+    gpa: Allocator,
+    set: *std.StringHashMapUnmanaged(void),
+    workflow: []const u8,
+    branch: []const u8,
+) !bool {
+    const key = try std.fmt.allocPrint(gpa, "{s}\x00{s}", .{ workflow, branch });
+    if (set.contains(key)) {
+        gpa.free(key);
+        return true;
+    }
+    errdefer gpa.free(key);
+    try set.put(gpa, key, {});
+    return false;
+}
+
+fn freeStringSet(gpa: Allocator, set: *std.StringHashMapUnmanaged(void)) void {
+    var it = set.keyIterator();
+    while (it.next()) |key_ptr| gpa.free(key_ptr.*);
+    set.deinit(gpa);
 }
 
 test "Sans-I/O ci_watch detects failed main CI, deduplicates polls, and blocks self-upgrade" {
@@ -88,4 +159,69 @@ test "Sans-I/O ci_watch detects failed main CI, deduplicates polls, and blocks s
     try std.testing.expect(s1.main_ci_red and s1.failures_detected == 1 and s1.incidents_opened == 1);
     const s2 = try applyCiRunsJson(&l, "META", sample);
     try std.testing.expect(s2.main_ci_red and s2.incidents_opened == 0);
+}
+
+test "regression META-T7: ci_watch ignores factory candidate branches and pull_request checks" {
+    // Reproduces production alert run 46503732969 on factory/META-T5 (6ddb3fd) while main is green.
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." });
+
+    try std.testing.expect(!decideCiRun("factory/META-T5", "failure").should_alert);
+    try std.testing.expect(!decideCiRunEvent("factory/META-T5", "failure", "pull_request").should_alert);
+    try std.testing.expect(!decideCiRunEvent("feat/external-pr", "failure", "pull_request").should_alert);
+    try std.testing.expect(!decideCiRunEvent("feat/external-pr", "timed_out", "pull_request_target").should_alert);
+
+    const sample =
+        \\[
+        \\  {"databaseId":46503732969,"workflowName":"Kobo CI & Architectural Gate","headSha":"6ddb3fdc651bd6dde5794811cb2fe1ccd7f97a5b","headBranch":"factory/META-T5","conclusion":"failure","event":"pull_request","url":"https://github.com/rararulab/kobo/actions/runs/46503732969"},
+        \\  {"databaseId":46503732970,"workflowName":"Kobo CI & Architectural Gate","headSha":"01ed47c","headBranch":"factory/META-T5","conclusion":"failure","url":"https://github.com/rararulab/kobo/actions/runs/46503732970"},
+        \\  {"databaseId":46503732971,"workflowName":"Kobo CI & Architectural Gate","headSha":"abc1234","headBranch":"feat/user-pr","conclusion":"failure","event":"pull_request","url":"https://github.com/rararulab/kobo/actions/runs/46503732971"},
+        \\  {"databaseId":46448733751,"workflowName":"Kobo CI & Architectural Gate","headSha":"3dbf908","headBranch":"main","conclusion":"success","event":"push","url":"https://github.com/rararulab/kobo/actions/runs/46448733751"}
+        \\]
+    ;
+
+    const sum = try applyCiRunsJson(&l, "META", sample);
+    try std.testing.expectEqual(@as(u32, 4), sum.runs_checked);
+    try std.testing.expectEqual(@as(u32, 0), sum.failures_detected);
+    try std.testing.expectEqual(@as(u32, 0), sum.incidents_opened);
+    try std.testing.expect(!sum.main_ci_red);
+    try std.testing.expectEqual(@as(usize, 0), l.incidents.items.len);
+    try std.testing.expectEqual(@as(usize, 0), l.tickets.items.len);
+}
+
+test "ci_watch supersedes recovered failures, ignores in-progress runs, and alerts non-PR branch pushes" {
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." });
+
+    // Newer green run on main supersedes an older historical failure for the same workflow.
+    const recovered =
+        \\[
+        \\  {"databaseId":202,"workflowName":"Kobo CI","headSha":"good-2","headBranch":"main","conclusion":"success","event":"push","url":"https://example/202"},
+        \\  {"databaseId":201,"workflowName":"Kobo CI","headSha":"bad-1","headBranch":"main","conclusion":"failure","event":"push","url":"https://example/201"}
+        \\]
+    ;
+    const rec_sum = try applyCiRunsJson(&l, "META", recovered);
+    try std.testing.expect(!rec_sum.main_ci_red);
+    try std.testing.expectEqual(@as(u32, 0), rec_sum.failures_detected);
+    try std.testing.expectEqual(@as(u32, 0), rec_sum.incidents_opened);
+
+    // An in-progress run (empty conclusion) must not mask an active main failure,
+    // and a push failure on a persistent non-factory branch still raises a p1 alert.
+    const active =
+        \\[
+        \\  {"databaseId":303,"workflowName":"Kobo CI","headSha":"wip-3","headBranch":"main","conclusion":"","event":"push","url":"https://example/303"},
+        \\  {"databaseId":302,"workflowName":"Kobo CI","headSha":"bad-2","headBranch":"main","conclusion":"failure","event":"push","url":"https://example/302"},
+        \\  {"databaseId":301,"workflowName":"Release Gate","headSha":"rel-1","headBranch":"release/v1","conclusion":"failure","event":"push","url":"https://example/301"}
+        \\]
+    ;
+    const act_sum = try applyCiRunsJson(&l, "META", active);
+    try std.testing.expect(act_sum.main_ci_red);
+    try std.testing.expectEqual(@as(u32, 2), act_sum.failures_detected);
+    try std.testing.expectEqual(@as(u32, 2), act_sum.incidents_opened);
+    try std.testing.expectEqual(model.Severity.p0, l.incidents.items[0].severity);
+    try std.testing.expectEqual(model.Severity.p1, l.incidents.items[1].severity);
 }
