@@ -12,6 +12,9 @@ import {
   formatDuration,
   getEventMessage,
   isShaPinned,
+  matchesTicketId,
+  selectTicketEvents,
+  selectTicketRuns,
   shortSha,
 } from "@kobo/sdk";
 import {
@@ -169,18 +172,12 @@ export function TicketDetail({
       ? Math.min(100, Math.round((ticket.spent_cents / ticket.budget_cents) * 100))
       : 0;
 
-  const ticketRuns = runs.filter(
-    (r) =>
-      r.ticket_id === ticket.id || r.run_id.includes(ticket.id) || r.file_name.includes(ticket.id),
-  );
+  const ticketRuns = selectTicketRuns(runs, ticket.id);
   const ticketUsage = usage
-    .filter((u) => u.run_id.includes(ticket.id))
+    .filter((u) => matchesTicketId(u.run_id, ticket.id))
     .slice()
     .reverse();
-  const ticketEvents = events
-    .filter((ev) => ev.entity_id === ticket.id || getEventMessage(ev).includes(ticket.id))
-    .slice()
-    .reverse();
+  const ticketEvents = selectTicketEvents(events, ticket.id);
 
   const latestUsage = ticketUsage[0] ?? null;
 

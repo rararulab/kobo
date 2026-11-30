@@ -3,6 +3,7 @@ import type {
   LedgerEvent,
   ParsedRunRecord,
   ReceiptSummary,
+  RunRecord,
   TelemetrySnapshot,
   Ticket,
   TicketStage,
@@ -125,20 +126,64 @@ export function getEventMessage(ev: Pick<LedgerEvent, "message" | "payload">): s
   return ev.message || ev.payload || "";
 }
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional ANSI escape sequence stripping
-const ANSI_PATTERN = /\u001b\[[0-9;]*[a-zA-Z]/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional ANSI CSI & OSC stripping
+const ANSI_OSC_PATTERN = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional ANSI CSI sequence stripping
+const ANSI_CSI_PATTERN = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
 export function stripAnsi(input: string): string {
-  return input.replace(ANSI_PATTERN, "");
+  return input.replace(ANSI_OSC_PATTERN, "").replace(ANSI_CSI_PATTERN, "");
+}
+
+export function inferRunStage(runId: string): string {
+  const lower = runId.toLowerCase();
+  if (lower.startsWith("impl-")) return "implementing";
+  if (lower.startsWith("verify-")) return "verifying";
+  if (lower.startsWith("review-")) return "reviewing";
+  if (lower.startsWith("holdout-")) return "holdout";
+  if (lower.startsWith("release-")) return "releasing";
+  if (lower.startsWith("research-")) return "researching";
+  return "run";
 }
 
 function inferMetaFromRunId(runId: string): { stage: string; ticket_id: string } {
   const clean = runId.replace(/\.json$/i, "");
-  const ticketMatch = clean.match(/([A-Z0-9]+-T\d+)/);
+  const ticketMatch = clean.match(/(?:^|[^A-Za-z0-9])([A-Z0-9]+-T\d+)(?:$|[^0-9])/);
   const ticket_id = ticketMatch ? (ticketMatch[1] ?? "") : "";
-  const firstDash = clean.indexOf("-");
-  const stage = firstDash > 0 ? clean.slice(0, firstDash) : "run";
-  return { stage, ticket_id };
+  return { stage: inferRunStage(clean), ticket_id };
+}
+
+export function matchesTicketId(text: string, ticketId: string): boolean {
+  if (!ticketId || !text) return false;
+  let idx = text.indexOf(ticketId);
+  while (idx !== -1) {
+    const before = idx > 0 ? text[idx - 1] : "";
+    const after = idx + ticketId.length < text.length ? text[idx + ticketId.length] : "";
+    const beforeOk = !before || !/[A-Za-z0-9]/.test(before);
+    const afterOk = !after || !/[0-9]/.test(after);
+    if (beforeOk && afterOk) return true;
+    idx = text.indexOf(ticketId, idx + 1);
+  }
+  return false;
+}
+
+export function selectTicketRuns<T extends Pick<RunRecord, "run_id" | "file_name">>(
+  runs: readonly T[],
+  ticketId: string,
+): T[] {
+  return runs.filter(
+    (r) => matchesTicketId(r.run_id, ticketId) || matchesTicketId(r.file_name, ticketId),
+  );
+}
+
+export function selectTicketEvents(
+  events: readonly LedgerEvent[],
+  ticketId: string,
+): LedgerEvent[] {
+  return events
+    .filter((ev) => ev.entity_id === ticketId)
+    .slice()
+    .sort((a, b) => b.seq - a.seq);
 }
 
 export function parseReceiptRun(rec: ReceiptSummary): ParsedRunRecord {
@@ -212,7 +257,7 @@ export function parseReceiptRun(rec: ReceiptSummary): ParsedRunRecord {
     command: "",
     exit_code: null,
     duration_ms: null,
-    stdout: stripAnsi(raw),
+    stdout: stripAnsi(rec.tail),
     stderr: "",
     stage: fallbackMeta.stage,
     ticket_id: fallbackMeta.ticket_id,
@@ -243,15 +288,68 @@ export function extractRuns(
   return snap.receipts.map(parseReceiptRun);
 }
 
+export function resolveTelemetryRuns(
+  snap: Pick<Partial<TelemetrySnapshot>, "runs" | "receipts"> | null | undefined,
+): RunRecord[] {
+  if (!snap) return [];
+  if (Array.isArray(snap.runs) && snap.runs.length > 0) {
+    return snap.runs;
+  }
+  const receipts = Array.isArray(snap.receipts) ? snap.receipts : [];
+  return receipts.map((rec) => {
+    const parsed = parseReceiptRun(rec);
+    const hasJson = rec.tail.trim().startsWith("{");
+    return {
+      run_id: hasJson ? parsed.run_id : rec.name,
+      command: parsed.command,
+      exit_code: parsed.exit_code ?? 0,
+      duration_ms: parsed.duration_ms ?? 0,
+      stdout: parsed.stdout,
+      stderr: parsed.stderr,
+      file_name: rec.name,
+      size_bytes: rec.size_bytes,
+    };
+  });
+}
+
+export function normalizeTelemetrySnapshot(
+  raw: Partial<TelemetrySnapshot> | null | undefined,
+): TelemetrySnapshot {
+  const base = createEmptyTelemetry(raw?.node?.name ?? "local", raw?.node?.timestamp ?? 0);
+  const events = Array.isArray(raw?.events)
+    ? raw.events.map((ev) => ({
+        ...ev,
+        message: ev.message ?? ev.payload ?? "",
+      }))
+    : [];
+  const receipts = Array.isArray(raw?.receipts) ? raw.receipts : [];
+  const runs = resolveTelemetryRuns({ runs: raw?.runs, receipts });
+  return {
+    node: { ...base.node, ...(raw?.node ?? {}) },
+    ledger: { ...base.ledger, ...(raw?.ledger ?? {}) },
+    gateway: { ...base.gateway, ...(raw?.gateway ?? {}) },
+    self_upgrade: { ...base.self_upgrade, ...(raw?.self_upgrade ?? {}) },
+    events,
+    usage: Array.isArray(raw?.usage) ? raw.usage : [],
+    runs,
+    receipts,
+  };
+}
+
+export function parseTelemetrySnapshot(json: string): TelemetrySnapshot {
+  return normalizeTelemetrySnapshot(JSON.parse(json) as Partial<TelemetrySnapshot>);
+}
+
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return "—";
   if (ms < 1000) return `${ms}ms`;
-  const secs = ms / 1000;
-  if (secs < 60) return `${secs.toFixed(1)}s`;
-  const mins = Math.floor(secs / 60);
-  const rem = Math.round(secs % 60);
+  if (ms < 60_000) return `${(Math.round(ms / 100) / 10).toFixed(1)}s`;
+  const mins = Math.floor(ms / 60_000);
+  const rem = Math.round((ms % 60_000) / 1000);
   return `${mins}m ${rem}s`;
 }
+
+export const formatDurationMs = formatDuration;
 
 export function createEmptyTelemetry(nodeName: string, nowUnixSec: number): TelemetrySnapshot {
   return {
