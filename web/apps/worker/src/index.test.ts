@@ -43,4 +43,48 @@ describe("@kobo/worker routes", () => {
     const body = (await noUpstream.json()) as { error?: string };
     expect(body.error).toContain("KOBO_UPSTREAM_URL");
   });
+
+  test("POST /api/v1/loop/trigger proxies to KOBO_UPSTREAM_URL with Bearer token", async () => {
+    const token = await signSessionToken(
+      { login: "crrow", name: "Ryan", avatar_url: "" },
+      secret,
+      Math.floor(Date.now() / 1000),
+    );
+    const env = makeEnv({
+      KOBO_UPSTREAM_URL: "https://tunnel.kobo.example/",
+      KOBO_UPSTREAM_TOKEN: "upstream-secret-tok",
+    });
+
+    let capturedUrl = "";
+    let capturedMethod = "";
+    let capturedAuth = "";
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      capturedUrl = typeof input === "string" ? input : input.toString();
+      capturedMethod = init?.method ?? "GET";
+      capturedAuth = new Headers(init?.headers).get("authorization") ?? "";
+      return new Response('{"triggered":true,"note":"background kobo loop triggered"}\n', {
+        status: 202,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const res = await worker.fetch(
+        new Request("https://kobo.crownni.com/api/v1/loop/trigger", {
+          method: "POST",
+          headers: { cookie: `kobo_session=${token}` },
+        }),
+        env,
+      );
+      expect(res.status).toBe(202);
+      expect(capturedUrl).toBe("https://tunnel.kobo.example/api/v1/loop/trigger");
+      expect(capturedMethod).toBe("POST");
+      expect(capturedAuth).toBe("Bearer upstream-secret-tok");
+      const body = (await res.json()) as { triggered?: boolean };
+      expect(body.triggered).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

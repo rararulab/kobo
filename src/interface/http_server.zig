@@ -102,7 +102,12 @@ fn handleConnection(s: *store_mod.Store, stream: Io.net.Stream, expected_token: 
         }
     }
 
-    try s.reload();
+    const path_only = if (std.mem.indexOfScalar(u8, target_copy, '?')) |q| target_copy[0..q] else target_copy;
+    const is_public_health = std.mem.eql(u8, path_only, "/healthz");
+    const is_unauth_api = std.mem.startsWith(u8, path_only, "/api/") and !isAuthorized(auth_header_copy, expected_token);
+    if (!is_public_health and !is_unauth_api) {
+        try s.reload();
+    }
 
     var resp = try routeRequestWithAuth(s, s.gpa, method, target_copy, body_buf.items, auth_header_copy, expected_token);
     defer resp.deinit(s.gpa);
