@@ -172,3 +172,34 @@ fn assertNoDuplicateOpenIncidents(l: *const ledger_mod.Ledger) void {
         }
     }
 }
+
+test "regression META-T8: run 46501805446 on factory/META-T5 (01ed47c6) never opens production incident" {
+    // Reproduces production alert on 01ed47c6abbcec62fdb5e1dd6a763f130a60c67f where
+    // factory/META-T5 failed CI (run 46501805446) while main remained green.
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." });
+
+    const pr_decision = ci_watch.decideCiRunEvent("factory/META-T5", "failure", "pull_request");
+    try std.testing.expect(!pr_decision.should_alert);
+    try std.testing.expect(!pr_decision.blocks_self_upgrade);
+
+    const push_decision = ci_watch.decideCiRunEvent("factory/META-T5", "failure", "push");
+    try std.testing.expect(!push_decision.should_alert);
+    try std.testing.expect(!push_decision.blocks_self_upgrade);
+
+    const payload =
+        \\[
+        \\  {"databaseId":46501805446,"workflowName":"Kobo CI & Architectural Gate","headSha":"01ed47c6abbcec62fdb5e1dd6a763f130a60c67f","headBranch":"factory/META-T5","conclusion":"failure","event":"pull_request","url":"https://github.com/rararulab/kobo/actions/runs/46501805446"},
+        \\  {"databaseId":46448733751,"workflowName":"Kobo CI & Architectural Gate","headSha":"3dbf9088","headBranch":"main","conclusion":"success","event":"push","url":"https://github.com/rararulab/kobo/actions/runs/46448733751"}
+        \\]
+    ;
+    const sum = try ci_watch.applyCiRunsJson(&l, "META", payload);
+    try std.testing.expectEqual(@as(u32, 2), sum.runs_checked);
+    try std.testing.expectEqual(@as(u32, 0), sum.failures_detected);
+    try std.testing.expectEqual(@as(u32, 0), sum.incidents_opened);
+    try std.testing.expect(!sum.main_ci_red);
+    try std.testing.expectEqual(@as(usize, 0), l.incidents.items.len);
+    try std.testing.expectEqual(@as(usize, 0), l.tickets.items.len);
+}
