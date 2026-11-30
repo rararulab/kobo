@@ -1,3 +1,4 @@
+import { normalizeTelemetrySnapshot } from "./selectors";
 import type {
   AuthStatus,
   CreateTicketInput,
@@ -66,7 +67,8 @@ export class KoboClient {
 
   async fetchTelemetry(node?: string): Promise<TelemetrySnapshot> {
     const qs = node ? `?node=${encodeURIComponent(node)}` : "";
-    return this.requestJson<TelemetrySnapshot>(`/api/v1/telemetry${qs}`);
+    const raw = await this.requestJson<Partial<TelemetrySnapshot>>(`/api/v1/telemetry${qs}`);
+    return normalizeTelemetrySnapshot(raw);
   }
 
   async createTicket(input: CreateTicketInput): Promise<{ ticket_id: string; stage: string }> {

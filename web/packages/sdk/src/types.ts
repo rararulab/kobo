@@ -123,7 +123,7 @@ export interface LedgerEvent {
   actor: string;
   project_id: string;
   entity_id: string;
-  payload: string;
+  message: string;
 }
 
 export interface UsageRecord {
@@ -139,6 +139,17 @@ export interface UsageRecord {
   rate_limited: boolean;
   duration_ms: number;
   receipt_path: string;
+}
+
+export interface RunRecord {
+  run_id: string;
+  command: string;
+  exit_code: number;
+  duration_ms: number;
+  stdout: string;
+  stderr: string;
+  file_name: string;
+  size_bytes: number;
 }
 
 export interface ReceiptSummary {
@@ -160,6 +171,7 @@ export interface TelemetrySnapshot {
   self_upgrade: SelfUpgradeState;
   events: LedgerEvent[];
   usage: UsageRecord[];
+  runs: RunRecord[];
   receipts: ReceiptSummary[];
 }
 

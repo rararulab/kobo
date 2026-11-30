@@ -122,8 +122,11 @@ export function IncidentsView({
                 <TableCell className="font-mono">{ev.kind}</TableCell>
                 <TableCell>{ev.actor}</TableCell>
                 <TableCell className="font-mono text-muted-foreground">{ev.entity_id}</TableCell>
-                <TableCell className="max-w-[42ch] truncate text-muted-foreground">
-                  {ev.payload}
+                <TableCell
+                  className="max-w-[42ch] truncate text-muted-foreground"
+                  title={ev.message}
+                >
+                  {ev.message || "—"}
                 </TableCell>
               </TableRow>
             ))}

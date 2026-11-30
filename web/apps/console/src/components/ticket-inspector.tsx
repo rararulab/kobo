@@ -3,25 +3,53 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
+  type LedgerEvent,
   PIPELINE_STEPS,
-  type ReceiptSummary,
+  type RunRecord,
   STAGE_LABELS,
   type Ticket,
+  formatDurationMs,
+  inferRunStage,
   isShaPinned,
+  selectTicketEvents,
+  selectTicketRuns,
+  stripAnsi,
 } from "@kobo/sdk";
-import { Check, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, X } from "lucide-react";
+import { useState } from "react";
 
 interface TicketInspectorProps {
   ticket: Ticket | null;
-  receipts: ReceiptSummary[];
+  runs: RunRecord[];
+  events: LedgerEvent[];
   onClose: () => void;
 }
 
-export function TicketInspector({ ticket, receipts, onClose }: TicketInspectorProps) {
+function fmtEventTime(ts: number): string {
+  if (!ts) return "—";
+  return new Date(ts * 1000).toLocaleTimeString([], {
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+export function TicketInspector({ ticket, runs, events, onClose }: TicketInspectorProps) {
+  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
+
   if (!ticket) return null;
   const curIdx = PIPELINE_STEPS.indexOf(ticket.stage);
   const pinned = isShaPinned(ticket);
-  const latestReceipt = receipts.find((r) => r.name.includes(ticket.id));
+  const ticketRuns = selectTicketRuns(runs, ticket.id);
+  const ticketEvents = selectTicketEvents(events, ticket.id);
+
+  function toggleRun(key: string, defaultExpanded: boolean) {
+    setExpandedRuns((prev) => ({
+      ...prev,
+      [key]: !(prev[key] ?? defaultExpanded),
+    }));
+  }
 
   return (
     <aside
@@ -31,7 +59,9 @@ export function TicketInspector({ ticket, receipts, onClose }: TicketInspectorPr
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-3.5">
         <div className="flex items-center gap-2">
           <span className="font-mono text-xs text-muted-foreground">{ticket.id}</span>
-          <Badge variant={stageBadgeVariant(ticket.stage)}>{STAGE_LABELS[ticket.stage]}</Badge>
+          <Badge variant={stageBadgeVariant(ticket.stage)}>
+            {STAGE_LABELS[ticket.stage] ?? ticket.stage}
+          </Badge>
           {pinned ? (
             <Badge variant="live">
               <Check className="h-3 w-3" />
@@ -97,16 +127,129 @@ export function TicketInspector({ ticket, receipts, onClose }: TicketInspectorPr
           </p>
         </div>
 
-        {latestReceipt ? (
-          <div>
-            <div className="mb-1.5 text-[11px] font-medium text-muted-foreground">
-              Latest Receipt ({latestReceipt.name})
-            </div>
-            <pre className="m-0 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-[var(--code-bg)] p-2.5 font-mono text-[11px] text-muted-foreground">
-              {latestReceipt.tail}
-            </pre>
+        <section className="flex flex-col gap-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              Execution Timeline
+            </span>
+            <span className="font-mono text-[11px] text-muted-foreground">
+              {ticketRuns.length} runs · {ticketEvents.length} events
+            </span>
           </div>
-        ) : null}
+
+          {ticketRuns.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              No execution runs recorded for {ticket.id} yet.
+            </p>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {ticketRuns.map((run, idx) => {
+                const runKey = `${ticket.id}:${run.file_name}`;
+                const defaultOpen = idx === 0;
+                const isOpen = expandedRuns[runKey] ?? defaultOpen;
+                const passed = run.exit_code === 0;
+                const cleanStdout = stripAnsi(run.stdout);
+                const cleanStderr = stripAnsi(run.stderr);
+
+                return (
+                  <div
+                    key={run.file_name}
+                    className="overflow-hidden rounded-md border border-border bg-card"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleRun(runKey, defaultOpen)}
+                      className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors hover:bg-accent/55 cursor-pointer"
+                    >
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        {isOpen ? (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        )}
+                        <Badge variant="active">{inferRunStage(run.run_id)}</Badge>
+                        <Badge variant={passed ? "live" : "danger"} className="font-mono">
+                          {passed ? "PASS" : `EXIT ${run.exit_code}`}
+                        </Badge>
+                      </div>
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                        {formatDurationMs(run.duration_ms)}
+                      </span>
+                    </button>
+
+                    {isOpen ? (
+                      <div className="space-y-2 border-t border-border bg-[var(--code-bg)] p-2.5">
+                        <div className="max-h-20 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-muted-foreground">
+                          <span className="text-foreground">{run.run_id}</span>
+                          {run.command ? ` · $ ${run.command}` : ""}
+                        </div>
+
+                        {cleanStdout ? (
+                          <div>
+                            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                              stdout
+                            </div>
+                            <pre className="m-0 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-border bg-card/50 p-2 font-mono text-[11px] leading-relaxed text-foreground">
+                              {cleanStdout}
+                            </pre>
+                          </div>
+                        ) : null}
+
+                        {cleanStderr ? (
+                          <div>
+                            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--state-danger)]">
+                              stderr
+                            </div>
+                            <pre className="m-0 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-[var(--state-danger)]/40 bg-[var(--state-danger-soft)] p-2 font-mono text-[11px] leading-relaxed text-[var(--state-danger)]">
+                              {cleanStderr}
+                            </pre>
+                          </div>
+                        ) : null}
+
+                        {!cleanStdout && !cleanStderr ? (
+                          <div className="font-mono text-[11px] text-muted-foreground">
+                            (no output captured)
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {ticketEvents.length > 0 ? (
+            <div className="mt-1 flex flex-col gap-1.5">
+              <div className="text-[11px] font-medium text-muted-foreground">
+                Related Ledger Events ({ticketEvents.length})
+              </div>
+              <div className="flex flex-col divide-y divide-border rounded-md border border-border bg-card">
+                {ticketEvents.map((ev) => (
+                  <div key={ev.seq} className="flex flex-col gap-1 px-2.5 py-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                          #{ev.seq}
+                        </span>
+                        <Badge>{ev.kind}</Badge>
+                        <span className="truncate text-[11px] text-muted-foreground">
+                          {ev.actor}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                        {fmtEventTime(ev.timestamp)}
+                      </span>
+                    </div>
+                    <p className="m-0 whitespace-pre-wrap break-words text-[11.5px] text-foreground/90">
+                      {ev.message || "—"}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </section>
       </div>
     </aside>
   );
