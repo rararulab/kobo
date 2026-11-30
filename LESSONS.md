@@ -80,3 +80,8 @@ Inspired by `yetone/magpie`'s autonomous engineering loop: Meta-Factory code is 
 - **Why**: `resolveHumanGate` resumed `waiting_human` tickets back to `implementing` without changing `ticket.kind`, causing `.feature` tickets that legitimately edit `tools/` or `.github/workflows/` (`META-T3`, `META-T5`) to re-trigger the exact same tamper guard in an infinite loop even after founder approval.
 - **Mechanical Guard (Graduated)**: `Ledger.resolveHumanGate` promotes approved `.compliance_security` gates on non-bootstrap tickets to `kind = .maintenance`, granting explicit founder authorization for protected governance/CI paths.
 - **Seen**: 1× (Caught supervising `META-T3` / `META-T5`; fixed & unit-tested in `src/core/ledger.zig`).
+
+### 16. Polling unfiltered GitHub Actions runs turns PR candidate-branch retries into production incident storms
+- **Why**: Unscoped `gh run list` ingested `pull_request` failures on `factory/*` candidate branches (`factory/META-T5` runs `46503732969`, `46501805446`, `46487578681`) as separate P1 production incidents (`META-T7`, `META-T8`, `META-T9`) while `main` remained green; additionally, non-verdict conclusions (`cancelled`, `skipped`, `stale`) must not mask active failures on default branches.
+- **Mechanical Guard (Graduated)**: `src/runtime/lifecycle.zig` scopes `gh run list` to the default branch (`main`/`master`) with `event`, and `src/engine/ci_watch.zig` + `src/sim_test.zig` enforce ignoring `factory/*` branches, `pull_request*` events, and non-verdict conclusions.
+- **Seen**: 3× (`META-T7`, `META-T8`, `META-T9`; graduated into `src/engine/ci_watch.zig`, `src/runtime/lifecycle.zig`, and `src/sim_test.zig`).

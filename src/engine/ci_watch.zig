@@ -48,6 +48,13 @@ pub fn isDefaultBranch(branch: []const u8) bool {
     return std.mem.eql(u8, branch, default_watch_branch) or std.mem.eql(u8, branch, fallback_watch_branch);
 }
 
+pub fn isNonVerdictConclusion(conclusion: []const u8) bool {
+    return conclusion.len == 0 or
+        std.mem.eql(u8, conclusion, "cancelled") or
+        std.mem.eql(u8, conclusion, "skipped") or
+        std.mem.eql(u8, conclusion, "stale");
+}
+
 pub fn decideCiRun(branch: []const u8, conclusion: []const u8) CiDecision {
     return decideCiRunEvent(branch, conclusion, "");
 }
@@ -70,6 +77,7 @@ pub fn decideCiRunEvent(branch: []const u8, conclusion: []const u8, event: []con
     };
     limits.assert(!isFactoryCandidateBranch(branch));
     limits.assert(!isPullRequestEvent(event));
+    limits.assert(!isNonVerdictConclusion(conclusion));
     return decision;
 }
 
@@ -85,7 +93,7 @@ pub fn applyCiRunsJson(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: 
     for (parsed.value) |run| {
         sum.runs_checked += 1;
         if (isFactoryCandidateBranch(run.headBranch) or isPullRequestEvent(run.event)) continue;
-        if (run.conclusion.len == 0) continue;
+        if (isNonVerdictConclusion(run.conclusion)) continue;
 
         const wf = if (run.workflowName.len > 0) run.workflowName else "default";
         if (try markLatestSeen(l.gpa, &seen_latest, wf, run.headBranch)) continue;
@@ -224,4 +232,32 @@ test "ci_watch supersedes recovered failures, ignores in-progress runs, and aler
     try std.testing.expectEqual(@as(u32, 2), act_sum.incidents_opened);
     try std.testing.expectEqual(model.Severity.p0, l.incidents.items[0].severity);
     try std.testing.expectEqual(model.Severity.p1, l.incidents.items[1].severity);
+}
+
+test "ci_watch ignores cancelled and skipped runs so active main failures are not masked" {
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." });
+
+    try std.testing.expect(isNonVerdictConclusion(""));
+    try std.testing.expect(isNonVerdictConclusion("cancelled"));
+    try std.testing.expect(isNonVerdictConclusion("skipped"));
+    try std.testing.expect(isNonVerdictConclusion("stale"));
+    try std.testing.expect(!isNonVerdictConclusion("success"));
+    try std.testing.expect(!isNonVerdictConclusion("failure"));
+
+    const payload =
+        \\[
+        \\  {"databaseId":403,"workflowName":"Kobo CI","headSha":"skip-3","headBranch":"main","conclusion":"skipped","event":"push","url":"https://example/403"},
+        \\  {"databaseId":402,"workflowName":"Kobo CI","headSha":"cancel-2","headBranch":"main","conclusion":"cancelled","event":"push","url":"https://example/402"},
+        \\  {"databaseId":401,"workflowName":"Kobo CI","headSha":"bad-1","headBranch":"main","conclusion":"failure","event":"push","url":"https://example/401"}
+        \\]
+    ;
+    const sum = try applyCiRunsJson(&l, "META", payload);
+    try std.testing.expect(sum.main_ci_red);
+    try std.testing.expectEqual(@as(u32, 3), sum.runs_checked);
+    try std.testing.expectEqual(@as(u32, 1), sum.failures_detected);
+    try std.testing.expectEqual(@as(u32, 1), sum.incidents_opened);
+    try std.testing.expectEqual(model.Severity.p0, l.incidents.items[0].severity);
 }
