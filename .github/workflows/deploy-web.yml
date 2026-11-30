@@ -92,11 +92,13 @@ jobs:
           trap 'rm -f "${AUTH_BODY_FILE:-}"' EXIT
 
           while [ "$ATTEMPT" -le "$MAX_ATTEMPTS" ]; do
-            ROOT_STATUS="$(curl -sS -H 'Cache-Control: no-cache' -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 15 "$ROOT_URL" || true)"
+            ROOT_RC=0
+            ROOT_STATUS="$(curl -sS -H 'Cache-Control: no-cache' -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 15 -- "$ROOT_URL")" || ROOT_RC=$?
             ROOT_STATUS="${ROOT_STATUS:-000}"
 
             AUTH_BODY_FILE="$(mktemp)"
-            AUTH_STATUS="$(curl -sS -H 'Cache-Control: no-cache' -o "$AUTH_BODY_FILE" -w '%{http_code}' --connect-timeout 5 --max-time 15 "$AUTH_ME_URL" || true)"
+            AUTH_RC=0
+            AUTH_STATUS="$(curl -sS -H 'Cache-Control: no-cache' -o "$AUTH_BODY_FILE" -w '%{http_code}' --connect-timeout 5 --max-time 15 -- "$AUTH_ME_URL")" || AUTH_RC=$?
             AUTH_STATUS="${AUTH_STATUS:-000}"
             OAUTH_CONFIGURED="$(bun -e '
               const fs = require("fs");
@@ -110,9 +112,9 @@ jobs:
             rm -f "$AUTH_BODY_FILE"
             AUTH_BODY_FILE=""
 
-            echo "[smoke attempt ${ATTEMPT}/${MAX_ATTEMPTS}] GET / -> HTTP ${ROOT_STATUS}; GET /auth/me -> HTTP ${AUTH_STATUS}, oauth_configured=${OAUTH_CONFIGURED}"
+            echo "[smoke attempt ${ATTEMPT}/${MAX_ATTEMPTS}] GET / -> HTTP ${ROOT_STATUS} (rc=${ROOT_RC}); GET /auth/me -> HTTP ${AUTH_STATUS} (rc=${AUTH_RC}), oauth_configured=${OAUTH_CONFIGURED}"
 
-            if [ "$ROOT_STATUS" = "200" ] && [ "$AUTH_STATUS" = "200" ] && [ "$OAUTH_CONFIGURED" = "true" ]; then
+            if [ "$ROOT_RC" -eq 0 ] && [ "$ROOT_STATUS" = "200" ] && [ "$AUTH_RC" -eq 0 ] && [ "$AUTH_STATUS" = "200" ] && [ "$OAUTH_CONFIGURED" = "true" ]; then
               PASSED=1
               break
             fi

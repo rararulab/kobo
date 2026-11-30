@@ -55,6 +55,7 @@ pub fn formatLaunchdTargetAlloc(
 ) ![]u8 {
     limits.assert(uid.len > 0);
     limits.assert(service_label.len > 0);
+    limits.assert(std.mem.indexOfScalar(u8, service_label, '/') == null);
     return std.fmt.allocPrint(gpa, "gui/{s}/{s}", .{ uid, service_label });
 }
 

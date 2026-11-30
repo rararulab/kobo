@@ -74,9 +74,10 @@ MAX_ATTEMPTS=$((TIMEOUT_SECS * 2 + 1))
 DEADLINE=$(( $(date +%s) + TIMEOUT_SECS ))
 ATTEMPT=0
 while [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; do
-  CODE="$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --connect-timeout 1 --max-time 2 -- "$HEALTHZ_URL" 2>/dev/null || true)"
+  CURL_RC=0
+  CODE="$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --connect-timeout 1 --max-time 2 -- "$HEALTHZ_URL" 2>/dev/null)" || CURL_RC=$?
   CODE="${CODE:-000}"
-  if [ "$CODE" = "200" ]; then
+  if [ "$CURL_RC" -eq 0 ] && [ "$CODE" = "200" ]; then
     echo "[kobo-api] Healthcheck passed (${HEALTHZ_URL} -> HTTP 200)."
     exit 0
   fi
