@@ -286,6 +286,7 @@ fn rollbackLiveBinary(
             };
             return true;
         }
+        Io.Dir.cwd().deleteFile(io, stage_path) catch {};
         return copyExecutable(gpa, io, prev_path, live_path);
     }
     Io.Dir.cwd().deleteFile(io, live_path) catch return false;
@@ -398,7 +399,7 @@ fn makeUpgradeOutcome(gpa: Allocator, promoted: bool, rolled_back: bool, m: self
 }
 
 fn copyExecutable(gpa: Allocator, io: Io, src: []const u8, dst: []const u8) bool {
-    const res = std.process.run(gpa, io, .{ .argv = &.{ "/bin/cp", "-f", src, dst } }) catch return false;
+    const res = std.process.run(gpa, io, .{ .argv = &.{ "/bin/cp", "-f", "--", src, dst } }) catch return false;
     defer gpa.free(res.stdout);
     defer gpa.free(res.stderr);
     const ok = switch (res.term) {

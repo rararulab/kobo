@@ -59,26 +59,26 @@ pub fn formatLaunchdTargetAlloc(
 
 fn isInstalled(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
     if (cfg.check_installed_cmd) |cmd| {
-        return runCommandOk(gpa, io, &.{ "/bin/sh", "-c", cmd });
+        return runCommandOk(io, &.{ "/bin/sh", "-c", cmd });
     }
     if (builtin.os.tag != .macos) return false;
     const uid = currentUidAlloc(gpa, io) orelse return false;
     defer gpa.free(uid);
     const target = try formatLaunchdTargetAlloc(gpa, uid, cfg.service_label);
     defer gpa.free(target);
-    return runCommandOk(gpa, io, &.{ "/bin/launchctl", "print", target });
+    return runCommandOk(io, &.{ "/bin/launchctl", "print", target });
 }
 
 fn kickstart(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
     if (cfg.restart_cmd) |cmd| {
-        return runCommandOk(gpa, io, &.{ "/bin/sh", "-c", cmd });
+        return runCommandOk(io, &.{ "/bin/sh", "-c", cmd });
     }
     if (builtin.os.tag != .macos) return false;
     const uid = currentUidAlloc(gpa, io) orelse return false;
     defer gpa.free(uid);
     const target = try formatLaunchdTargetAlloc(gpa, uid, cfg.service_label);
     defer gpa.free(target);
-    return runCommandOk(gpa, io, &.{ "/bin/launchctl", "kickstart", "-k", target });
+    return runCommandOk(io, &.{ "/bin/launchctl", "kickstart", "-k", target });
 }
 
 fn waitForHealthz(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
@@ -102,12 +102,12 @@ fn waitForHealthz(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
 
 fn probeHealthzOnce(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
     if (cfg.healthz_probe_cmd) |cmd| {
-        return runCommandOk(gpa, io, &.{ "/bin/sh", "-c", cmd });
+        return runCommandOk(io, &.{ "/bin/sh", "-c", cmd });
     }
     const res = std.process.run(gpa, io, .{
         .argv = &.{
             "curl",
-            "-sS",
+            "-s",
             "--noproxy",
             "*",
             "-o",
@@ -118,6 +118,7 @@ fn probeHealthzOnce(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
             "1",
             "--max-time",
             "2",
+            "--",
             cfg.healthz_url,
         },
         .stdout_limit = .limited(64),
@@ -161,16 +162,18 @@ fn currentUidAlloc(gpa: Allocator, io: Io) ?[]u8 {
     return gpa.dupe(u8, trimmed) catch null;
 }
 
-fn runCommandOk(gpa: Allocator, io: Io, argv: []const []const u8) bool {
+fn runCommandOk(io: Io, argv: []const []const u8) bool {
     limits.assert(argv.len > 0);
-    const res = std.process.run(gpa, io, .{
+    // Ignore stdio so verbose commands like `launchctl print` never fail on
+    // output buffer limits or allocate unneeded memory.
+    var child = std.process.spawn(io, .{
         .argv = argv,
-        .stdout_limit = .limited(4096),
-        .stderr_limit = .limited(4096),
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
     }) catch return false;
-    defer gpa.free(res.stdout);
-    defer gpa.free(res.stderr);
-    return switch (res.term) {
+    const term = child.wait(io) catch return false;
+    return switch (term) {
         .exited => |code| code == 0,
         else => false,
     };
@@ -290,4 +293,15 @@ test "probeHealthzOnce verifies real HTTP 200 vs 503 on loopback" {
     const err_res = probeHealthzOnce(gpa, io, .{ .healthz_url = err_url });
     err_th.join();
     try std.testing.expect(!err_res);
+}
+
+test "runCommandOk handles large stdout output without stream limit failures" {
+    const io = std.testing.io;
+    // Emit > 8 KiB on stdout (larger than typical 4 KiB capture buffers) to ensure
+    // verbose `launchctl print` output never causes false negatives.
+    const verbose_cmd =
+        "i=0; while [ \"$i\" -lt 256 ]; do " ++
+        "printf '0123456789abcdef0123456789abcdef\\n'; i=$((i + 1)); done";
+    try std.testing.expect(runCommandOk(io, &.{ "/bin/sh", "-c", verbose_cmd }));
+    try std.testing.expect(!runCommandOk(io, &.{ "/bin/sh", "-c", verbose_cmd ++ "; exit 1" }));
 }

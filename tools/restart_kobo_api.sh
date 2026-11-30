@@ -32,6 +32,15 @@ case "$TIMEOUT_SECS" in
     ;;
 esac
 
+if [ -z "$SERVICE_LABEL" ]; then
+  echo "[kobo-api] ERROR: --service must be non-empty" >&2
+  exit 2
+fi
+if [ -z "$HEALTHZ_URL" ]; then
+  echo "[kobo-api] ERROR: --healthz-url must be non-empty" >&2
+  exit 2
+fi
+
 if [ "$(uname -s)" != "Darwin" ]; then
   echo "[kobo-api] Non-macOS host; skipping launchd restart for ${SERVICE_LABEL}."
   exit 0
@@ -52,7 +61,7 @@ MAX_ATTEMPTS=$((TIMEOUT_SECS * 2))
 DEADLINE=$(( $(date +%s) + TIMEOUT_SECS ))
 ATTEMPT=0
 while [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; do
-  CODE="$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --connect-timeout 1 --max-time 2 "$HEALTHZ_URL" 2>/dev/null || true)"
+  CODE="$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --connect-timeout 1 --max-time 2 -- "$HEALTHZ_URL" 2>/dev/null || true)"
   CODE="${CODE:-000}"
   if [ "$CODE" = "200" ]; then
     echo "[kobo-api] Healthcheck passed (${HEALTHZ_URL} -> HTTP 200)."

@@ -55,13 +55,13 @@ jobs:
       - name: Ensure Wrangler CLI is available
         run: |
           set -eu
-          if ! command -v wrangler >/dev/null 2>&1; then
-            bun add -g wrangler
-          fi
           BUN_GLOBAL_BIN="$(bun pm bin -g)"
           if [ -n "$BUN_GLOBAL_BIN" ]; then
             echo "$BUN_GLOBAL_BIN" >> "$GITHUB_PATH"
             export PATH="${BUN_GLOBAL_BIN}:${PATH}"
+          fi
+          if ! command -v wrangler >/dev/null 2>&1; then
+            bun add -g wrangler
           fi
           wrangler --version
 
