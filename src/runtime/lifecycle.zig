@@ -191,7 +191,17 @@ const BackupResult = enum { none, backed_up, backup_failed, inspect_failed };
 
 fn backupLiveBinary(gpa: Allocator, io: Io, live_path: []const u8, prev_path: []const u8) BackupResult {
     if (Io.Dir.cwd().access(io, live_path, .{})) |_| {
-        return if (copyExecutable(gpa, io, live_path, prev_path)) .backed_up else .backup_failed;
+        const tmp_path = std.fmt.allocPrint(gpa, "{s}.tmp", .{prev_path}) catch return .backup_failed;
+        defer gpa.free(tmp_path);
+        if (!copyExecutable(gpa, io, live_path, tmp_path)) {
+            Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+            return .backup_failed;
+        }
+        Io.Dir.cwd().rename(tmp_path, Io.Dir.cwd(), prev_path, io) catch {
+            Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+            return .backup_failed;
+        };
+        return .backed_up;
     } else |err| switch (err) {
         error.FileNotFound => return .none,
         else => return .inspect_failed,
@@ -225,7 +235,7 @@ fn promoteAndVerifyDaemon(
         return err;
     };
 
-    const restart_res = try daemon_ops.restartAndVerify(gpa, io, opts.api_daemon);
+    const restart_res = daemon_ops.restartAndVerify(gpa, io, opts.api_daemon) catch .restart_failed;
     if (restart_res == .restart_failed or restart_res == .healthz_failed) {
         const restored = rollbackLiveBinary(gpa, io, live_path, prev_path, next_path, had_prev_live);
         const rollback_restarted = if (restored)
@@ -396,10 +406,13 @@ fn copyExecutable(gpa: Allocator, io: Io, src: []const u8, dst: []const u8) bool
         else => false,
     };
     if (!ok) return false;
-    const ch = std.process.run(gpa, io, .{ .argv = &.{ "/bin/chmod", "+x", dst } }) catch return true;
+    const ch = std.process.run(gpa, io, .{ .argv = &.{ "/bin/chmod", "+x", dst } }) catch return false;
     defer gpa.free(ch.stdout);
     defer gpa.free(ch.stderr);
-    return true;
+    return switch (ch.term) {
+        .exited => |c| c == 0,
+        else => false,
+    };
 }
 
 fn resolveAbsPath(gpa: Allocator, io: Io, base: []const u8, sub: []const u8) ![]u8 {

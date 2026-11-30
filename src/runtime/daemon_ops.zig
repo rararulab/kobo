@@ -108,6 +108,8 @@ fn probeHealthzOnce(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
         .argv = &.{
             "curl",
             "-sS",
+            "--noproxy",
+            "*",
             "-o",
             "/dev/null",
             "-w",
@@ -244,4 +246,48 @@ test "waitForHealthz retries until probe succeeds within timeout" {
         .healthz_poll_ms = 10,
     });
     try std.testing.expectEqual(RestartResult.healthy, res);
+}
+
+fn serveSingleHttpStatus(io: Io, server: *Io.net.Server, status: std.http.Status) void {
+    const stream = server.accept(io) catch return;
+    defer stream.close(io);
+    var in_buf: [1024]u8 = undefined;
+    var out_buf: [1024]u8 = undefined;
+    var r = stream.reader(io, &in_buf);
+    var w = stream.writer(io, &out_buf);
+    var http_srv = std.http.Server.init(&r.interface, &w.interface);
+    var req = http_srv.receiveHead() catch return;
+    req.respond("{\"status\":\"ok\"}\n", .{ .status = status, .keep_alive = false }) catch {};
+}
+
+test "probeHealthzOnce verifies real HTTP 200 vs 503 on loopback" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const addr = try Io.net.IpAddress.parse("127.0.0.1", 0);
+
+    var ok_srv = try addr.listen(io, .{ .reuse_address = true });
+    defer ok_srv.deinit(io);
+    const ok_port = ok_srv.socket.address.getPort();
+    const ok_url = try std.fmt.allocPrint(gpa, "http://127.0.0.1:{d}/healthz", .{ok_port});
+    defer gpa.free(ok_url);
+
+    const ok_th = try std.Thread.spawn(.{}, serveSingleHttpStatus, .{ io, &ok_srv, .ok });
+    const ok_res = probeHealthzOnce(gpa, io, .{ .healthz_url = ok_url });
+    ok_th.join();
+    try std.testing.expect(ok_res);
+
+    var err_srv = try addr.listen(io, .{ .reuse_address = true });
+    defer err_srv.deinit(io);
+    const err_port = err_srv.socket.address.getPort();
+    const err_url = try std.fmt.allocPrint(gpa, "http://127.0.0.1:{d}/healthz", .{err_port});
+    defer gpa.free(err_url);
+
+    const err_th = try std.Thread.spawn(.{}, serveSingleHttpStatus, .{
+        io,
+        &err_srv,
+        .service_unavailable,
+    });
+    const err_res = probeHealthzOnce(gpa, io, .{ .healthz_url = err_url });
+    err_th.join();
+    try std.testing.expect(!err_res);
 }
