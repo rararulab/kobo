@@ -353,7 +353,8 @@ export default {
           request.method === "POST" &&
           (path === "/api/v1/intake" ||
             path === "/api/v1/tickets" ||
-            path === "/api/v1/gates/resolve")
+            path === "/api/v1/gates/resolve" ||
+            path === "/api/v1/loop/trigger")
         ) {
           return await proxyMutation(request, env, path);
         }

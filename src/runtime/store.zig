@@ -1,6 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const limits = @import("../core/limits.zig");
 const ledger_mod = @import("../core/ledger.zig");
 
 /// Imperative Disk Persistence Shell for the pure Sans-I/O `core/ledger.Ledger`.
@@ -43,22 +44,43 @@ pub const Store = struct {
     }
 
     pub fn loadIfExists(self: *Store) !void {
+        return self.reload();
+    }
+
+    /// Reloads the latest `ledger.state.json` snapshot from disk into a fresh
+    /// `Ledger` arena and swaps it in on success so long-lived `kobo serve`
+    /// daemons stay leak-free and reflect external `kobo loop` writes.
+    pub fn reload(self: *Store) !void {
+        limits.assert(self.state_dir.len > 0);
         const path = try std.fmt.allocPrint(self.gpa, "{s}/ledger.state.json", .{self.state_dir});
         defer self.gpa.free(path);
 
         var file = Io.Dir.cwd().openFile(self.io, path, .{}) catch |err| switch (err) {
-            error.FileNotFound => return,
+            error.FileNotFound => {
+                self.syncClock();
+                return;
+            },
             else => return err,
         };
         defer file.close(self.io);
 
         const stat = try file.stat(self.io);
-        if (stat.size == 0) return;
+        if (stat.size == 0) {
+            self.syncClock();
+            return;
+        }
 
         const buf = try self.gpa.alloc(u8, @intCast(stat.size));
         defer self.gpa.free(buf);
         const n = try file.readPositionalAll(self.io, buf, 0);
-        try self.ledger.loadSnapshotBytes(buf[0..n]);
+
+        var fresh = ledger_mod.Ledger.init(self.gpa);
+        errdefer fresh.deinit();
+        try fresh.loadSnapshotBytes(buf[0..n]);
+
+        self.ledger.deinit();
+        self.ledger = fresh;
+        self.syncClock();
     }
 
     pub fn save(self: *Store) !void {
@@ -120,5 +142,38 @@ test "runtime Store persists and reloads Sans-I/O core Ledger atomically" {
         defer reloaded.deinit();
         try std.testing.expectEqual(@as(usize, 1), reloaded.ledger.projects.items.len);
         try std.testing.expectEqual(@as(u64, 700), reloaded.ledger.findTicket("META-T1").?.budget_cents);
+    }
+}
+
+test "Store.reload is safe before first save and picks up external updates without leaking" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-store-reload-live";
+
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+
+    var server_store = try Store.init(gpa, io, tmp_dir);
+    defer server_store.deinit();
+
+    // Safe when ledger.state.json has not been created yet.
+    try server_store.reload();
+    try std.testing.expectEqual(@as(usize, 0), server_store.ledger.projects.items.len);
+
+    // External writer (e.g. kobo loop daemon) persists state to the same state_dir.
+    {
+        var loop_store = try Store.init(gpa, io, tmp_dir);
+        defer loop_store.deinit();
+        _ = try loop_store.ledger.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." });
+        _ = try loop_store.ledger.createTicket("META", "Live sync", "Verify reload", .feature, 1, 100);
+        try loop_store.save();
+    }
+
+    // Multiple consecutive reloads must pick up updates and remain leak-free.
+    for (0..3) |_| {
+        try server_store.reload();
+        try std.testing.expectEqual(@as(usize, 1), server_store.ledger.projects.items.len);
+        try std.testing.expectEqual(@as(usize, 1), server_store.ledger.tickets.items.len);
+        try std.testing.expect(server_store.ledger.findTicket("META-T1") != null);
     }
 }
