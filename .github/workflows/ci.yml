@@ -18,3 +18,18 @@ jobs:
         run: zig build && zig build check
       - name: External Black-Box Holdout Verification
         run: ./holdout/verify.sh
+
+  web-verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install Bun workspace dependencies
+        run: bun install --frozen-lockfile
+      - name: Biome Lint, TypeScript Strict, Unit Tests, Vite Build & Wrangler Dry-Run
+        run: bun run check

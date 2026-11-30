@@ -17,16 +17,24 @@ if [ -f "${HOME}/.config/kobo/env" ]; then
   . "${HOME}/.config/kobo/env"
 fi
 
+mkdir -p "$STATE_DIR"
+LOCK_DIR="${STATE_DIR}/loop.lock"
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  echo "[kobo-loop] Another cycle is already running (lock: $LOCK_DIR); skipping."
+  exit 0
+fi
+
 BIN="${STATE_DIR}/bin/kobo.live"
 if [ ! -x "$BIN" ]; then
   BIN="$FALLBACK_BIN"
 fi
 
-push_telemetry() {
+cleanup() {
   if [ -n "${KOBO_TELEMETRY_URL:-}" ]; then
     "$BIN" --state-dir "$STATE_DIR" telemetry push --endpoint "$KOBO_TELEMETRY_URL" --node "${KOBO_NODE_NAME:-$(hostname -s)}" || true
   fi
+  rmdir "$LOCK_DIR" 2>/dev/null || true
 }
-trap push_telemetry EXIT
+trap cleanup EXIT
 
 "$BIN" --state-dir "$STATE_DIR" loop --once --ci-sync --issue-sync --audit --self-upgrade

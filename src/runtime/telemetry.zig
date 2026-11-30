@@ -137,7 +137,7 @@ fn collectReceipts(gpa: Allocator, io: Io, state_dir: []const u8, max_count: usi
         for (list.items) |*r| r.deinit(gpa);
         list.deinit(gpa);
     }
-    const dir_path = try std.fmt.allocPrint(gpa, "{s}/receipts", .{state_dir});
+    const dir_path = try std.fmt.allocPrint(gpa, "{s}/runs", .{state_dir});
     defer gpa.free(dir_path);
 
     var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return list;
@@ -194,9 +194,9 @@ test "runtime telemetry builds valid combined JSON snapshot including ledger, ga
     _ = try store.ledger.createTicket("META", "Obs test", "Verify snapshot", .feature, 1, 300);
     try store.save();
 
-    const rec_dir = ".factory/test-telemetry/receipts";
+    const rec_dir = ".factory/test-telemetry/runs";
     try Io.Dir.cwd().createDirPath(io, rec_dir);
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = ".factory/test-telemetry/receipts/sample.log", .data = "ok line\n" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = ".factory/test-telemetry/runs/sample.json", .data = "{\"ok\":true}\n" });
 
     const snap = try buildTelemetryJsonAlloc(&store, "local-rara");
     defer gpa.free(snap);
@@ -205,6 +205,6 @@ test "runtime telemetry builds valid combined JSON snapshot including ledger, ga
     var parsed = try std.json.parseFromSlice(std.json.Value, gpa, snap, .{});
     defer parsed.deinit();
     try std.testing.expect(std.mem.indexOf(u8, snap, "\"local-rara\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, snap, "\"sample.log\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, snap, "\"sample.json\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, snap, "\"META-T1\"") != null);
 }

@@ -1,25 +1,41 @@
-# Kobo Mission Control UI (Cloudflare Workers + Local `kobo serve`)
+# Kobo Frontend Monorepo (Bun + React 19 + shadcn/ui + Cloudflare Workers)
 
-Linear-inspired observability and control-plane UI for **Kobo (`工房`)**, designed as a first-class part of the factory.
+Engineered as a multi-platform **Bun Workspace Monorepo** ready to share core domain contracts, API clients, and design tokens across **Web (Cloudflare Workers)**, **Desktop (Tauri v2)**, and **Mobile (Capacitor / Expo)**.
 
-## Two Operating Modes
+## Workspace Architecture
 
-1. **Local Direct Mode (zero build step)**:
-   Run `kobo serve --host 127.0.0.1 --port 8787` from the repository root and open `http://127.0.0.1:8787`.
-   Kobo serves `web/public/*` directly alongside `/api/v1/telemetry`, `/api/v1/intake`, `/api/v1/tickets`, and `/api/v1/gates/resolve`.
+| Package | Role | Platform Dependencies |
+|---|---|---|
+| `packages/sdk` (`@kobo/sdk`) | Domain types, pure Sans-I/O selectors, typed `KoboClient` | Zero DOM / Zero React (Web, Worker, Desktop, Mobile) |
+| `packages/tokens` (`@kobo/tokens`) | Shared OKLCH Linear-inspired Dark & Light tokens | TypeScript + CSS variables (`shadcn/ui` compatible) |
+| `apps/console` (`@kobo/console`) | Vite + React 19 + Tailwind v4 + `shadcn/ui` Mission Control | Builds static `dist/` for CF Workers, Tauri, Capacitor, and `kobo serve` |
+| `apps/worker` (`@kobo/worker`) | Cloudflare Workers Edge Control Plane (`wrangler.jsonc`) | Serves `apps/console/dist` + KV telemetry ingest / upstream proxy |
 
-2. **Cloudflare Workers Edge Mode (NAT-friendly Push or Cloudflare Tunnel)**:
-   ```bash
-   cd web
-   npx wrangler kv namespace create KOBO_STATE
-   # Paste the returned KV id into web/wrangler.jsonc
-   npx wrangler secret put KOBO_INGEST_TOKEN
-   npx wrangler deploy
-   ```
-   Then configure `~/.config/kobo/env` on any worker machine (e.g. `local-rara`):
-   ```sh
-   export KOBO_TELEMETRY_URL="https://kobo-control-plane.<your-subdomain>.workers.dev"
-   export KOBO_TELEMETRY_TOKEN="<same KOBO_INGEST_TOKEN>"
-   export KOBO_NODE_NAME="local-rara"
-   ```
-   Every `kobo loop` cycle automatically pushes a fresh telemetry snapshot (`ledger`, `gateway`, `events`, `usage`, `receipts`, `self_upgrade`) to Cloudflare Workers without opening any inbound ports.
+## Commands
+
+```bash
+cd web
+bun install
+bun run check        # Biome lint/format + tsc strict + bun test + Vite build + Wrangler dry-run
+bun run dev          # Local Vite dev server (proxies /api -> http://127.0.0.1:8787)
+bun run dev:worker   # Local Cloudflare Worker + built UI preview
+```
+
+## Adding shadcn/ui Components
+
+```bash
+cd web/apps/console
+bunx shadcn@latest add sheet tabs command
+```
+
+## Deploying to Cloudflare Workers
+
+```bash
+cd web
+bun run build
+cd apps/worker
+wrangler kv namespace create KOBO_STATE
+# Bind returned KV id in web/apps/worker/wrangler.jsonc
+wrangler secret put KOBO_INGEST_TOKEN
+wrangler deploy
+```

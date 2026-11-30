@@ -1,17 +1,20 @@
 {
-  "name": "kobo-control-plane",
-  "version": "0.1.0",
+  "name": "@kobo/web-monorepo",
   "private": true,
-  "type": "module",
+  "workspaces": ["packages/*", "apps/*"],
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit",
-    "cf-typegen": "wrangler types"
+    "dev": "bun --filter @kobo/console dev",
+    "dev:worker": "bun --filter @kobo/console build && bun --filter @kobo/worker dev",
+    "build": "bun --filter @kobo/console build",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "typecheck": "bun --filter '*' typecheck",
+    "test": "bun test packages/sdk/src",
+    "worker:dry-run": "bun --filter @kobo/worker dry-run",
+    "check": "bun run lint && bun run typecheck && bun run test && bun run build"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20260401.0",
-    "typescript": "^5.8.0",
-    "wrangler": "^4.0.0"
+    "@biomejs/biome": "^1.9.4",
+    "typescript": "^5.8.2"
   }
 }

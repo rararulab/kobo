@@ -1,0 +1,87 @@
+import type {
+  CreateTicketInput,
+  IntakeInput,
+  NodeSummary,
+  ResolveGateInput,
+  TelemetrySnapshot,
+} from "./types";
+
+export interface KoboClientOptions {
+  baseUrl?: string;
+  bearerToken?: string;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Platform-agnostic Kobo HTTP client usable across Web (Cloudflare Workers),
+ * Desktop (Tauri), and Mobile (Capacitor / React Native).
+ */
+export class KoboClient {
+  private readonly baseUrl: string;
+  private readonly bearerToken?: string;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(options: KoboClientOptions = {}) {
+    this.baseUrl = (options.baseUrl ?? "").replace(/\/$/, "");
+    this.bearerToken = options.bearerToken;
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+  }
+
+  private async requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+    const headers = new Headers(init?.headers);
+    if (!headers.has("accept")) headers.set("accept", "application/json");
+    if (init?.body && !headers.has("content-type")) headers.set("content-type", "application/json");
+    if (this.bearerToken) headers.set("authorization", `Bearer ${this.bearerToken}`);
+
+    const res = await this.fetchImpl(`${this.baseUrl}${path}`, { ...init, headers });
+    const text = await res.text();
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      // Non-JSON error body
+    }
+    if (!res.ok) {
+      const msg =
+        parsed &&
+        typeof parsed === "object" &&
+        "error" in parsed &&
+        typeof parsed.error === "string"
+          ? parsed.error
+          : `HTTP ${res.status}`;
+      throw new Error(msg);
+    }
+    return parsed as T;
+  }
+
+  async fetchNodes(): Promise<NodeSummary[]> {
+    const res = await this.requestJson<{ nodes: NodeSummary[] }>("/api/v1/nodes");
+    return Array.isArray(res.nodes) ? res.nodes : [];
+  }
+
+  async fetchTelemetry(node?: string): Promise<TelemetrySnapshot> {
+    const qs = node ? `?node=${encodeURIComponent(node)}` : "";
+    return this.requestJson<TelemetrySnapshot>(`/api/v1/telemetry${qs}`);
+  }
+
+  async createTicket(input: CreateTicketInput): Promise<{ ticket_id: string; stage: string }> {
+    return this.requestJson("/api/v1/tickets", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async submitIntake(input: IntakeInput): Promise<{ project_id: string; tickets: string[] }> {
+    return this.requestJson("/api/v1/intake", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async resolveGate(input: ResolveGateInput): Promise<{ gate_id: string; status: string }> {
+    return this.requestJson("/api/v1/gates/resolve", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+}

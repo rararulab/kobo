@@ -37,8 +37,6 @@ const routes = [_]Route{
     .{ .method = .GET, .path = "/api/v1/telemetry", .handler = handleTelemetry },
     .{ .method = .GET, .path = "/api/v1/nodes", .handler = handleNodes },
     .{ .method = .GET, .path = "/", .handler = handleUiIndex },
-    .{ .method = .GET, .path = "/styles.css", .handler = handleCssAsset },
-    .{ .method = .GET, .path = "/app.js", .handler = handleJsAsset },
     .{ .method = .POST, .path = "/api/v1/intake", .mutating = true, .handler = handleIntake },
     .{ .method = .POST, .path = "/api/v1/tickets", .mutating = true, .handler = handleCreateTicket },
     .{ .method = .POST, .path = "/api/v1/ops/alerts", .mutating = true, .handler = handleOpsAlert },
@@ -133,6 +131,9 @@ pub fn routeRequestWithAuth(
             return jsonResponse(gpa, .unauthorized, "{\"error\":\"unauthorized\"}\n");
         }
         return r.handler(s, gpa, body);
+    }
+    if (method == .GET and std.mem.startsWith(u8, path_only, "/assets/")) {
+        return handleDistAsset(s, gpa, path_only);
     }
     return jsonResponse(gpa, .not_found, "{\"error\":\"not found\"}\n");
 }
@@ -288,20 +289,29 @@ fn handleGateResolve(s: *store_mod.Store, gpa: Allocator, body: []const u8) !Rou
 }
 
 fn handleUiIndex(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
-    if (readAssetAlloc(gpa, s.io, "web/public/index.html")) |html| {
+    if (readAssetAlloc(gpa, s.io, "web/apps/console/dist/index.html")) |html| {
         return .{ .status = .ok, .content_type = "text/html; charset=utf-8", .body = html };
     } else |_| {}
     return handleFallbackUi(s, gpa);
 }
 
-fn handleCssAsset(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
-    const css = readAssetAlloc(gpa, s.io, "web/public/styles.css") catch return jsonResponse(gpa, .not_found, "{\"error\":\"styles.css not found\"}\n");
-    return .{ .status = .ok, .content_type = "text/css; charset=utf-8", .body = css };
+fn handleDistAsset(s: *store_mod.Store, gpa: Allocator, path_only: []const u8) !RouteResponse {
+    if (std.mem.indexOf(u8, path_only, "..") != null) {
+        return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid asset path\"}\n");
+    }
+    const rel = try std.fmt.allocPrint(gpa, "web/apps/console/dist{s}", .{path_only});
+    defer gpa.free(rel);
+    const data = readAssetAlloc(gpa, s.io, rel) catch {
+        return jsonResponse(gpa, .not_found, "{\"error\":\"asset not found\"}\n");
+    };
+    return .{ .status = .ok, .content_type = contentTypeForAsset(path_only), .body = data };
 }
 
-fn handleJsAsset(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
-    const js = readAssetAlloc(gpa, s.io, "web/public/app.js") catch return jsonResponse(gpa, .not_found, "{\"error\":\"app.js not found\"}\n");
-    return .{ .status = .ok, .content_type = "application/javascript; charset=utf-8", .body = js };
+fn contentTypeForAsset(path: []const u8) []const u8 {
+    if (std.mem.endsWith(u8, path, ".js")) return "application/javascript; charset=utf-8";
+    if (std.mem.endsWith(u8, path, ".css")) return "text/css; charset=utf-8";
+    if (std.mem.endsWith(u8, path, ".svg")) return "image/svg+xml";
+    return "application/octet-stream";
 }
 
 fn readAssetAlloc(gpa: Allocator, io: Io, path: []const u8) ![]u8 {

@@ -1,0 +1,184 @@
+export type TicketKind = "feature" | "bug" | "research" | "incident" | "bootstrap";
+
+export type TicketStage =
+  | "intake"
+  | "researching"
+  | "implementing"
+  | "verifying"
+  | "reviewing"
+  | "holdout_testing"
+  | "releasing"
+  | "live"
+  | "waiting_human"
+  | "rejected";
+
+export type GateStatus = "pending" | "approved" | "rejected";
+export type IncidentSeverity = "p0" | "p1" | "p2";
+export type IncidentStatus = "open" | "mitigating" | "resolved";
+
+export interface Project {
+  id: string;
+  name: string;
+  repo_path: string;
+  active_sha: string;
+  previous_good_sha: string;
+  budget_cents: number;
+  spent_cents: number;
+  verify_cmd: string;
+  holdout_cmd: string;
+  cloud_target: string;
+}
+
+export interface Ticket {
+  id: string;
+  project_id: string;
+  title: string;
+  brief: string;
+  kind: TicketKind;
+  stage: TicketStage;
+  priority: number;
+  budget_cents: number;
+  spent_cents: number;
+  verify_retries: number;
+  research_rounds: number;
+  candidate_sha: string;
+  verified_sha: string;
+  reviewed_sha: string;
+  holdout_sha: string;
+}
+
+export interface HumanGate {
+  id: string;
+  project_id: string;
+  ticket_id: string;
+  category: string;
+  prompt: string;
+  status: GateStatus;
+  resolution_note: string;
+}
+
+export interface Incident {
+  id: string;
+  project_id: string;
+  fingerprint: string;
+  release_sha: string;
+  severity: IncidentSeverity;
+  status: IncidentStatus;
+  summary: string;
+  occurrences: number;
+  linked_ticket_id: string;
+}
+
+export interface LedgerSnapshot {
+  version: number;
+  projects: Project[];
+  tickets: Ticket[];
+  gates: HumanGate[];
+  incidents: Incident[];
+  research?: unknown[];
+  knowledge?: unknown[];
+  releases?: unknown[];
+}
+
+export interface AgentProfile {
+  id: string;
+  kind: string;
+  bin: string;
+  model: string;
+  approval_mode: string;
+  print_timeout: string;
+  magpie_endpoint: string;
+  cooldown_secs: number;
+  cooldown_until: number;
+  enabled: boolean;
+}
+
+export interface RoutingGroup {
+  name: string;
+  strategy: string;
+  cursor: number;
+  members: string[];
+}
+
+export interface GatewaySnapshot {
+  version: number;
+  default_magpie_endpoint: string;
+  profiles: AgentProfile[];
+  groups: RoutingGroup[];
+}
+
+export interface SelfUpgradeState {
+  consecutive_failures: number;
+  frozen: boolean;
+  upgrades_succeeded: number;
+  upgrades_rolled_back: number;
+  last_good_sha: string;
+  last_attempt_sha?: string;
+}
+
+export interface LedgerEvent {
+  seq: number;
+  timestamp: number;
+  kind: string;
+  actor: string;
+  project_id: string;
+  entity_id: string;
+  payload: string;
+}
+
+export interface UsageRecord {
+  timestamp: number;
+  run_id: string;
+  group: string;
+  profile_id: string;
+  agent_kind: string;
+  model: string;
+  attempt: number;
+  exit_code: number;
+  passed: boolean;
+  rate_limited: boolean;
+  duration_ms: number;
+  receipt_path: string;
+}
+
+export interface ReceiptSummary {
+  name: string;
+  size_bytes: number;
+  tail: string;
+}
+
+export interface NodeSummary {
+  name: string;
+  timestamp: number;
+  state_dir?: string;
+}
+
+export interface TelemetrySnapshot {
+  node: NodeSummary;
+  ledger: LedgerSnapshot;
+  gateway: GatewaySnapshot;
+  self_upgrade: SelfUpgradeState;
+  events: LedgerEvent[];
+  usage: UsageRecord[];
+  receipts: ReceiptSummary[];
+}
+
+export interface CreateTicketInput {
+  project_id: string;
+  title: string;
+  brief: string;
+  kind: TicketKind;
+  priority: number;
+}
+
+export interface IntakeInput {
+  project_id: string;
+  requirement: string;
+}
+
+export interface ResolveGateInput {
+  gate_id: string;
+  approve: boolean;
+  note: string;
+  extra_budget_cents: number;
+}

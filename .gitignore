@@ -3,3 +3,7 @@ zig-out/
 .factory/
 *.tmp
 .DS_Store
+web/node_modules/
+web/**/node_modules/
+web/apps/console/dist/
+web/**/.wrangler/

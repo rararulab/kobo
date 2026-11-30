@@ -1,27 +1,13 @@
 /// <reference types="@cloudflare/workers-types" />
 
+import { type NodeSummary, type TelemetrySnapshot, createEmptyTelemetry } from "@kobo/sdk";
+
 export interface Env {
   ASSETS: Fetcher;
   KOBO_STATE?: KVNamespace;
   KOBO_INGEST_TOKEN?: string;
   KOBO_UPSTREAM_URL?: string;
   KOBO_UPSTREAM_TOKEN?: string;
-}
-
-interface NodeSummary {
-  name: string;
-  timestamp: number;
-  state_dir?: string;
-}
-
-interface TelemetryPayload {
-  node?: NodeSummary;
-  ledger?: unknown;
-  gateway?: unknown;
-  self_upgrade?: unknown;
-  events?: unknown[];
-  usage?: unknown[];
-  receipts?: unknown[];
 }
 
 const MAX_INGEST_BYTES = 2 * 1024 * 1024;
@@ -54,38 +40,25 @@ function verifyBearer(req: Request, expected: string | undefined): boolean {
   return timingSafeEqualStr(auth.slice(7), expected);
 }
 
-function emptyTelemetry(nodeName: string): TelemetryPayload {
-  return {
-    node: { name: nodeName, timestamp: Math.floor(Date.now() / 1000), state_dir: ".factory" },
-    ledger: { version: 1, projects: [], tickets: [], gates: [], incidents: [], research: [], knowledge: [], releases: [] },
-    gateway: { version: 1, default_magpie_endpoint: "", profiles: [], groups: [] },
-    self_upgrade: { consecutive_failures: 0, frozen: false, upgrades_succeeded: 0, upgrades_rolled_back: 0, last_good_sha: "" },
-    events: [],
-    usage: [],
-    receipts: [],
-  };
-}
-
 async function handleIngest(request: Request, env: Env): Promise<Response> {
   if (!verifyBearer(request, env.KOBO_INGEST_TOKEN)) {
-    return json({ error: "unauthorized: set KOBO_INGEST_TOKEN secret and pass Bearer header" }, 401);
+    return json(
+      { error: "unauthorized: set KOBO_INGEST_TOKEN secret and pass Bearer header" },
+      401,
+    );
   }
   if (!env.KOBO_STATE) {
     return json({ error: "KOBO_STATE KV namespace not bound in wrangler.jsonc" }, 503);
   }
   const contentLen = Number(request.headers.get("content-length") ?? "0");
-  if (contentLen > MAX_INGEST_BYTES) {
-    return json({ error: "payload too large" }, 413);
-  }
+  if (contentLen > MAX_INGEST_BYTES) return json({ error: "payload too large" }, 413);
 
   const raw = await request.text();
-  if (raw.length > MAX_INGEST_BYTES) {
-    return json({ error: "payload too large" }, 413);
-  }
+  if (raw.length > MAX_INGEST_BYTES) return json({ error: "payload too large" }, 413);
 
-  let parsed: TelemetryPayload;
+  let parsed: Partial<TelemetrySnapshot>;
   try {
-    parsed = JSON.parse(raw) as TelemetryPayload;
+    parsed = JSON.parse(raw) as Partial<TelemetrySnapshot>;
   } catch {
     return json({ error: "invalid json payload" }, 400);
   }
@@ -93,15 +66,23 @@ async function handleIngest(request: Request, env: Env): Promise<Response> {
   const nodeName = parsed.node?.name?.trim() || "default";
   const ts = parsed.node?.timestamp ?? Math.floor(Date.now() / 1000);
 
-  await env.KOBO_STATE.put(`${SNAPSHOT_PREFIX}${nodeName}`, raw, { expirationTtl: 60 * 60 * 24 * 7 });
-
+  await env.KOBO_STATE.put(`${SNAPSHOT_PREFIX}${nodeName}`, raw, {
+    expirationTtl: 60 * 60 * 24 * 7,
+  });
   const existing = (await env.KOBO_STATE.get<NodeSummary[]>(NODES_INDEX_KEY, "json")) ?? [];
   const next = existing.filter((n) => n.name !== nodeName);
   next.unshift({ name: nodeName, timestamp: ts, state_dir: parsed.node?.state_dir });
   await env.KOBO_STATE.put(NODES_INDEX_KEY, JSON.stringify(next.slice(0, 32)));
 
-  console.log(JSON.stringify({ event: "kobo.telemetry_ingested", node: nodeName, bytes: raw.length, timestamp: ts }));
-  return json({ ok: true, node: nodeName, timestamp: ts }, 200);
+  console.log(
+    JSON.stringify({
+      event: "kobo.telemetry_ingested",
+      node: nodeName,
+      bytes: raw.length,
+      timestamp: ts,
+    }),
+  );
+  return json({ ok: true, node: nodeName, timestamp: ts });
 }
 
 async function handleNodes(env: Env): Promise<Response> {
@@ -141,19 +122,27 @@ async function handleTelemetryGet(request: Request, env: Env): Promise<Response>
       if (raw) {
         return new Response(raw, {
           status: 200,
-          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+          },
         });
       }
     }
   }
 
-  return json(emptyTelemetry(requestedNode || "awaiting-node-push"));
+  return json(
+    createEmptyTelemetry(requestedNode || "awaiting-node-push", Math.floor(Date.now() / 1000)),
+  );
 }
 
 async function proxyMutation(request: Request, env: Env, pathname: string): Promise<Response> {
   if (!env.KOBO_UPSTREAM_URL) {
     return json(
-      { error: "Read-only KV snapshot mode. Set KOBO_UPSTREAM_URL (e.g. Cloudflare Tunnel to kobo serve) to enable remote mutations." },
+      {
+        error:
+          "Read-only KV snapshot mode. Set KOBO_UPSTREAM_URL (Cloudflare Tunnel to kobo serve) to enable remote mutations.",
+      },
       503,
     );
   }
@@ -185,7 +174,12 @@ export default {
       if (request.method === "GET" && path === "/api/v1/telemetry") {
         return await handleTelemetryGet(request, env);
       }
-      if (request.method === "POST" && (path === "/api/v1/intake" || path === "/api/v1/tickets" || path === "/api/v1/gates/resolve")) {
+      if (
+        request.method === "POST" &&
+        (path === "/api/v1/intake" ||
+          path === "/api/v1/tickets" ||
+          path === "/api/v1/gates/resolve")
+      ) {
         return await proxyMutation(request, env, path);
       }
 
