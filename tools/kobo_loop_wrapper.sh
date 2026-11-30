@@ -17,9 +17,6 @@ fi
 if [ -f "${HOME}/.config/kobo/env" ]; then
   . "${HOME}/.config/kobo/env"
 fi
-# kobo loop does not serve HTTP; keep FACTORY_API_TOKEN out of sandboxed
-# coding agents and ephemeral holdout/canary `kobo serve` subprocesses.
-unset FACTORY_API_TOKEN
 
 mkdir -p "$STATE_DIR"
 LOCK_DIR="${STATE_DIR}/loop.lock"
@@ -42,14 +39,19 @@ cleanup() {
 trap cleanup EXIT
 
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  if STATUS_OUT="$(git status --porcelain 2>/dev/null)"; then
-    if [ -z "$STATUS_OUT" ]; then
-      (git fetch origin main && git pull --ff-only origin main) || true
+  BRANCH_OUT="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  if [ "$BRANCH_OUT" = "main" ]; then
+    if STATUS_OUT="$(git status --porcelain 2>/dev/null)"; then
+      if [ -z "$STATUS_OUT" ]; then
+        (git fetch origin main && git pull --ff-only origin main) || true
+      else
+        echo "[kobo-loop] Working tree is dirty; skipping pre-loop git pull."
+      fi
     else
-      echo "[kobo-loop] Working tree is dirty; skipping pre-loop git pull."
+      echo "[kobo-loop] Failed to inspect git working tree; skipping pre-loop git pull."
     fi
   else
-    echo "[kobo-loop] Failed to inspect git working tree; skipping pre-loop git pull."
+    echo "[kobo-loop] Current branch is '${BRANCH_OUT:-detached}'; skipping pre-loop git pull."
   fi
 fi
 

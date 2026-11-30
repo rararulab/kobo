@@ -192,13 +192,7 @@ pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutc
     }
     limits.assert(m.step(.build_ok) == .run_canary);
 
-    // Clear FACTORY_API_TOKEN so the ephemeral canary holdout server runs unauthenticated
-    // even when invoked from a host shell that exports the production tunnel token.
-    const env = [_]runner.EnvKV{
-        .{ .key = "FACTORY_BIN", .value = next_path },
-        .{ .key = "KOBO_BIN", .value = next_path },
-        .{ .key = "FACTORY_API_TOKEN", .value = "" },
-    };
+    const env = [_]runner.EnvKV{ .{ .key = "FACTORY_BIN", .value = next_path }, .{ .key = "KOBO_BIN", .value = next_path } };
     var canary = try runner.runArgv(gpa, io, &.{ "/bin/sh", "-c", opts.canary_cmd }, opts.repo_path, opts.state_dir, "self-upgrade-canary", opts.canary_cmd, &env);
     defer canary.deinit(gpa);
     if (!canary.passed) {

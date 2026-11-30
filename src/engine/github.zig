@@ -173,7 +173,14 @@ fn formatStageComment(
             .{ ticket.id, sha_display, note },
         ),
         .waiting_human, .failed => blk: {
-            const reason = if (ticket.last_error.len > 0) ticket.last_error else note;
+            if (note.len > 0 and ticket.last_error.len > 0 and !std.mem.eql(u8, note, ticket.last_error)) {
+                break :blk std.fmt.allocPrint(
+                    gpa,
+                    "[kobo] `{s}` blocked (`{s}`): {s} ({s})",
+                    .{ ticket.id, @tagName(new_stage), note, ticket.last_error },
+                );
+            }
+            const reason = if (note.len > 0) note else ticket.last_error;
             break :blk std.fmt.allocPrint(
                 gpa,
                 "[kobo] `{s}` blocked (`{s}`): {s}",
@@ -414,11 +421,12 @@ test "Sans-I/O github lifecycle plans Magpie labels and comments for GH tickets 
     try std.testing.expectEqualStrings(label_pr_open, live.remove_label);
     try std.testing.expect(try planStageLifecycleUpdate(gpa, &gh_ticket, .implementing, .live, "illegal") == null);
 
-    // Blocked / waiting_human transitions to kobo:blocked.
+    // Blocked / waiting_human transitions to kobo:blocked and preserves both note and last_error.
     var blocked = (try planStageLifecycleUpdate(gpa, &gh_ticket, .implementing, .waiting_human, "Gate opened")).?;
     defer blocked.deinit(gpa);
     try std.testing.expectEqualStrings(label_blocked, blocked.add_label);
     try std.testing.expectEqualStrings(label_in_progress, blocked.remove_label);
+    try std.testing.expect(std.mem.indexOf(u8, blocked.comment_body, "Gate opened") != null);
     try std.testing.expect(std.mem.indexOf(u8, blocked.comment_body, "Budget cap exceeded") != null);
 
     var queued_blocked = (try planStageLifecycleUpdate(gpa, &gh_ticket, .queued, .waiting_human, "Budget")).?;

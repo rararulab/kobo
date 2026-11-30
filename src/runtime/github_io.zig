@@ -259,7 +259,9 @@ fn runIssueEdit(
     defer gpa.free(res.stdout);
     defer gpa.free(res.stderr);
     if (exitOk(res.term)) return .ok;
-    if (std.mem.indexOf(u8, res.stderr, "not found") != null) return .label_not_found;
+    const is_missing_label = std.mem.indexOf(u8, res.stderr, "label") != null and
+        std.mem.indexOf(u8, res.stderr, "not found") != null;
+    if (is_missing_label) return .label_not_found;
     return .failed;
 }
 

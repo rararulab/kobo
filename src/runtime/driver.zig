@@ -96,14 +96,10 @@ const ExecEnv = struct {
     }
 
     fn runShell(self: *const ExecEnv, gpa: Allocator, io: Io, hooks: StepHooks, cmd: []const u8, state_dir: []const u8, run_id: []const u8) !runner.RunOutcome {
-        return self.runShellWithEnv(gpa, io, hooks, cmd, state_dir, run_id, &.{});
-    }
-
-    fn runShellWithEnv(self: *const ExecEnv, gpa: Allocator, io: Io, hooks: StepHooks, cmd: []const u8, state_dir: []const u8, run_id: []const u8, extra_env: []const runner.EnvKV) !runner.RunOutcome {
         if (self.sandbox) |*sb| {
-            return sandbox_mod.execInSandbox(gpa, io, sb, hooks.sandbox_policy, &.{ "/bin/sh", "-c", cmd }, state_dir, run_id, cmd, extra_env);
+            return sandbox_mod.execInSandbox(gpa, io, sb, hooks.sandbox_policy, &.{ "/bin/sh", "-c", cmd }, state_dir, run_id, cmd, &.{});
         }
-        return runner.runArgv(gpa, io, &.{ "/bin/sh", "-c", cmd }, self.cwd, state_dir, run_id, cmd, extra_env);
+        return runner.runShell(gpa, io, self.cwd, cmd, state_dir, run_id);
     }
 };
 
@@ -306,10 +302,7 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
         var env = try ExecEnv.prepare(store.gpa, store.io, repo_path, state_dir, tid, hooks);
         defer env.deinit(store.gpa);
 
-        // Clear FACTORY_API_TOKEN so ephemeral holdout `kobo serve` checks run unauthenticated
-        // even when the host environment exports a production control-plane token.
-        const holdout_env = [_]runner.EnvKV{.{ .key = "FACTORY_API_TOKEN", .value = "" }};
-        const repo_out = try env.runShellWithEnv(store.gpa, store.io, hooks, holdout_cmd, state_dir, run_id, &holdout_env);
+        const repo_out = try env.runShell(store.gpa, store.io, hooks, holdout_cmd, state_dir, run_id);
         if (!repo_out.passed) break :blk .{ .repo = repo_out, .ext = null, .rg = null };
 
         const ext = try holdout_io.runExternalHoldouts(store.gpa, store.io, state_dir, pid, tid, env.cwd, run_id);
