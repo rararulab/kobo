@@ -101,13 +101,11 @@ pub fn decideStageLabels(
         else
             null,
         .live => .{ .add_label = label_done, .remove_label = label_pr_open },
-        .waiting_human, .failed => .{
-            .add_label = label_blocked,
-            .remove_label = switch (previous_stage) {
-                .queued => label_auto,
-                .releasing => label_pr_open,
-                else => label_in_progress,
-            },
+        .waiting_human, .failed => switch (previous_stage) {
+            .waiting_human, .failed => null,
+            .queued => .{ .add_label = label_blocked, .remove_label = label_auto },
+            .releasing => .{ .add_label = label_blocked, .remove_label = label_pr_open },
+            else => .{ .add_label = label_blocked, .remove_label = label_in_progress },
         },
         .queued, .verifying, .reviewing, .holdout, .cancelled => null,
     };
@@ -398,10 +396,11 @@ test "Sans-I/O github lifecycle plans Magpie labels and comments for GH tickets 
     try std.testing.expectEqualStrings(label_auto, pickup.remove_label);
     try std.testing.expect(std.mem.indexOf(u8, pickup.comment_body, "META-T3") != null);
 
-    // Internal transitions and same-stage no-ops emit nothing.
+    // Internal transitions and same-label/same-stage no-ops emit nothing.
     try std.testing.expect(try planStageLifecycleUpdate(gpa, &gh_ticket, .implementing, .verifying, "ok") == null);
     try std.testing.expect(try planStageLifecycleUpdate(gpa, &gh_ticket, .verifying, .implementing, "retry") == null);
     try std.testing.expect(try planStageLifecycleUpdate(gpa, &gh_ticket, .waiting_human, .waiting_human, "noop") == null);
+    try std.testing.expect(try planStageLifecycleUpdate(gpa, &gh_ticket, .waiting_human, .failed, "already blocked") == null);
 
     // Holdout -> releasing transitions kobo:in-progress -> kobo:pr-open.
     var pr_stage = (try planStageLifecycleUpdate(gpa, &gh_ticket, .holdout, .releasing, "Holdout passed")).?;
