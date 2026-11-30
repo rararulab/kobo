@@ -117,6 +117,7 @@ pub fn loadUpgradeState(gpa: Allocator, io: Io, state_dir: []const u8) !OwnedUpg
     defer gpa.free(path);
     const raw = readFileAlloc(gpa, io, path, 64 * 1024) catch |err| switch (err) {
         error.FileNotFound => return .{ .state = .{}, .arena = arena },
+        error.OutOfMemory => return error.OutOfMemory,
         else => return .{
             .state = .{
                 .frozen = true,
@@ -350,6 +351,7 @@ fn readFileAlloc(gpa: Allocator, io: Io, path: []const u8, max_bytes: usize) ![]
     var file = try Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
     const stat = try file.stat(io);
+    if (stat.kind != .file) return error.IsDir;
     const size: usize = @intCast(@min(stat.size, max_bytes));
     const buf = try gpa.alloc(u8, size);
     errdefer gpa.free(buf);
