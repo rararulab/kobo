@@ -53,32 +53,103 @@ if ! LC_ALL=C /bin/sh -c '
     case "$1" in ""|0*|*[!0123456789]*|??????*) exit 1 ;; esac
     [ "$1" -ge 1 ] && [ "$1" -le 65535 ] || exit 1
   }
+  validate_ipv4() {
+    ip="$1"
+    case "$ip" in ""|.*|*.|*..*|*[!0123456789.]*) exit 1 ;; esac
+    old_ifs="$IFS"
+    IFS="."
+    set -f
+    octets=0
+    for oct in $ip; do
+      case "$oct" in ""|0?*|????*) set +f; IFS="$old_ifs"; exit 1 ;; esac
+      [ "$oct" -le 255 ] || { set +f; IFS="$old_ifs"; exit 1; }
+      octets=$((octets + 1))
+    done
+    set +f
+    IFS="$old_ifs"
+    [ "$octets" -eq 4 ] || exit 1
+  }
+  count_v6_groups() {
+    part="$1"
+    allow_v4="$2"
+    V6_GROUPS=0
+    [ -n "$part" ] || return 0
+    case "$part" in :*|*:) exit 1 ;; esac
+    old_ifs="$IFS"
+    IFS=":"
+    set -f
+    set -- $part
+    set +f
+    IFS="$old_ifs"
+    while [ $# -gt 0 ]; do
+      seg="$1"
+      shift
+      case "$seg" in
+        *.*)
+          [ "$allow_v4" -eq 1 ] && [ $# -eq 0 ] || exit 1
+          validate_ipv4 "$seg"
+          V6_GROUPS=$((V6_GROUPS + 2))
+          ;;
+        ""|?????*|*[!0123456789A-Fa-f]*)
+          exit 1
+          ;;
+        *)
+          V6_GROUPS=$((V6_GROUPS + 1))
+          ;;
+      esac
+      [ "$V6_GROUPS" -le 8 ] || exit 1
+    done
+  }
   validate_ipv6() {
-    case "$1" in
-      ""|":"|*[!0123456789A-Fa-f:.]*|*:::*|*..*|*::*::*|.*|*.) exit 1 ;;
-      :[!:]*) exit 1 ;;
-      *[!:]":") exit 1 ;;
-      *:*) ;;
-      *) exit 1 ;;
+    addr="$1"
+    [ "${#addr}" -ge 2 ] && [ "${#addr}" -le 45 ] || exit 1
+    case "$addr" in
+      *[!0123456789A-Fa-f:.]*|*:::*) exit 1 ;;
+    esac
+    case "$addr" in
+      *::*)
+        left="${addr%%::*}"
+        right="${addr#*::}"
+        case "$right" in *::*) exit 1 ;; esac
+        count_v6_groups "$left" 0
+        lg="$V6_GROUPS"
+        count_v6_groups "$right" 1
+        [ $((lg + V6_GROUPS)) -le 7 ] || exit 1
+        ;;
+      *)
+        count_v6_groups "$addr" 1
+        [ "$V6_GROUPS" -eq 8 ] || exit 1
+        ;;
     esac
   }
   validate_host() {
-    h="$1"
-    if [ "${#h}" -gt 1 ]; then
-      case "$h" in *.) h="${h%.}" ;; esac
+    raw="$1"
+    [ -n "$raw" ] && [ "${#raw}" -le 253 ] || exit 1
+    has_dot=0
+    h="$raw"
+    if [ "${#raw}" -gt 1 ]; then
+      case "$raw" in *.) has_dot=1; h="${raw%.}" ;; esac
     fi
-    [ -n "$h" ] && [ "${#h}" -le 253 ] || exit 1
     case "$h" in
-      *[!0123456789A-Za-z.-]*|.*|*.|-*|*-|*..*|*.-*|*-.*) exit 1 ;;
+      ""|*[!0123456789A-Za-z.-]*|.*|*.|-*|*-|*..*|*.-*|*-.*) exit 1 ;;
     esac
     old_ifs="$IFS"
     IFS="."
     set -f
+    last_lbl=""
     for lbl in $h; do
-      [ -n "$lbl" ] && [ "${#lbl}" -le 63 ] || exit 1
+      [ -n "$lbl" ] && [ "${#lbl}" -le 63 ] || { set +f; IFS="$old_ifs"; exit 1; }
+      last_lbl="$lbl"
     done
     set +f
     IFS="$old_ifs"
+    case "$last_lbl" in
+      *[!0123456789]*) ;;
+      *)
+        [ "$has_dot" -eq 0 ] || exit 1
+        validate_ipv4 "$h"
+        ;;
+    esac
   }
   case "$auth" in
     ""|*@*) exit 1 ;;

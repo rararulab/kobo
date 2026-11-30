@@ -71,17 +71,52 @@ fn isValidHttpAuthority(auth: []const u8) bool {
 }
 
 fn isValidIpv6Literal(inner: []const u8) bool {
-    if (inner.len == 0) return false;
-    _ = Io.net.Ip6Address.parse(inner, 0) catch return false;
-    return true;
+    // Reject lengths above the 45-byte RFC 4291 maximum before parsing.
+    if (inner.len < 2 or inner.len > 45) return false;
+    if (std.mem.indexOf(u8, inner, ":::") != null) return false;
+
+    if (std.mem.indexOf(u8, inner, "::")) |idx| {
+        const left = inner[0..idx];
+        const right = inner[idx + 2 ..];
+        if (std.mem.indexOf(u8, right, "::") != null) return false;
+        const left_groups = countIpv6Groups(left, false) orelse return false;
+        const right_groups = countIpv6Groups(right, true) orelse return false;
+        return left_groups + right_groups <= 7;
+    }
+    const total = countIpv6Groups(inner, true) orelse return false;
+    return total == 8;
+}
+
+fn countIpv6Groups(part: []const u8, allow_ipv4_tail: bool) ?u8 {
+    if (part.len == 0) return 0;
+    if (part[0] == ':' or part[part.len - 1] == ':') return null;
+
+    var groups: u8 = 0;
+    var iter = std.mem.splitScalar(u8, part, ':');
+    while (iter.next()) |seg| {
+        if (seg.len == 0) return null;
+        if (std.mem.indexOfScalar(u8, seg, '.') != null) {
+            if (!allow_ipv4_tail or iter.peek() != null) return null;
+            _ = Io.net.Ip4Address.parse(seg, 0) catch return null;
+            groups += 2;
+        } else {
+            if (seg.len > 4) return null;
+            for (seg) |ch| {
+                if (!std.ascii.isHex(ch)) return null;
+            }
+            groups += 1;
+        }
+        if (groups > 8) return null;
+    }
+    return groups;
 }
 
 fn isValidHostName(raw_host: []const u8) bool {
     if (raw_host.len == 0 or raw_host.len > 253) return false;
-    const host = if (raw_host.len > 1 and raw_host[raw_host.len - 1] == '.')
-        raw_host[0 .. raw_host.len - 1]
-    else
-        raw_host;
+    const has_trailing_dot = raw_host.len > 1 and raw_host[raw_host.len - 1] == '.';
+    const host = if (has_trailing_dot) raw_host[0 .. raw_host.len - 1] else raw_host;
+
+    var last_label: []const u8 = "";
     var labels = std.mem.splitScalar(u8, host, '.');
     while (labels.next()) |label| {
         if (label.len == 0 or label.len > 63) return false;
@@ -90,6 +125,19 @@ fn isValidHostName(raw_host: []const u8) bool {
         for (label) |ch| {
             if (!std.ascii.isAlphanumeric(ch) and ch != '-') return false;
         }
+        last_label = label;
+    }
+    if (isAllDigits(last_label)) {
+        if (has_trailing_dot) return false;
+        _ = Io.net.Ip4Address.parse(host, 0) catch return false;
+    }
+    return true;
+}
+
+fn isAllDigits(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |ch| {
+        if (!std.ascii.isDigit(ch)) return false;
     }
     return true;
 }
@@ -286,66 +334,115 @@ test "formatLaunchdTargetAlloc builds macOS gui domain target" {
     const target = try formatLaunchdTargetAlloc(gpa, "501", default_api_service_label);
     defer gpa.free(target);
     try std.testing.expectEqualStrings("gui/501/com.rararulab.kobo-api", target);
+
     try std.testing.expect(isValidServiceLabel(default_api_service_label));
-    try std.testing.expect(!isValidServiceLabel(""));
-    try std.testing.expect(!isValidServiceLabel("bad/label"));
-    try std.testing.expect(!isValidServiceLabel("bad label"));
-    try std.testing.expect(!isValidServiceLabel("bad\tlabel"));
-    try std.testing.expect(!isValidServiceLabel("bad\x00label"));
-    try std.testing.expect(!isValidServiceLabel("bad\x7flabel"));
-    try std.testing.expect(!isValidServiceLabel("bad\x80label"));
+    const bad_labels = [_][]const u8{
+        "", "bad/label", "bad label", "bad\tlabel", "bad\x00label", "bad\x7flabel", "bad\x80label",
+    };
+    for (bad_labels) |lbl| try std.testing.expect(!isValidServiceLabel(lbl));
+
     try std.testing.expect(isValidUid("501"));
-    try std.testing.expect(!isValidUid(""));
-    try std.testing.expect(!isValidUid("501a"));
-    try std.testing.expect(!isValidUid("501/evil"));
-    try std.testing.expect(isValidHttpUrl(default_api_healthz_url));
-    try std.testing.expect(isValidHttpUrl("https://kobo.crownni.com/healthz"));
-    try std.testing.expect(isValidHttpUrl("http://[::1]:8787/healthz"));
-    try std.testing.expect(isValidHttpUrl("http://[::1]/healthz"));
-    try std.testing.expect(isValidHttpUrl("http://[::ffff:127.0.0.1]:8787/healthz"));
-    try std.testing.expect(isValidHttpUrl("http://localhost/healthz"));
-    try std.testing.expect(isValidHttpUrl("http://localhost./healthz"));
-    try std.testing.expect(!isValidHttpUrl(""));
-    try std.testing.expect(!isValidHttpUrl("http://"));
-    try std.testing.expect(!isValidHttpUrl("http:///healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://:8787/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://?evil"));
-    try std.testing.expect(!isValidHttpUrl("http://#evil"));
-    try std.testing.expect(!isValidHttpUrl("http://@127.0.0.1/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://user@127.0.0.1/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://["));
-    try std.testing.expect(!isValidHttpUrl("http://[]"));
-    try std.testing.expect(!isValidHttpUrl("http://[::1"));
-    try std.testing.expect(!isValidHttpUrl("http://[[::1]/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://[localhost]/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://[::1::2]/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://[::1]:80]:80/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://[::1]extra/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:0/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:080/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:70000/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:abc/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://127.0.0.1!evil:8787/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://a;evil/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://a..b/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://a-/healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://./healthz"));
-    try std.testing.expect(!isValidHttpUrl("http://../healthz"));
-    try std.testing.expect(!isValidHttpUrl("file:///etc/passwd"));
-    try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:8787/healthz bad"));
-    try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:8787/\x7f"));
+    for ([_][]const u8{ "", "501a", "501/evil" }) |uid| try std.testing.expect(!isValidUid(uid));
+
     try std.testing.expect(isHttpStatus200("200"));
     try std.testing.expect(isHttpStatus200(" 200\r\n"));
-    try std.testing.expect(!isHttpStatus200("503"));
-    try std.testing.expect(!isHttpStatus200("000"));
-    try std.testing.expect(!isHttpStatus200(""));
+    for ([_][]const u8{ "503", "000", "" }) |st| try std.testing.expect(!isHttpStatus200(st));
 
     try std.testing.expect(try classifyLaunchctlPrintExit(0));
     try std.testing.expect(!(try classifyLaunchctlPrintExit(112)));
     try std.testing.expect(!(try classifyLaunchctlPrintExit(113)));
     try std.testing.expectError(error.LaunchctlInspectFailed, classifyLaunchctlPrintExit(1));
     try std.testing.expectError(error.LaunchctlInspectFailed, classifyLaunchctlPrintExit(64));
+}
+
+test "isValidHttpUrl and tools/restart_kobo_api.sh enforce strict URL parity" {
+    const io = std.testing.io;
+    const valid_urls = [_][]const u8{
+        default_api_healthz_url,
+        "https://kobo.crownni.com/healthz",
+        "http://[::]/healthz",
+        "http://[::1]:8787/healthz",
+        "http://[::1]/healthz",
+        "http://[1:2:3:4:5:6:7:8]/healthz",
+        "http://[1:2:3:4:5:6:7::]/healthz",
+        "http://[::ffff:127.0.0.1]:8787/healthz",
+        "http://[::ffff:0:1]/healthz",
+        "http://localhost/healthz",
+        "http://localhost./healthz",
+        "http://123.example.com/healthz",
+    };
+    const invalid_urls = [_][]const u8{
+        "",                                      "http://",
+        "http:///healthz",                       "http://:8787/healthz",
+        "http://?evil",                          "http://#evil",
+        "http://@127.0.0.1/healthz",             "http://user@127.0.0.1/healthz",
+        "http://[",                              "http://[]",
+        "http://[::1",                           "http://[[::1]/healthz",
+        "http://[localhost]/healthz",            "http://[::1::2]/healthz",
+        "http://[12345::1]/healthz",             "http://[1:2]/healthz",
+        "http://[1:2:3:4:5:6:7::8]/healthz",     "http://[1:2:3:4:5:6:7:8:9]/healthz",
+        "http://[::999.0.0.1]/healthz",          "http://[::ffff:01.0.0.1]/healthz",
+        "http://[::ffff:127.0.0.1:80]/healthz",  "http://[fe80::1%en0]/healthz",
+        "http://[::1]:80]:80/healthz",           "http://[::1]extra/healthz",
+        "http://127.0.0.1:/healthz",             "http://127.0.0.1:0/healthz",
+        "http://127.0.0.1:080/healthz",          "http://127.0.0.1:70000/healthz",
+        "http://127.0.0.1:abc/healthz",          "http://999.999.999.999:8787/healthz",
+        "http://127.0.0.01:8787/healthz",        "http://127.0.1:8787/healthz",
+        "http://127.0.0.1./healthz",             "http://127.0.0.1!evil:8787/healthz",
+        "http://a;evil/healthz",                 "http://a..b/healthz",
+        "http://a-/healthz",                     "http://./healthz",
+        "http://../healthz",                     "file:///etc/passwd",
+        "http://127.0.0.1:8787/healthz bad",     "http://127.0.0.1:8787/\x7f",
+        "http://[::1%" ++ ("a" ** 260) ++ "]/h",
+    };
+
+    for (valid_urls) |url| {
+        try std.testing.expect(isValidHttpUrl(url));
+    }
+    for (invalid_urls) |url| {
+        try std.testing.expect(!isValidHttpUrl(url));
+    }
+
+    const script_valid = [_][]const u8{
+        default_api_healthz_url,
+        "http://[::1]:8787/healthz",
+        "http://[::ffff:127.0.0.1]:8787/healthz",
+        "http://localhost./healthz",
+    };
+    for (script_valid) |url| {
+        const rc = try runCommandExitCode(io, &.{
+            "/bin/sh",
+            "tools/restart_kobo_api.sh",
+            "--service",
+            "com.rararulab.kobo-nonexistent-test",
+            "--healthz-url",
+            url,
+        });
+        try std.testing.expectEqual(@as(u8, 0), rc);
+    }
+
+    const script_invalid = [_][]const u8{
+        "http://[12345::1]/healthz",
+        "http://[1:2]/healthz",
+        "http://[1:2:3:4:5:6:7::8]/healthz",
+        "http://[::999.0.0.1]/healthz",
+        "http://[::ffff:127.0.0.1:80]/healthz",
+        "http://999.999.999.999:8787/healthz",
+        "http://127.0.0.01:8787/healthz",
+        "http://127.0.0.1./healthz",
+        "http://[::1%" ++ ("a" ** 260) ++ "]/h",
+    };
+    for (script_invalid) |url| {
+        const rc = try runCommandExitCode(io, &.{
+            "/bin/sh",
+            "tools/restart_kobo_api.sh",
+            "--service",
+            "com.rararulab.kobo-nonexistent-test",
+            "--healthz-url",
+            url,
+        });
+        try std.testing.expectEqual(@as(u8, 2), rc);
+    }
 }
 
 test "restartAndVerify handles skipped, healthy, restart_failed, and healthz_failed" {

@@ -77,6 +77,7 @@ pub const SelfUpgradeMachine = struct {
             .unfreeze => {
                 self.frozen = false;
                 self.consecutive_failures = 0;
+                self.prior_consecutive_failures = 0;
                 self.phase = .idle;
                 limits.assert(!self.frozen and self.consecutive_failures == 0);
                 return .none;
