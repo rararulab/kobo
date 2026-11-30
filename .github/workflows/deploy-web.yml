@@ -73,7 +73,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -eu
-          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+          if [ -z "$(printf '%s' "${CLOUDFLARE_ACCOUNT_ID:-}" | tr -d '[:space:]')" ]; then
             unset CLOUDFLARE_ACCOUNT_ID
           fi
           wrangler deploy
@@ -153,7 +153,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -eu
-          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+          if [ -z "$(printf '%s' "${CLOUDFLARE_ACCOUNT_ID:-}" | tr -d '[:space:]')" ]; then
             unset CLOUDFLARE_ACCOUNT_ID
           fi
           wrangler rollback --yes
