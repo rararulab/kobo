@@ -30,7 +30,15 @@ pub const RestartResult = enum {
 pub fn isValidServiceLabel(label: []const u8) bool {
     if (label.len == 0) return false;
     for (label) |ch| {
-        if (ch == '/' or std.ascii.isWhitespace(ch)) return false;
+        if (ch == '/' or std.ascii.isWhitespace(ch) or std.ascii.isControl(ch)) return false;
+    }
+    return true;
+}
+
+pub fn isValidUid(uid: []const u8) bool {
+    if (uid.len == 0) return false;
+    for (uid) |ch| {
+        if (!std.ascii.isDigit(ch)) return false;
     }
     return true;
 }
@@ -61,7 +69,7 @@ pub fn formatLaunchdTargetAlloc(
     uid: []const u8,
     service_label: []const u8,
 ) ![]u8 {
-    limits.assert(uid.len > 0);
+    limits.assert(isValidUid(uid));
     limits.assert(isValidServiceLabel(service_label));
     return std.fmt.allocPrint(gpa, "gui/{s}/{s}", .{ uid, service_label });
 }
@@ -178,10 +186,7 @@ fn currentUidAlloc(gpa: Allocator, io: Io) ?[]u8 {
     if (!ok) return null;
 
     const trimmed = std.mem.trim(u8, res.stdout, " \r\n\t");
-    if (trimmed.len == 0) return null;
-    for (trimmed) |ch| {
-        if (!std.ascii.isDigit(ch)) return null;
-    }
+    if (!isValidUid(trimmed)) return null;
     return gpa.dupe(u8, trimmed) catch null;
 }
 
@@ -217,6 +222,11 @@ test "formatLaunchdTargetAlloc builds macOS gui domain target" {
     try std.testing.expect(!isValidServiceLabel("bad/label"));
     try std.testing.expect(!isValidServiceLabel("bad label"));
     try std.testing.expect(!isValidServiceLabel("bad\tlabel"));
+    try std.testing.expect(!isValidServiceLabel("bad\x00label"));
+    try std.testing.expect(isValidUid("501"));
+    try std.testing.expect(!isValidUid(""));
+    try std.testing.expect(!isValidUid("501a"));
+    try std.testing.expect(!isValidUid("501/evil"));
     try std.testing.expect(isHttpStatus200("200"));
     try std.testing.expect(isHttpStatus200(" 200\r\n"));
     try std.testing.expect(!isHttpStatus200("503"));
