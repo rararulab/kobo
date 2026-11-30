@@ -409,6 +409,8 @@ fn makeUpgradeOutcome(gpa: Allocator, promoted: bool, rolled_back: bool, m: self
 }
 
 fn copyExecutable(gpa: Allocator, io: Io, src: []const u8, dst: []const u8) bool {
+    limits.assert(src.len > 0);
+    limits.assert(dst.len > 0);
     const res = std.process.run(gpa, io, .{ .argv = &.{ "/bin/cp", "-f", "--", src, dst } }) catch return false;
     defer gpa.free(res.stdout);
     defer gpa.free(res.stderr);
@@ -417,7 +419,8 @@ fn copyExecutable(gpa: Allocator, io: Io, src: []const u8, dst: []const u8) bool
         else => false,
     };
     if (!ok) return false;
-    const ch = std.process.run(gpa, io, .{ .argv = &.{ "/bin/chmod", "+x", "--", dst } }) catch return false;
+    // Place `--` before the mode operand for POSIX/BSD chmod compatibility on macOS and Linux.
+    const ch = std.process.run(gpa, io, .{ .argv = &.{ "/bin/chmod", "--", "+x", dst } }) catch return false;
     defer gpa.free(ch.stdout);
     defer gpa.free(ch.stderr);
     return switch (ch.term) {
@@ -469,6 +472,32 @@ test "runtime lifecycle runs self-bootstrap and materializes Zig Quality Pack pa
     try std.testing.expect(ok);
 }
 
+fn runTestUpgrade(
+    gpa: Allocator,
+    io: Io,
+    repo_dir: []const u8,
+    state_dir: []const u8,
+    build_cmd: []const u8,
+    sha: []const u8,
+    api_daemon: daemon_ops.ApiDaemonConfig,
+) !UpgradeOutcome {
+    return runSelfUpgrade(gpa, io, .{
+        .repo_path = repo_dir,
+        .state_dir = state_dir,
+        .build_cmd = build_cmd,
+        .built_binary_rel = "candidate.bin",
+        .canary_cmd = "true",
+        .candidate_sha = sha,
+        .api_daemon = api_daemon,
+    });
+}
+
+fn expectFileContains(gpa: Allocator, io: Io, path: []const u8, needle: []const u8) !void {
+    const data = try readFileAlloc(gpa, io, path, 1024);
+    defer gpa.free(data);
+    try std.testing.expect(std.mem.indexOf(u8, data, needle) != null);
+}
+
 test "runSelfUpgrade restarts API daemon on promote and rolls back kobo.live on healthz failure" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
@@ -481,65 +510,39 @@ test "runSelfUpgrade restarts API daemon on promote and rolls back kobo.live on 
     const repo_dir = base ++ "/repo";
     try Io.Dir.cwd().createDirPath(io, bin_dir);
     try Io.Dir.cwd().createDirPath(io, repo_dir);
-
-    // Seed an existing live v1 binary and prior good SHA state.
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = bin_dir ++ "/kobo.live", .data = "#!/bin/sh\necho v1\n" });
     try saveUpgradeState(gpa, io, state_dir, .{ .last_good_sha = "sha-v1" });
 
     // Case 1: Healthcheck succeeds -> promotes v2 and restarts daemon once.
-    const restart_ok_log = base ++ "/restarts-ok.log";
-    var ok_out = try runSelfUpgrade(gpa, io, .{
-        .repo_path = repo_dir,
-        .state_dir = state_dir,
-        .build_cmd = "printf '#!/bin/sh\\necho v2\\n' > candidate.bin",
-        .built_binary_rel = "candidate.bin",
-        .canary_cmd = "true",
-        .candidate_sha = "sha-v2",
-        .api_daemon = .{
-            .check_installed_cmd = "true",
-            .restart_cmd = "echo restart >> " ++ restart_ok_log,
-            .healthz_probe_cmd = "true",
-            .healthz_timeout_secs = 1,
-            .healthz_poll_ms = 10,
-        },
+    const ok_log = base ++ "/restarts-ok.log";
+    var ok_out = try runTestUpgrade(gpa, io, repo_dir, state_dir, "printf '#!/bin/sh\\necho v2\\n' > candidate.bin", "sha-v2", .{
+        .check_installed_cmd = "true",
+        .restart_cmd = "echo restart >> " ++ ok_log,
+        .healthz_probe_cmd = "true",
+        .healthz_timeout_secs = 1,
+        .healthz_poll_ms = 10,
     });
     defer ok_out.deinit(gpa);
-
-    try std.testing.expect(ok_out.promoted);
-    try std.testing.expect(!ok_out.rolled_back);
-    const live_v2 = try readFileAlloc(gpa, io, bin_dir ++ "/kobo.live", 1024);
-    defer gpa.free(live_v2);
-    try std.testing.expect(std.mem.indexOf(u8, live_v2, "echo v2") != null);
-    const ok_restarts = try readFileAlloc(gpa, io, restart_ok_log, 1024);
+    try std.testing.expect(ok_out.promoted and !ok_out.rolled_back);
+    try expectFileContains(gpa, io, bin_dir ++ "/kobo.live", "echo v2");
+    const ok_restarts = try readFileAlloc(gpa, io, ok_log, 1024);
     defer gpa.free(ok_restarts);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, ok_restarts, "restart"));
 
     // Case 2: Healthcheck fails on v3 -> rolls back kobo.live to v2 and restarts daemon twice.
-    const restart_rb_log = base ++ "/restarts-rb.log";
-    var rb_out = try runSelfUpgrade(gpa, io, .{
-        .repo_path = repo_dir,
-        .state_dir = state_dir,
-        .build_cmd = "printf '#!/bin/sh\\necho v3-broken\\n' > candidate.bin",
-        .built_binary_rel = "candidate.bin",
-        .canary_cmd = "true",
-        .candidate_sha = "sha-v3-broken",
-        .api_daemon = .{
-            .check_installed_cmd = "true",
-            .restart_cmd = "echo restart >> " ++ restart_rb_log,
-            .healthz_probe_cmd = "false",
-            .healthz_timeout_secs = 1,
-            .healthz_poll_ms = 50,
-        },
+    const rb_log = base ++ "/restarts-rb.log";
+    var rb_out = try runTestUpgrade(gpa, io, repo_dir, state_dir, "printf '#!/bin/sh\\necho v3-broken\\n' > candidate.bin", "sha-v3-broken", .{
+        .check_installed_cmd = "true",
+        .restart_cmd = "echo restart >> " ++ rb_log,
+        .healthz_probe_cmd = "false",
+        .healthz_timeout_secs = 1,
+        .healthz_poll_ms = 50,
     });
     defer rb_out.deinit(gpa);
-
-    try std.testing.expect(!rb_out.promoted);
-    try std.testing.expect(rb_out.rolled_back);
+    try std.testing.expect(!rb_out.promoted and rb_out.rolled_back);
     try std.testing.expectEqual(@as(u32, 1), rb_out.consecutive_failures);
-    const live_restored = try readFileAlloc(gpa, io, bin_dir ++ "/kobo.live", 1024);
-    defer gpa.free(live_restored);
-    try std.testing.expect(std.mem.indexOf(u8, live_restored, "echo v2") != null);
-    const rb_restarts = try readFileAlloc(gpa, io, restart_rb_log, 1024);
+    try expectFileContains(gpa, io, bin_dir ++ "/kobo.live", "echo v2");
+    const rb_restarts = try readFileAlloc(gpa, io, rb_log, 1024);
     defer gpa.free(rb_restarts);
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, rb_restarts, "restart"));
 
@@ -563,44 +566,21 @@ test "runSelfUpgrade skips restart when daemon absent and rolls back on kickstar
     try Io.Dir.cwd().createDirPath(io, bin_dir);
     try Io.Dir.cwd().createDirPath(io, repo_dir);
 
-    // Daemon not installed -> promotes cleanly without calling restart.
-    var skipped_out = try runSelfUpgrade(gpa, io, .{
-        .repo_path = repo_dir,
-        .state_dir = state_dir,
-        .build_cmd = "printf '#!/bin/sh\\necho v1\\n' > candidate.bin",
-        .built_binary_rel = "candidate.bin",
-        .canary_cmd = "true",
-        .candidate_sha = "sha-v1",
-        .api_daemon = .{
-            .check_installed_cmd = "false",
-            .restart_cmd = "false",
-            .healthz_probe_cmd = "false",
-        },
+    var skipped_out = try runTestUpgrade(gpa, io, repo_dir, state_dir, "printf '#!/bin/sh\\necho v1\\n' > candidate.bin", "sha-v1", .{
+        .check_installed_cmd = "false",
+        .restart_cmd = "false",
+        .healthz_probe_cmd = "false",
     });
     defer skipped_out.deinit(gpa);
-    try std.testing.expect(skipped_out.promoted);
-    try std.testing.expect(!skipped_out.rolled_back);
+    try std.testing.expect(skipped_out.promoted and !skipped_out.rolled_back);
 
-    // Daemon installed, kickstart fails -> rolls back kobo.live to v1 and marks rollback note.
-    var fail_out = try runSelfUpgrade(gpa, io, .{
-        .repo_path = repo_dir,
-        .state_dir = state_dir,
-        .build_cmd = "printf '#!/bin/sh\\necho v2-bad\\n' > candidate.bin",
-        .built_binary_rel = "candidate.bin",
-        .canary_cmd = "true",
-        .candidate_sha = "sha-v2-bad",
-        .api_daemon = .{
-            .check_installed_cmd = "true",
-            .restart_cmd = "false",
-            .healthz_probe_cmd = "true",
-        },
+    var fail_out = try runTestUpgrade(gpa, io, repo_dir, state_dir, "printf '#!/bin/sh\\necho v2-bad\\n' > candidate.bin", "sha-v2-bad", .{
+        .check_installed_cmd = "true",
+        .restart_cmd = "false",
+        .healthz_probe_cmd = "true",
     });
     defer fail_out.deinit(gpa);
-    try std.testing.expect(!fail_out.promoted);
-    try std.testing.expect(fail_out.rolled_back);
+    try std.testing.expect(!fail_out.promoted and fail_out.rolled_back);
     try std.testing.expect(std.mem.indexOf(u8, fail_out.note, "rollback restart failed") != null);
-
-    const live_restored = try readFileAlloc(gpa, io, bin_dir ++ "/kobo.live", 1024);
-    defer gpa.free(live_restored);
-    try std.testing.expect(std.mem.indexOf(u8, live_restored, "echo v1") != null);
+    try expectFileContains(gpa, io, bin_dir ++ "/kobo.live", "echo v1");
 }
