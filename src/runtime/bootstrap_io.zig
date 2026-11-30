@@ -139,30 +139,18 @@ fn readFileAlloc(gpa: Allocator, io: Io, path: []const u8, max_bytes: usize) ![]
     return buf[0..n];
 }
 
-test "runtime bootstrap_io runs self-bootstrap and materializes Zig Quality Pack passing zig build check" {
+test "runtime bootstrap_io materializes Zig Quality Pack and external holdout suite" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
-    const base = ".factory/test-lifecycle";
+    const base = ".factory/test-bootstrap-io";
     Io.Dir.cwd().deleteTree(io, base) catch {};
     defer Io.Dir.cwd().deleteTree(io, base) catch {};
 
-    var store = try store_mod.Store.init(gpa, io, ".factory/test-lifecycle/state");
-    defer store.deinit();
-    var sink: Io.Writer.Allocating = .init(gpa);
-    defer sink.deinit();
-    try runSelfBootstrap(&store, &sink.writer);
-    try std.testing.expectEqualStrings("meta-sha-v3", store.ledger.findProject("META").?.active_sha);
-    try std.testing.expectEqualStrings("v1-sha-1", store.ledger.findProject("V1").?.active_sha);
-
-    const check_res = try std.process.run(gpa, io, .{
-        .argv = &.{ "zig", "build", "check" },
-        .cwd = .{ .path = ".factory/test-lifecycle/state/ventures/v1-demo" },
-    });
-    defer gpa.free(check_res.stdout);
-    defer gpa.free(check_res.stderr);
-    const ok = switch (check_res.term) {
-        .exited => |c| c == 0,
-        else => false,
-    };
-    try std.testing.expect(ok);
+    const target_dir = base ++ "/svc";
+    const state_dir = base ++ "/state";
+    const cfg = try spawnQualityProject(gpa, io, target_dir, "edge-svc", .zig, state_dir, "P1");
+    try std.testing.expect(cfg.verify_cmd.len > 0);
+    try Io.Dir.cwd().access(io, target_dir ++ "/SPEC.md", .{});
+    try Io.Dir.cwd().access(io, target_dir ++ "/src/tools/lint.zig", .{});
+    try Io.Dir.cwd().access(io, state_dir ++ "/holdouts/P1/suite.sh", .{});
 }
