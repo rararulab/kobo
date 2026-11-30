@@ -68,17 +68,31 @@ pub const IssueLifecycleUpdate = struct {
 
 pub fn extractIssueNumber(text: []const u8) ?u64 {
     const marker = "[GH#";
-    const start_idx = std.mem.indexOf(u8, text, marker) orelse return null;
-    const digits_start = start_idx + marker.len;
-    const end_rel = std.mem.indexOfScalar(u8, text[digits_start..], ']') orelse return null;
-    if (end_rel == 0) return null;
-    const digits = text[digits_start .. digits_start + end_rel];
-    for (digits) |ch| {
-        if (!std.ascii.isDigit(ch)) return null;
+    var offset: usize = 0;
+    for (0..text.len) |_| {
+        if (offset >= text.len) break;
+        const rel = std.mem.indexOf(u8, text[offset..], marker) orelse return null;
+        const digits_start = offset + rel + marker.len;
+        const end_rel = std.mem.indexOfScalar(u8, text[digits_start..], ']') orelse return null;
+        if (end_rel > 0) {
+            const digits = text[digits_start .. digits_start + end_rel];
+            if (isAllAsciiDigits(digits)) {
+                if (std.fmt.parseUnsigned(u64, digits, 10)) |num| {
+                    if (num > 0) return num;
+                } else |_| {}
+            }
+        }
+        offset = digits_start;
     }
-    const num = std.fmt.parseUnsigned(u64, digits, 10) catch return null;
-    if (num == 0) return null;
-    return num;
+    return null;
+}
+
+fn isAllAsciiDigits(slice: []const u8) bool {
+    if (slice.len == 0) return false;
+    for (slice) |ch| {
+        if (!std.ascii.isDigit(ch)) return false;
+    }
+    return true;
 }
 
 pub fn ticketIssueNumber(ticket: *const model.Ticket) ?u64 {
@@ -532,6 +546,8 @@ test "Sans-I/O github lifecycle plans Magpie labels and comments for GH tickets 
     try std.testing.expect(extractIssueNumber("[GH#0] Invalid issue zero") == null);
     try std.testing.expect(extractIssueNumber("[GH#+4] Signed prefix") == null);
     try std.testing.expect(extractIssueNumber("[GH#1_2] Underscore separator") == null);
+    try std.testing.expectEqual(@as(?u64, 42), extractIssueNumber("Example [GH#<num>] followed by [GH#42]"));
+    try std.testing.expectEqual(@as(?u64, 42), extractIssueNumber("[GH#[GH#42]]"));
     try std.testing.expect(try planStageLifecycleUpdate(gpa, &local_ticket, .queued, .implementing, "Dequeued") == null);
     try std.testing.expect(try planPrOpenedUpdate(gpa, &local_ticket, "https://example.com/pr/1") == null);
     try std.testing.expect(try planPrMergedUpdate(gpa, &local_ticket, "https://example.com/pr/1") == null);
