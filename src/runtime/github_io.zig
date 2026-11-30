@@ -383,4 +383,16 @@ test "runtime github_io syncGitHubIssues persists ingested tickets with override
     updateIssueLifecycle(gpa, io, null, 7, "", "", "");
     updateIssueLifecycleInDir(gpa, io, "", null, 7, null, null, null);
     updateIssueLifecycleInDir(gpa, io, ".", null, 7, null, null, null);
+
+    // Non-existent cwd exercises best-effort argv building & failure handling offline with zero leaks.
+    updateIssueLifecycleInDir(
+        gpa,
+        io,
+        ".factory/nonexistent-github-io-cwd",
+        "rararulab/kobo",
+        7,
+        gh_engine.label_in_progress,
+        gh_engine.label_auto,
+        "[kobo] offline best-effort check",
+    );
 }

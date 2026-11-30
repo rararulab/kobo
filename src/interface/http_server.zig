@@ -304,8 +304,9 @@ fn handleGateResolve(s: *store_mod.Store, gpa: Allocator, body: []const u8) !Rou
     defer parsed.deinit();
 
     const r = parsed.value;
-    const g = driver.resolveHumanGate(s, r.gate_id, r.approve, r.note, r.extra_budget_cents, null) catch {
-        return jsonResponse(gpa, .not_found, "{\"error\":\"gate not found or already resolved\"}\n");
+    const g = driver.resolveHumanGate(s, r.gate_id, r.approve, r.note, r.extra_budget_cents, null) catch |err| switch (err) {
+        error.GateNotFound, error.GateAlreadyResolved => return jsonResponse(gpa, .not_found, "{\"error\":\"gate not found or already resolved\"}\n"),
+        else => return err,
     };
     const resp = try std.fmt.allocPrint(gpa, "{{\"gate_id\":\"{s}\",\"status\":\"{s}\"}}\n", .{ g.id, @tagName(g.status) });
     return .{ .status = .ok, .content_type = "application/json", .body = resp };
