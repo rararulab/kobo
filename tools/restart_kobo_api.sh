@@ -26,11 +26,15 @@ while [ $# -gt 0 ]; do
 done
 
 case "$TIMEOUT_SECS" in
-  ''|*[!0-9]*|0)
+  ''|*[!0-9]*)
     echo "[kobo-api] ERROR: --timeout must be a positive integer (got '${TIMEOUT_SECS}')" >&2
     exit 2
     ;;
 esac
+if [ "$TIMEOUT_SECS" -le 0 ]; then
+  echo "[kobo-api] ERROR: --timeout must be a positive integer (got '${TIMEOUT_SECS}')" >&2
+  exit 2
+fi
 
 if [ "$(uname -s)" != "Darwin" ]; then
   echo "[kobo-api] Non-macOS host; skipping launchd restart for ${SERVICE_LABEL}."

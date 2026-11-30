@@ -187,6 +187,17 @@ pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutc
     return promoteAndVerifyDaemon(gpa, io, opts, &m, owned.state.last_good_sha, live_path, prev_path, next_path);
 }
 
+const BackupResult = enum { none, backed_up, backup_failed, inspect_failed };
+
+fn backupLiveBinary(gpa: Allocator, io: Io, live_path: []const u8, prev_path: []const u8) BackupResult {
+    if (Io.Dir.cwd().access(io, live_path, .{})) |_| {
+        return if (copyExecutable(gpa, io, live_path, prev_path)) .backed_up else .backup_failed;
+    } else |err| switch (err) {
+        error.FileNotFound => return .none,
+        else => return .inspect_failed,
+    }
+}
+
 fn promoteAndVerifyDaemon(
     gpa: Allocator,
     io: Io,
@@ -197,30 +208,30 @@ fn promoteAndVerifyDaemon(
     prev_path: []u8,
     next_path: []const u8,
 ) !UpgradeOutcome {
-    var had_prev_live = false;
-    if (Io.Dir.cwd().access(io, live_path, .{})) |_| {
-        if (!copyExecutable(gpa, io, live_path, prev_path)) {
-            Io.Dir.cwd().deleteFile(io, next_path) catch {};
-            _ = m.step(.restart_fail);
-            try saveUpgradeState(gpa, io, opts.state_dir, m.toState(last_good_sha, opts.candidate_sha));
-            return makeUpgradeOutcome(
-                gpa,
-                false,
-                true,
-                m.*,
-                live_path,
-                prev_path,
-                "Failed to back up existing kobo.live to kobo.prev; aborted atomic swap",
-            );
-        }
-        had_prev_live = true;
-    } else |_| {}
-    try Io.Dir.cwd().rename(next_path, Io.Dir.cwd(), live_path, io);
+    const backup = backupLiveBinary(gpa, io, live_path, prev_path);
+    if (backup == .backup_failed or backup == .inspect_failed) {
+        Io.Dir.cwd().deleteFile(io, next_path) catch {};
+        _ = m.step(.restart_fail);
+        try saveUpgradeState(gpa, io, opts.state_dir, m.toState(last_good_sha, opts.candidate_sha));
+        const note = if (backup == .backup_failed)
+            "Failed to back up existing kobo.live to kobo.prev; aborted atomic swap"
+        else
+            "Failed to inspect existing kobo.live; aborted atomic swap";
+        return makeUpgradeOutcome(gpa, false, true, m.*, live_path, prev_path, note);
+    }
+    const had_prev_live = backup == .backed_up;
+    Io.Dir.cwd().rename(next_path, Io.Dir.cwd(), live_path, io) catch |err| {
+        Io.Dir.cwd().deleteFile(io, next_path) catch {};
+        return err;
+    };
 
     const restart_res = try daemon_ops.restartAndVerify(gpa, io, opts.api_daemon);
     if (restart_res == .restart_failed or restart_res == .healthz_failed) {
         const restored = rollbackLiveBinary(gpa, io, live_path, prev_path, next_path, had_prev_live);
-        const rollback_restarted = daemon_ops.kickstartOnly(gpa, io, opts.api_daemon) catch false;
+        const rollback_restarted = if (restored)
+            (daemon_ops.kickstartOnly(gpa, io, opts.api_daemon) catch false)
+        else
+            false;
         _ = m.step(.restart_fail);
         try saveUpgradeState(gpa, io, opts.state_dir, m.toState(last_good_sha, opts.candidate_sha));
         const rb_note = formatRollbackNote(restored, rollback_restarted);

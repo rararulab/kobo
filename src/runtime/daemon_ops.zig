@@ -129,7 +129,11 @@ fn probeHealthzOnce(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
         else => false,
     };
     if (!ok) return false;
-    return std.mem.eql(u8, std.mem.trim(u8, res.stdout, " \r\n\t"), "200");
+    return isHttpStatus200(res.stdout);
+}
+
+pub fn isHttpStatus200(raw: []const u8) bool {
+    return std.mem.eql(u8, std.mem.trim(u8, raw, " \r\n\t"), "200");
 }
 
 fn currentUidAlloc(gpa: Allocator, io: Io) ?[]u8 {
@@ -175,6 +179,11 @@ test "formatLaunchdTargetAlloc builds macOS gui domain target" {
     const target = try formatLaunchdTargetAlloc(gpa, "501", default_api_service_label);
     defer gpa.free(target);
     try std.testing.expectEqualStrings("gui/501/com.rararulab.kobo-api", target);
+    try std.testing.expect(isHttpStatus200("200"));
+    try std.testing.expect(isHttpStatus200(" 200\r\n"));
+    try std.testing.expect(!isHttpStatus200("503"));
+    try std.testing.expect(!isHttpStatus200("000"));
+    try std.testing.expect(!isHttpStatus200(""));
 }
 
 test "restartAndVerify handles skipped, healthy, restart_failed, and healthz_failed" {
