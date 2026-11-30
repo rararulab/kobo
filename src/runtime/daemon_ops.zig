@@ -37,7 +37,7 @@ pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !RestartRe
     if (!cfg.enabled) return .skipped;
     if (!(try isInstalled(gpa, io, cfg))) return .skipped;
     if (!(try kickstart(gpa, io, cfg))) return .restart_failed;
-    if (try waitForHealthz(gpa, io, cfg)) return .healthy;
+    if (waitForHealthz(gpa, io, cfg)) return .healthy;
     return .healthz_failed;
 }
 
@@ -81,7 +81,7 @@ fn kickstart(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
     return runCommandOk(gpa, io, &.{ "/bin/launchctl", "kickstart", "-k", target });
 }
 
-fn waitForHealthz(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
+fn waitForHealthz(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
     const start_ns = Io.Timestamp.now(io, .awake).nanoseconds;
     const budget_ns: i96 = @as(i96, cfg.healthz_timeout_secs) * std.time.ns_per_s;
     const poll_ns: i96 = @as(i96, cfg.healthz_poll_ms) * std.time.ns_per_ms;

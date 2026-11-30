@@ -19,7 +19,9 @@ while [ $# -gt 0 ]; do
     --timeout)
       [ $# -ge 2 ] || { echo "[kobo-api] ERROR: --timeout requires a value" >&2; exit 2; }
       TIMEOUT_SECS="$2"; shift 2 ;;
-    *) shift ;;
+    *)
+      echo "[kobo-api] ERROR: unknown argument '$1'" >&2
+      exit 2 ;;
   esac
 done
 
@@ -47,6 +49,7 @@ echo "[kobo-api] Restarting ${TARGET}..."
 launchctl kickstart -k "$TARGET"
 
 MAX_ATTEMPTS=$((TIMEOUT_SECS * 2))
+DEADLINE=$(( $(date +%s) + TIMEOUT_SECS ))
 ATTEMPT=0
 while [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; do
   CODE="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 1 --max-time 2 "$HEALTHZ_URL" 2>/dev/null || true)"
@@ -56,6 +59,9 @@ while [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; do
     exit 0
   fi
   ATTEMPT=$((ATTEMPT + 1))
+  if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+    break
+  fi
   if [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
     sleep 0.5
   fi

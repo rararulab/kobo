@@ -219,14 +219,11 @@ fn promoteAndVerifyDaemon(
 
     const restart_res = try daemon_ops.restartAndVerify(gpa, io, opts.api_daemon);
     if (restart_res == .restart_failed or restart_res == .healthz_failed) {
-        rollbackLiveBinary(gpa, io, live_path, prev_path, next_path, had_prev_live);
+        const restored = rollbackLiveBinary(gpa, io, live_path, prev_path, next_path, had_prev_live);
         const rollback_restarted = daemon_ops.kickstartOnly(gpa, io, opts.api_daemon) catch false;
         _ = m.step(.restart_fail);
         try saveUpgradeState(gpa, io, opts.state_dir, m.toState(last_good_sha, opts.candidate_sha));
-        const rb_note = if (rollback_restarted)
-            "API daemon restart/healthcheck failed after swap; rolled back kobo.live and restarted daemon"
-        else
-            "API daemon restart/healthcheck failed after swap; rolled back kobo.live (rollback restart failed)";
+        const rb_note = formatRollbackNote(restored, rollback_restarted);
         return makeUpgradeOutcome(gpa, false, true, m.*, live_path, prev_path, rb_note);
     }
 
@@ -239,6 +236,16 @@ fn promoteAndVerifyDaemon(
     return makeUpgradeOutcome(gpa, true, false, m.*, live_path, prev_path, note);
 }
 
+fn formatRollbackNote(restored: bool, restarted: bool) []const u8 {
+    if (!restored) {
+        return "API daemon restart/healthcheck failed after swap; failed to restore kobo.live from kobo.prev";
+    }
+    if (restarted) {
+        return "API daemon restart/healthcheck failed after swap; rolled back kobo.live and restarted daemon";
+    }
+    return "API daemon restart/healthcheck failed after swap; rolled back kobo.live (rollback restart failed)";
+}
+
 fn rollbackLiveBinary(
     gpa: Allocator,
     io: Io,
@@ -246,7 +253,7 @@ fn rollbackLiveBinary(
     prev_path: []const u8,
     stage_path: []const u8,
     had_prev_live: bool,
-) void {
+) bool {
     limits.assert(live_path.len > 0);
     limits.assert(prev_path.len > 0);
     limits.assert(stage_path.len > 0);
@@ -254,14 +261,14 @@ fn rollbackLiveBinary(
         if (copyExecutable(gpa, io, prev_path, stage_path)) {
             Io.Dir.cwd().rename(stage_path, Io.Dir.cwd(), live_path, io) catch {
                 Io.Dir.cwd().deleteFile(io, stage_path) catch {};
-                _ = copyExecutable(gpa, io, prev_path, live_path);
+                return copyExecutable(gpa, io, prev_path, live_path);
             };
-            return;
+            return true;
         }
-        _ = copyExecutable(gpa, io, prev_path, live_path);
-        return;
+        return copyExecutable(gpa, io, prev_path, live_path);
     }
-    Io.Dir.cwd().deleteFile(io, live_path) catch {};
+    Io.Dir.cwd().deleteFile(io, live_path) catch return false;
+    return true;
 }
 
 pub fn spawnQualityProject(gpa: Allocator, io: Io, target_dir: []const u8, service_name: []const u8, stack: templates.Stack, state_dir: ?[]const u8, project_id: ?[]const u8) !templates.QualityPackConfig {
