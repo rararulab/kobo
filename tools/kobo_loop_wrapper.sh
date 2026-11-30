@@ -38,7 +38,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ]; then
   BRANCH_OUT="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
   if [ "$BRANCH_OUT" = "main" ]; then
     if STATUS_OUT="$(git status --porcelain 2>/dev/null)"; then

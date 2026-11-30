@@ -72,7 +72,7 @@ pub fn extractIssueNumber(text: []const u8) ?u64 {
     const digits_start = start_idx + marker.len;
     const end_rel = std.mem.indexOfScalar(u8, text[digits_start..], ']') orelse return null;
     if (end_rel == 0) return null;
-    const num = std.fmt.parseInt(u64, text[digits_start .. digits_start + end_rel], 10) catch return null;
+    const num = std.fmt.parseUnsigned(u64, text[digits_start .. digits_start + end_rel], 10) catch return null;
     if (num == 0) return null;
     return num;
 }
@@ -526,6 +526,7 @@ test "Sans-I/O github lifecycle plans Magpie labels and comments for GH tickets 
         .brief = "No GH marker",
     };
     try std.testing.expect(extractIssueNumber("[GH#0] Invalid issue zero") == null);
+    try std.testing.expect(extractIssueNumber("[GH#+4] Signed prefix") == null);
     try std.testing.expect(try planStageLifecycleUpdate(gpa, &local_ticket, .queued, .implementing, "Dequeued") == null);
     try std.testing.expect(try planPrOpenedUpdate(gpa, &local_ticket, "https://example.com/pr/1") == null);
     try std.testing.expect(try planPrMergedUpdate(gpa, &local_ticket, "https://example.com/pr/1") == null);

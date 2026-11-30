@@ -127,6 +127,15 @@ pub fn loadUpgradeState(gpa: Allocator, io: Io, state_dir: []const u8) !OwnedUpg
         },
     };
     defer gpa.free(raw);
+    if (raw.len == 0) {
+        return .{
+            .state = .{
+                .frozen = true,
+                .consecutive_failures = self_upgrade.max_consecutive_failures,
+            },
+            .arena = arena,
+        };
+    }
     return .{ .state = self_upgrade.parseStateFailClosed(arena.allocator(), raw), .arena = arena };
 }
 
@@ -443,6 +452,14 @@ test "runtime loadUpgradeState treats missing file as empty and read failures as
     defer missing.deinit();
     try std.testing.expect(!missing.state.frozen);
     try std.testing.expectEqualStrings("", missing.state.last_good_sha);
+
+    try Io.Dir.cwd().createDirPath(io, state_dir);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = ".factory/test-self-upgrade-load/self_upgrade.state.json", .data = "" });
+    var empty_existing = try loadUpgradeState(gpa, io, state_dir);
+    defer empty_existing.deinit();
+    try std.testing.expect(empty_existing.state.frozen);
+    try std.testing.expectEqual(self_upgrade.max_consecutive_failures, empty_existing.state.consecutive_failures);
+    try Io.Dir.cwd().deleteFile(io, ".factory/test-self-upgrade-load/self_upgrade.state.json");
 
     try Io.Dir.cwd().createDirPath(io, ".factory/test-self-upgrade-load/self_upgrade.state.json");
     var unreadable = try loadUpgradeState(gpa, io, state_dir);

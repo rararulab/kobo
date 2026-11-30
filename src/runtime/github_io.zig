@@ -269,8 +269,8 @@ fn isMissingLabelError(
     add_label: ?[]const u8,
     remove_label: ?[]const u8,
 ) bool {
-    if (std.mem.indexOf(u8, stderr, "not found") == null) return false;
-    if (std.mem.indexOf(u8, stderr, "label") != null) return true;
+    if (std.ascii.indexOfIgnoreCase(stderr, "not found") == null) return false;
+    if (std.ascii.indexOfIgnoreCase(stderr, "label") != null) return true;
     if (add_label) |lbl| {
         if (lbl.len > 0 and std.mem.indexOf(u8, stderr, lbl) != null) return true;
     }
@@ -421,6 +421,11 @@ test "runtime github_io syncGitHubIssues persists ingested tickets with override
     ));
     try std.testing.expect(isMissingLabelError(
         "could not remove label: 'kobo:auto' not found",
+        gh_engine.label_in_progress,
+        gh_engine.label_auto,
+    ));
+    try std.testing.expect(isMissingLabelError(
+        "Label 'kobo:in-progress' Not Found",
         gh_engine.label_in_progress,
         gh_engine.label_auto,
     ));
