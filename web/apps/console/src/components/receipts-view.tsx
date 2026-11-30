@@ -14,6 +14,17 @@ interface ReceiptsViewProps {
   onCopied: () => void;
 }
 
+function formatRunForCopy(run: RunRecord): string {
+  const parts: string[] = [];
+  if (run.command) parts.push(`$ ${run.command}`);
+  parts.push(`exit_code=${run.exit_code} duration_ms=${run.duration_ms}`);
+  const cleanStdout = stripAnsi(run.stdout);
+  const cleanStderr = stripAnsi(run.stderr);
+  if (cleanStdout) parts.push(`\n--- stdout ---\n${cleanStdout}`);
+  if (cleanStderr) parts.push(`\n--- stderr ---\n${cleanStderr}`);
+  return parts.join("\n");
+}
+
 export function ReceiptsView({
   runs,
   search,

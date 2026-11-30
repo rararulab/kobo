@@ -166,6 +166,17 @@ export interface UsageRecord {
   receipt_path: string;
 }
 
+export interface RunRecord {
+  run_id: string;
+  command: string;
+  exit_code: number;
+  duration_ms: number;
+  stdout: string;
+  stderr: string;
+  file_name: string;
+  size_bytes: number;
+}
+
 export interface ReceiptSummary {
   name: string;
   size_bytes: number;
