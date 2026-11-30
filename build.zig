@@ -21,15 +21,22 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
-
     b.installArtifact(exe);
+
+    const lint_exe = b.addExecutable(.{
+        .name = "arch-lint",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/tools/lint.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    b.installArtifact(lint_exe);
 
     const run_step = b.step("run", "Run the Meta-Factory CLI");
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    if (b.args) |args| run_cmd.addArgs(args);
     run_step.dependOn(&run_cmd.step);
 
     const bootstrap_step = b.step("bootstrap", "Run a full end-to-end self-bootstrap verification");
@@ -38,17 +45,25 @@ pub fn build(b: *std.Build) void {
     bootstrap_cmd.addArg("bootstrap");
     bootstrap_step.dependOn(&bootstrap_cmd.step);
 
-    const mod_tests = b.addTest(.{
-        .root_module = mod,
-    });
+    const mod_tests = b.addTest(.{ .root_module = mod });
     const run_mod_tests = b.addRunArtifact(mod_tests);
-
-    const exe_tests = b.addTest(.{
-        .root_module = exe.root_module,
-    });
+    const exe_tests = b.addTest(.{ .root_module = exe.root_module });
     const run_exe_tests = b.addRunArtifact(exe_tests);
+    const lint_tests = b.addTest(.{ .root_module = lint_exe.root_module });
+    const run_lint_tests = b.addRunArtifact(lint_tests);
 
     const test_step = b.step("test", "Run all unit and integration tests");
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
+    test_step.dependOn(&run_lint_tests.step);
+
+    const fmt_cmd = b.addSystemCommand(&.{ "zig", "fmt", "--check", "build.zig", "src/" });
+    const run_lint = b.addRunArtifact(lint_exe);
+    const style_cmd = b.addSystemCommand(&.{ "sh", "tools/check_zig_style.sh" });
+
+    const check_step = b.step("check", "Enforce zig fmt, AST architectural lint, TigerStyle rules, and all tests");
+    check_step.dependOn(&fmt_cmd.step);
+    check_step.dependOn(&run_lint.step);
+    check_step.dependOn(&style_cmd.step);
+    check_step.dependOn(test_step);
 }

@@ -1,0 +1,283 @@
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const limits = @import("../core/limits.zig");
+const model = @import("../core/model.zig");
+const ledger_mod = @import("../core/ledger.zig");
+const gateway_mod = @import("../runtime/gateway.zig");
+const planner_mod = @import("../engine/planner.zig");
+const blueprint = @import("../engine/blueprint.zig");
+const research_mod = @import("../engine/research.zig");
+const ops = @import("../engine/ops.zig");
+
+const ToolFn = *const fn (l: *ledger_mod.Ledger, gpa: Allocator, args: ?std.json.ObjectMap) anyerror![]u8;
+
+/// Compile-time MCP tool dispatch table (zero `if/else if` ladders).
+const tool_table = std.StaticStringMap(ToolFn).initComptime(.{
+    .{ "factory_status", toolStatus },
+    .{ "factory_gateway_status", toolGatewayStatus },
+    .{ "factory_intake", toolIntake },
+    .{ "factory_create_ticket", toolCreateTicket },
+    .{ "factory_tick_ticket", toolTickTicket },
+    .{ "factory_record_research", toolRecordResearch },
+    .{ "factory_record_knowledge", toolRecordKnowledge },
+    .{ "factory_ingest_alert", toolIngestAlert },
+    .{ "factory_open_human_gate", toolOpenHumanGate },
+});
+
+pub fn serveStdio(l: *ledger_mod.Ledger) !void {
+    var in_buf: [limits.max_mcp_line_bytes]u8 = undefined;
+    var out_buf: [limits.max_mcp_line_bytes]u8 = undefined;
+
+    var stdin_reader: Io.File.Reader = .init(.stdin(), l.io, &in_buf);
+    var stdout_writer: Io.File.Writer = .init(.stdout(), l.io, &out_buf);
+    const reader = &stdin_reader.interface;
+    const writer = &stdout_writer.interface;
+
+    while (true) { // unbounded: daemon loop
+        const line_opt = reader.takeDelimiter('\n') catch |err| switch (err) {
+            error.StreamTooLong => {
+                try writeJsonError(writer, null, -32600, "JSON-RPC line exceeds buffer");
+                try writer.flush();
+                continue;
+            },
+            error.ReadFailed => break,
+        };
+        const raw_line = line_opt orelse break;
+        const line = std.mem.trim(u8, raw_line, " \r\n\t");
+        if (line.len == 0) continue;
+
+        if (try handleRpcLine(l, l.gpa, line)) |resp| {
+            defer l.gpa.free(resp);
+            try writer.writeAll(resp);
+            try writer.writeByte('\n');
+            try writer.flush();
+        }
+    }
+}
+
+pub fn handleRpcLine(l: *ledger_mod.Ledger, gpa: Allocator, line: []const u8) !?[]u8 {
+    var parsed = std.json.parseFromSlice(std.json.Value, gpa, line, .{}) catch {
+        return try makeErrorAlloc(gpa, null, -32700, "Parse error");
+    };
+    defer parsed.deinit();
+    if (parsed.value != .object) return try makeErrorAlloc(gpa, null, -32600, "Invalid Request");
+
+    const obj = parsed.value.object;
+    const id_val = obj.get("id");
+    const method_val = obj.get("method") orelse return try makeErrorAlloc(gpa, id_val, -32600, "Missing method");
+    if (method_val != .string) return try makeErrorAlloc(gpa, id_val, -32600, "Invalid method");
+    const method = method_val.string;
+
+    if (id_val == null or std.mem.startsWith(u8, method, "notifications/")) return null;
+
+    var out: Io.Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    const w = &out.writer;
+
+    if (std.mem.eql(u8, method, "initialize")) {
+        try writeInitialize(w, id_val.?);
+        return try out.toOwnedSlice();
+    }
+    if (std.mem.eql(u8, method, "tools/list")) {
+        try writeToolsList(w, id_val.?);
+        return try out.toOwnedSlice();
+    }
+    if (std.mem.eql(u8, method, "tools/call")) {
+        try handleToolsCall(l, gpa, w, id_val.?, obj.get("params"));
+        return try out.toOwnedSlice();
+    }
+    try writeJsonError(w, id_val, -32601, "Method not found");
+    return try out.toOwnedSlice();
+}
+
+fn handleToolsCall(l: *ledger_mod.Ledger, gpa: Allocator, w: *Io.Writer, id: std.json.Value, params_opt: ?std.json.Value) !void {
+    const params = params_opt orelse return writeJsonError(w, id, -32602, "Missing params");
+    if (params != .object) return writeJsonError(w, id, -32602, "Invalid params");
+    const name_val = params.object.get("name") orelse return writeJsonError(w, id, -32602, "Missing tool name");
+    if (name_val != .string) return writeJsonError(w, id, -32602, "Invalid tool name");
+
+    const handler = tool_table.get(name_val.string) orelse return writeToolTextResult(w, id, "Tool error: UnknownTool", true);
+    const args_map: ?std.json.ObjectMap = if (params.object.get("arguments")) |a| (if (a == .object) a.object else null) else null;
+
+    const text_res = handler(l, gpa, args_map) catch |err| {
+        const msg = try std.fmt.allocPrint(gpa, "Tool error: {s}", .{@errorName(err)});
+        defer gpa.free(msg);
+        return writeToolTextResult(w, id, msg, true);
+    };
+    defer gpa.free(text_res);
+    try writeToolTextResult(w, id, text_res, false);
+}
+
+fn toolStatus(l: *ledger_mod.Ledger, gpa: Allocator, _: ?std.json.ObjectMap) ![]u8 {
+    return l.serializeJsonAlloc(gpa);
+}
+
+fn toolGatewayStatus(l: *ledger_mod.Ledger, gpa: Allocator, _: ?std.json.ObjectMap) ![]u8 {
+    var gw = try gateway_mod.Gateway.init(gpa, l.io, l.state_dir);
+    defer gw.deinit();
+    return gw.serializeJsonAlloc(gpa);
+}
+
+fn toolIntake(l: *ledger_mod.Ledger, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
+    const a = args orelse return error.InvalidArguments;
+    var res = try planner_mod.intakeRequirement(l, reqStr(a, "project_id") orelse return error.MissingProjectId, reqStr(a, "requirement") orelse return error.MissingRequirement, null);
+    defer res.deinit(gpa);
+    var out: Io.Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    try std.json.Stringify.value(.{ .project_id = res.project_id, .rationale = res.rationale, .tickets = res.created_ticket_ids.items }, .{}, &out.writer);
+    return out.toOwnedSlice();
+}
+
+fn toolCreateTicket(l: *ledger_mod.Ledger, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
+    const a = args orelse return error.InvalidArguments;
+    const pid = reqStr(a, "project_id") orelse return error.MissingProjectId;
+    const title = reqStr(a, "title") orelse return error.MissingTitle;
+    const prio: u8 = @intCast(@max(@as(i64, 0), @min(@as(i64, 3), reqInt(a, "priority") orelse 2)));
+    const t = try l.createTicket(pid, title, reqStr(a, "brief") orelse title, model.ticketKindFromString(reqStr(a, "kind") orelse "feature") orelse .feature, prio, null);
+    return std.fmt.allocPrint(gpa, "{{\"ticket_id\":\"{s}\",\"stage\":\"{s}\"}}", .{ t.id, @tagName(t.stage) });
+}
+
+fn toolTickTicket(l: *ledger_mod.Ledger, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
+    const a = args orelse return error.InvalidArguments;
+    const res = try blueprint.tickTicket(l, reqStr(a, "ticket_id") orelse return error.MissingTicketId, .{
+        .implement_cmd = reqStr(a, "implement_cmd"),
+        .verify_cmd = reqStr(a, "verify_cmd"),
+    });
+    return std.fmt.allocPrint(gpa, "{{\"ticket_id\":\"{s}\",\"previous_stage\":\"{s}\",\"new_stage\":\"{s}\",\"note\":\"{s}\"}}", .{
+        res.ticket_id, @tagName(res.previous_stage), @tagName(res.new_stage), res.note,
+    });
+}
+
+fn toolRecordResearch(l: *ledger_mod.Ledger, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
+    const a = args orelse return error.InvalidArguments;
+    const adr_dir = try std.fmt.allocPrint(gpa, "{s}/adrs", .{l.state_dir});
+    defer gpa.free(adr_dir);
+    const res = try research_mod.executeResearch(l, .{
+        .project_id = reqStr(a, "project_id") orelse return error.MissingProjectId,
+        .ticket_id = reqStr(a, "ticket_id") orelse return error.MissingTicketId,
+        .question = reqStr(a, "question") orelse return error.MissingQuestion,
+        .hypothesis = reqStr(a, "hypothesis") orelse "Verify via empirical PoC",
+        .poc_cmd = reqStr(a, "poc_cmd") orelse return error.MissingPocCmd,
+        .adr_dir = adr_dir,
+    });
+    return std.fmt.allocPrint(gpa, "{{\"record_id\":\"{s}\",\"poc_passed\":{s},\"adr_path\":\"{s}\"}}", .{ res.record_id, if (res.poc_passed) "true" else "false", res.adr_path });
+}
+
+fn toolRecordKnowledge(l: *ledger_mod.Ledger, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
+    const a = args orelse return error.InvalidArguments;
+    const k = try l.recordKnowledge(
+        reqStr(a, "project_id") orelse return error.MissingProjectId,
+        reqStr(a, "title") orelse return error.MissingTitle,
+        reqStr(a, "summary") orelse return error.MissingSummary,
+        reqStr(a, "source") orelse "mcp",
+    );
+    return std.fmt.allocPrint(gpa, "{{\"knowledge_id\":\"{s}\"}}", .{k.id});
+}
+
+fn toolIngestAlert(l: *ledger_mod.Ledger, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
+    const a = args orelse return error.InvalidArguments;
+    const fp = reqStr(a, "fingerprint") orelse return error.MissingFingerprint;
+    const res = try ops.ingestAlert(l, .{
+        .project_id = reqStr(a, "project_id") orelse return error.MissingProjectId,
+        .fingerprint = fp,
+        .release_sha = reqStr(a, "release_sha") orelse return error.MissingReleaseSha,
+        .severity = model.severityFromString(reqStr(a, "severity") orelse "p1") orelse .p1,
+        .summary = reqStr(a, "summary") orelse fp,
+    });
+    return std.fmt.allocPrint(gpa, "{{\"incident_id\":\"{s}\",\"deduplicated\":{s},\"rolled_back\":{s},\"ticket_id\":\"{s}\",\"occurrences\":{d}}}", .{
+        res.incident_id, if (res.deduplicated) "true" else "false", if (res.rolled_back) "true" else "false", res.ticket_id, res.occurrences,
+    });
+}
+
+fn toolOpenHumanGate(l: *ledger_mod.Ledger, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
+    const a = args orelse return error.InvalidArguments;
+    const g = try l.openHumanGate(
+        reqStr(a, "project_id") orelse return error.MissingProjectId,
+        reqStr(a, "ticket_id") orelse return error.MissingTicketId,
+        model.gateCategoryFromString(reqStr(a, "category") orelse "strategic_decision") orelse .strategic_decision,
+        reqStr(a, "prompt") orelse return error.MissingPrompt,
+    );
+    return std.fmt.allocPrint(gpa, "{{\"gate_id\":\"{s}\",\"status\":\"{s}\"}}", .{ g.id, @tagName(g.status) });
+}
+
+fn writeInitialize(w: *Io.Writer, id: std.json.Value) !void {
+    try w.writeAll("{\"jsonrpc\":\"2.0\",\"id\":");
+    try std.json.Stringify.value(id, .{}, w);
+    try w.writeAll(",\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"meta-factory-zig\",\"version\":\"0.2.0\"}}}");
+}
+
+fn writeToolsList(w: *Io.Writer, id: std.json.Value) !void {
+    try w.writeAll("{\"jsonrpc\":\"2.0\",\"id\":");
+    try std.json.Stringify.value(id, .{}, w);
+    try w.writeAll(
+        \\,"result":{"tools":[
+        \\{"name":"factory_status","description":"Return full Meta-Factory ledger snapshot","inputSchema":{"type":"object","properties":{}}},
+        \\{"name":"factory_gateway_status","description":"Return Unified Agent Gateway profiles and routing groups","inputSchema":{"type":"object","properties":{}}},
+        \\{"name":"factory_intake","description":"Auto-decompose natural-language requirement into atomic tickets","inputSchema":{"type":"object","required":["project_id","requirement"],"properties":{"project_id":{"type":"string"},"requirement":{"type":"string"}}}},
+        \\{"name":"factory_create_ticket","description":"Create a ticket in a managed project","inputSchema":{"type":"object","required":["project_id","title"],"properties":{"project_id":{"type":"string"},"title":{"type":"string"}}}},
+        \\{"name":"factory_tick_ticket","description":"Advance a ticket one deterministic blueprint step","inputSchema":{"type":"object","required":["ticket_id"],"properties":{"ticket_id":{"type":"string"}}}},
+        \\{"name":"factory_record_research","description":"Execute PoC command and write ADR + Knowledge","inputSchema":{"type":"object","required":["project_id","ticket_id","question","poc_cmd"],"properties":{"project_id":{"type":"string"},"ticket_id":{"type":"string"},"question":{"type":"string"},"poc_cmd":{"type":"string"}}}},
+        \\{"name":"factory_record_knowledge","description":"Persist reusable team knowledge","inputSchema":{"type":"object","required":["project_id","title","summary"],"properties":{"project_id":{"type":"string"},"title":{"type":"string"},"summary":{"type":"string"}}}},
+        \\{"name":"factory_ingest_alert","description":"Ingest prod alert with dedup and P0 rollback","inputSchema":{"type":"object","required":["project_id","fingerprint","release_sha","severity","summary"],"properties":{"project_id":{"type":"string"},"fingerprint":{"type":"string"},"release_sha":{"type":"string"},"severity":{"type":"string"},"summary":{"type":"string"}}}},
+        \\{"name":"factory_open_human_gate","description":"Escalate ticket to non-blocking Human Gate","inputSchema":{"type":"object","required":["project_id","ticket_id","category","prompt"],"properties":{"project_id":{"type":"string"},"ticket_id":{"type":"string"},"category":{"type":"string"},"prompt":{"type":"string"}}}}
+        \\]}}
+    );
+}
+
+fn reqStr(map: std.json.ObjectMap, key: []const u8) ?[]const u8 {
+    const val = map.get(key) orelse return null;
+    return if (val == .string) val.string else null;
+}
+
+fn reqInt(map: std.json.ObjectMap, key: []const u8) ?i64 {
+    const val = map.get(key) orelse return null;
+    return if (val == .integer) val.integer else null;
+}
+
+fn makeErrorAlloc(gpa: Allocator, id: ?std.json.Value, code: i32, msg: []const u8) ![]u8 {
+    var out: Io.Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    try writeJsonError(&out.writer, id, code, msg);
+    return out.toOwnedSlice();
+}
+
+fn writeToolTextResult(w: *Io.Writer, id: std.json.Value, text: []const u8, is_error: bool) !void {
+    try w.writeAll("{\"jsonrpc\":\"2.0\",\"id\":");
+    try std.json.Stringify.value(id, .{}, w);
+    try w.writeAll(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":");
+    try std.json.Stringify.value(text, .{}, w);
+    try w.print("}}],\"isError\":{s}}}}}", .{if (is_error) "true" else "false"});
+}
+
+fn writeJsonError(w: *Io.Writer, id: ?std.json.Value, code: i32, message: []const u8) !void {
+    try w.writeAll("{\"jsonrpc\":\"2.0\",\"id\":");
+    if (id) |v| try std.json.Stringify.value(v, .{}, w) else try w.writeAll("null");
+    try w.print(",\"error\":{{\"code\":{d},\"message\":", .{code});
+    try std.json.Stringify.value(message, .{}, w);
+    try w.writeAll("}}");
+}
+
+test "mcp dispatches initialize, tools/list, and tools/call via StaticStringMap" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-mcp";
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+
+    var l = try ledger_mod.Ledger.init(gpa, io, tmp_dir);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "META", .name = "Meta", .repo_path = "." });
+
+    const r1 = (try handleRpcLine(&l, gpa, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")).?;
+    defer gpa.free(r1);
+    try std.testing.expect(std.mem.indexOf(u8, r1, "meta-factory-zig") != null);
+
+    const r2 = (try handleRpcLine(&l, gpa, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}")).?;
+    defer gpa.free(r2);
+    try std.testing.expect(std.mem.indexOf(u8, r2, "factory_ingest_alert") != null);
+
+    const r3 = (try handleRpcLine(&l, gpa, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"factory_create_ticket\",\"arguments\":{\"project_id\":\"META\",\"title\":\"MCP created\"}}}")).?;
+    defer gpa.free(r3);
+    try std.testing.expect(std.mem.indexOf(u8, r3, "META-T1") != null);
+}

@@ -1,0 +1,33 @@
+#!/bin/sh
+# Mechanical matklad / TigerStyle Zig gate for Meta-Factory.
+# Structural AST rules (max function/file lines, layer DAG, else-if depth,
+# no flat file sprawl, bounded loops, no usize in model.zig, no std.debug.assert)
+# are enforced by the Zig AST compiler linter (`src/tools/lint.zig`).
+set -eu
+
+echo "[style] 1. Check canonical Zig formatting (zig fmt --check)"
+zig fmt --check build.zig src/
+
+echo "[style] 2. Check required governance documents, community skills & layered layout"
+test -f AGENTS.md
+test -f SPEC.md
+test -f INVARIANTS.md
+test -f docs/ZIG_STANDARDS.md
+test -f .agents/skills/zig-0-16/SKILL.md
+test -f .agents/skills/zig-tiger-style/SKILL.md
+test -f src/core/limits.zig
+test -f src/core/transition.zig
+test -f src/runtime/sandbox.zig
+test -f src/runtime/gateway.zig
+test -f src/engine/blueprint.zig
+test -f src/interface/cli.zig
+test -f src/tools/lint.zig
+test -f src/sim_test.zig
+
+echo "[style] 3. Verify always-on assertion density across core & engine"
+grep -q 'limits.assert' src/core/ledger.zig
+grep -q 'limits.assert' src/core/transition.zig
+grep -q 'limits.assert' src/engine/blueprint.zig
+grep -q 'limits.assert' src/engine/ops.zig
+
+echo "[style] ALL MATKLAD / TIGERSTYLE DOC & ASSERTION CHECKS PASSED!"

@@ -1,27 +1,52 @@
-pub const model = @import("model.zig");
-pub const ledger = @import("ledger.zig");
-pub const runner = @import("runner.zig");
-pub const gateway = @import("gateway.zig");
-pub const worktree = @import("worktree.zig");
-pub const research = @import("research.zig");
-pub const planner = @import("planner.zig");
-pub const blueprint = @import("blueprint.zig");
-pub const ops = @import("ops.zig");
-pub const bootstrap = @import("bootstrap.zig");
-pub const mcp = @import("mcp.zig");
-pub const http_server = @import("http_server.zig");
+/// Meta-Factory layered architecture (strict acyclic dependency direction: interface -> engine -> runtime -> core).
+pub const core = struct {
+    pub const limits = @import("core/limits.zig");
+    pub const model = @import("core/model.zig");
+    pub const transition = @import("core/transition.zig");
+    pub const ledger = @import("core/ledger.zig");
+};
+
+pub const runtime = struct {
+    pub const runner = @import("runtime/runner.zig");
+    pub const worktree = @import("runtime/worktree.zig");
+    pub const sandbox = @import("runtime/sandbox.zig");
+    pub const gateway = @import("runtime/gateway.zig");
+};
+
+pub const engine = struct {
+    pub const research = @import("engine/research.zig");
+    pub const planner = @import("engine/planner.zig");
+    pub const ops = @import("engine/ops.zig");
+    pub const blueprint = @import("engine/blueprint.zig");
+    pub const scheduler = @import("engine/scheduler.zig");
+    pub const bootstrap = @import("engine/bootstrap.zig");
+};
+
+pub const interface = struct {
+    pub const args = @import("interface/args.zig");
+    pub const cli = @import("interface/cli.zig");
+    pub const http_server = @import("interface/http_server.zig");
+    pub const mcp = @import("interface/mcp.zig");
+};
 
 test {
-    _ = model;
-    _ = ledger;
-    _ = runner;
-    _ = gateway;
-    _ = worktree;
-    _ = research;
-    _ = planner;
-    _ = blueprint;
-    _ = ops;
-    _ = bootstrap;
-    _ = mcp;
-    _ = http_server;
+    _ = core.limits;
+    _ = core.model;
+    _ = core.transition;
+    _ = core.ledger;
+    _ = runtime.runner;
+    _ = runtime.worktree;
+    _ = runtime.sandbox;
+    _ = runtime.gateway;
+    _ = engine.research;
+    _ = engine.planner;
+    _ = engine.ops;
+    _ = engine.blueprint;
+    _ = engine.scheduler;
+    _ = engine.bootstrap;
+    _ = interface.args;
+    _ = interface.cli;
+    _ = interface.http_server;
+    _ = interface.mcp;
+    _ = @import("sim_test.zig");
 }

@@ -1,0 +1,145 @@
+const std = @import("std");
+const Io = std.Io;
+const limits = @import("core/limits.zig");
+const model = @import("core/model.zig");
+const ledger_mod = @import("core/ledger.zig");
+const blueprint = @import("engine/blueprint.zig");
+const ops = @import("engine/ops.zig");
+
+// matklad / TigerStyle Seeded Deterministic Simulation Test (DST):
+// Drives randomized interleavings of ticket creation, verification failures,
+// retry-breaker -> Research-to-Unblock, budget-breaker -> Human Gate,
+// alert storms, P0 rollbacks, and gate resolutions under a fixed PRNG seed.
+// Any failure prints the exact seed for 100% deterministic replay.
+test "deterministic simulation preserves all factory invariants across randomized interleavings" {
+    const seed: u64 = 0xFACC_7012_2026_0001;
+    var prng = std.Random.DefaultPrng.init(seed);
+    const rand = prng.random();
+
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-dst";
+    const adr_dir = ".factory/test-dst/adrs";
+
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+
+    var l = try ledger_mod.Ledger.init(gpa, io, tmp_dir);
+    defer l.deinit();
+
+    _ = try l.registerProject(.{
+        .id = "SIM",
+        .name = "DST Simulated Service",
+        .repo_path = ".",
+        .budget_cents = 50_000,
+        .active_sha = "sim-sha-0",
+        .previous_good_sha = "sim-sha-base",
+        .gitops_deploy_cmd = "true",
+        .gitops_rollback_cmd = "true",
+        .blueprint = .{
+            .max_verify_retries = 2,
+            .max_research_rounds = 2,
+            .default_ticket_budget_cents = 250,
+        },
+    });
+
+    // Seed 6 tickets with varying budgets (including 1 zero-budget ticket to trigger budget gate)
+    for (0..6) |idx| {
+        const title = try std.fmt.allocPrint(gpa, "DST ticket #{d}", .{idx + 1});
+        defer gpa.free(title);
+        const budget: u64 = if (idx == 5) 0 else 250;
+        _ = try l.createTicket("SIM", title, "Simulated workload", .feature, @intCast(idx % 3), budget);
+    }
+
+    // Run 120 deterministic randomized events
+    const total_events: u32 = 120;
+    for (0..total_events) |step_idx| {
+        const action = rand.intRangeAtMost(u8, 0, 9);
+
+        if (action <= 6) {
+            // Advance a runnable ticket with randomized pass/fail verification outcomes
+            if (blueprint.pickNextRunnable(&l, "SIM")) |t| {
+                const tid = t.id;
+                const prev = t.stage;
+                const verify_passes = rand.intRangeAtMost(u8, 0, 2) != 0; // 66% pass, 33% fail
+                const sha = try std.fmt.allocPrint(gpa, "sim-sha-{d}", .{step_idx + 1});
+                defer gpa.free(sha);
+
+                const res = try blueprint.tickTicket(&l, tid, .{
+                    .implement_cmd = "true",
+                    .verify_cmd = if (verify_passes) "true" else "false",
+                    .review_cmd = "true",
+                    .holdout_cmd = "true",
+                    .research_poc_cmd = "true",
+                    .release_cmd = "true",
+                    .adr_dir = adr_dir,
+                    .candidate_sha_override = sha,
+                });
+
+                // Paired invariant check: every transition must be strictly legal!
+                limits.assertFmt(
+                    blueprint.isLegalTransition(prev, res.new_stage),
+                    "seed=0x{x} step={d} illegal transition {s} -> {s}",
+                    .{ seed, step_idx, @tagName(prev), @tagName(res.new_stage) },
+                );
+            }
+        } else if (action == 7 or action == 8) {
+            // Inject randomized alert storm (same fingerprint repeated to verify dedup + P0 rollback)
+            const cur_sha = try gpa.dupe(u8, l.findProject("SIM").?.active_sha);
+            defer gpa.free(cur_sha);
+            const prev_good = try gpa.dupe(u8, l.findProject("SIM").?.previous_good_sha);
+            defer gpa.free(prev_good);
+
+            const fp = if (rand.boolean()) "dst_err_alpha" else "dst_err_beta";
+            const sev: model.Severity = if (rand.intRangeAtMost(u8, 0, 3) == 0) .p0 else .p1;
+
+            const r = try ops.ingestAlert(&l, .{
+                .project_id = "SIM",
+                .fingerprint = fp,
+                .release_sha = cur_sha,
+                .severity = sev,
+                .summary = "Simulated production anomaly",
+            });
+
+            // Invariant: if P0 rolled back, active_sha MUST immediately equal previous_good_sha
+            if (!r.deduplicated and r.rolled_back) {
+                limits.assertFmt(
+                    std.mem.eql(u8, l.findProject("SIM").?.active_sha, prev_good),
+                    "seed=0x{x} P0 rollback failed to restore previous_good_sha",
+                    .{seed},
+                );
+            }
+        } else {
+            // Randomly approve any pending human gate with extra budget
+            for (l.gates.items) |g| {
+                if (g.status == .pending) {
+                    _ = try l.resolveHumanGate(g.id, true, "DST founder approved", 300);
+                    break;
+                }
+            }
+        }
+    }
+
+    // Global post-simulation invariants:
+    // 1. No duplicate open incidents for the same (project, fingerprint, release_sha)
+    for (l.incidents.items, 0..) |inc_a, i| {
+        if (inc_a.status == .resolved) continue;
+        for (l.incidents.items[i + 1 ..]) |inc_b| {
+            if (inc_b.status == .resolved) continue;
+            const dup = std.mem.eql(u8, inc_a.project_id, inc_b.project_id) and
+                std.mem.eql(u8, inc_a.fingerprint, inc_b.fingerprint) and
+                std.mem.eql(u8, inc_a.release_sha, inc_b.release_sha);
+            limits.assertFmt(!dup, "seed=0x{x} duplicate open incident detected: {s}", .{ seed, inc_a.fingerprint });
+        }
+    }
+
+    // 2. Bounded counts never exceed global limits
+    limits.assert(l.projects.items.len <= limits.max_projects);
+    limits.assert(l.tickets.items.len <= limits.max_tickets);
+    // 3. Simulation made real progress (at least 1 ticket converged to live)
+    var live_count: u32 = 0;
+    for (l.tickets.items) |t| {
+        if (t.stage == .live) live_count += 1;
+    }
+    try std.testing.expect(live_count >= 1);
+}

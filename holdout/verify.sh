@@ -7,10 +7,15 @@ BIN="${FACTORY_BIN:-./zig-out/bin/factory}"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/factory-holdout.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-echo "[holdout] 1. Verify required living docs & binary"
+echo "[holdout] 1. Verify required living docs, AST architectural lint & binary"
 test -x "$BIN"
 test -f SPEC.md
 test -f INVARIANTS.md
+test -f src/tools/lint.zig
+sh tools/check_zig_style.sh
+if [ -x ./zig-out/bin/arch-lint ]; then
+  ./zig-out/bin/arch-lint
+fi
 
 echo "[holdout] 2. Run live self-bootstrap against isolated ledger"
 "$BIN" --state-dir "$WORK_DIR/state" bootstrap > "$WORK_DIR/bootstrap.log"

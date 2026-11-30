@@ -1,0 +1,20 @@
+name: Meta-Factory CI & Architectural Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.16.0
+      - name: Build, AST Architectural Lint, TigerStyle & Unit/DST Tests
+        run: zig build && zig build check
+      - name: External Black-Box Holdout Verification
+        run: ./holdout/verify.sh

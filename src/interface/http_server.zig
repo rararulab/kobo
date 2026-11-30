@@ -1,0 +1,328 @@
+const std = @import("std");
+const Io = std.Io;
+const http = std.http;
+const Allocator = std.mem.Allocator;
+const limits = @import("../core/limits.zig");
+const model = @import("../core/model.zig");
+const ledger_mod = @import("../core/ledger.zig");
+const gateway_mod = @import("../runtime/gateway.zig");
+const planner_mod = @import("../engine/planner.zig");
+const ops = @import("../engine/ops.zig");
+
+pub const RouteResponse = struct {
+    status: http.Status,
+    content_type: []const u8,
+    body: []u8,
+
+    pub fn deinit(self: *RouteResponse, gpa: Allocator) void {
+        gpa.free(self.body);
+    }
+};
+
+const RouteFn = *const fn (l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) anyerror!RouteResponse;
+
+const Route = struct {
+    method: http.Method,
+    path: []const u8,
+    mutating: bool = false,
+    handler: RouteFn,
+};
+
+/// Declarative HTTP Control Plane routing table (zero `if/else if` route chains).
+const routes = [_]Route{
+    .{ .method = .GET, .path = "/healthz", .handler = handleHealthz },
+    .{ .method = .GET, .path = "/metrics", .handler = handleMetrics },
+    .{ .method = .GET, .path = "/api/v1/state", .handler = handleState },
+    .{ .method = .GET, .path = "/api/v1/gateway", .handler = handleGateway },
+    .{ .method = .GET, .path = "/", .handler = handleMobileUi },
+    .{ .method = .POST, .path = "/api/v1/intake", .mutating = true, .handler = handleIntake },
+    .{ .method = .POST, .path = "/api/v1/tickets", .mutating = true, .handler = handleCreateTicket },
+    .{ .method = .POST, .path = "/api/v1/ops/alerts", .mutating = true, .handler = handleOpsAlert },
+    .{ .method = .POST, .path = "/api/v1/gates/resolve", .mutating = true, .handler = handleGateResolve },
+};
+
+pub fn serve(l: *ledger_mod.Ledger, host: []const u8, port: u16) !void {
+    const addr = try Io.net.IpAddress.parse(host, port);
+    var tcp_server = try addr.listen(l.io, .{ .reuse_address = true });
+    defer tcp_server.deinit(l.io);
+
+    std.debug.print("Meta-Factory Control Plane listening on http://{s}:{d}\n", .{ host, port });
+
+    while (true) { // unbounded: daemon loop
+        const stream = tcp_server.accept(l.io) catch |err| {
+            std.debug.print("accept error: {s}\n", .{@errorName(err)});
+            continue;
+        };
+        defer stream.close(l.io);
+        handleConnection(l, stream) catch |err| {
+            std.debug.print("connection error: {s}\n", .{@errorName(err)});
+        };
+    }
+}
+
+fn handleConnection(l: *ledger_mod.Ledger, stream: Io.net.Stream) !void {
+    var in_buf: [16 * 1024]u8 = undefined;
+    var out_buf: [16 * 1024]u8 = undefined;
+    var net_reader = stream.reader(l.io, &in_buf);
+    var net_writer = stream.writer(l.io, &out_buf);
+
+    var http_server = http.Server.init(&net_reader.interface, &net_writer.interface);
+    var req = http_server.receiveHead() catch return;
+
+    const method = req.head.method;
+    const target_copy = try l.gpa.dupe(u8, req.head.target);
+    defer l.gpa.free(target_copy);
+
+    var auth_header_copy: ?[]u8 = null;
+    defer if (auth_header_copy) |a| l.gpa.free(a);
+    var it = req.iterateHeaders();
+    while (it.next()) |hdr| {
+        if (std.ascii.eqlIgnoreCase(hdr.name, "authorization")) {
+            auth_header_copy = try l.gpa.dupe(u8, hdr.value);
+            break;
+        }
+    }
+
+    var body_buf: std.ArrayList(u8) = .empty;
+    defer body_buf.deinit(l.gpa);
+    if (method == .POST or method == .PUT) {
+        var read_buf: [8192]u8 = undefined;
+        const body_reader = req.readerExpectContinue(&read_buf) catch return;
+        var chunk: [4096]u8 = undefined;
+        while (body_buf.items.len < limits.max_http_body_bytes) {
+            const n = body_reader.readSliceShort(&chunk) catch break;
+            if (n == 0) break;
+            try body_buf.appendSlice(l.gpa, chunk[0..n]);
+        }
+    }
+
+    const expected_token: ?[]const u8 = if (std.c.getenv("FACTORY_API_TOKEN")) |p| std.mem.span(p) else null;
+    var resp = try routeRequestWithAuth(l, l.gpa, method, target_copy, body_buf.items, auth_header_copy, expected_token);
+    defer resp.deinit(l.gpa);
+
+    try req.respond(resp.body, .{
+        .status = resp.status,
+        .keep_alive = false,
+        .extra_headers = &.{
+            .{ .name = "content-type", .value = resp.content_type },
+            .{ .name = "x-meta-factory", .value = "zig-0.16" },
+        },
+    });
+}
+
+pub fn routeRequest(l: *ledger_mod.Ledger, gpa: Allocator, method: http.Method, target: []const u8, body: []const u8) !RouteResponse {
+    return routeRequestWithAuth(l, gpa, method, target, body, null, null);
+}
+
+pub fn routeRequestWithAuth(
+    l: *ledger_mod.Ledger,
+    gpa: Allocator,
+    method: http.Method,
+    target: []const u8,
+    body: []const u8,
+    auth_header: ?[]const u8,
+    expected_token: ?[]const u8,
+) !RouteResponse {
+    for (routes) |r| {
+        if (r.method != method or !std.mem.eql(u8, r.path, target)) continue;
+        if (r.mutating and !isAuthorized(auth_header, expected_token)) {
+            return jsonResponse(gpa, .unauthorized, "{\"error\":\"unauthorized\"}\n");
+        }
+        return r.handler(l, gpa, body);
+    }
+    return jsonResponse(gpa, .not_found, "{\"error\":\"not found\"}\n");
+}
+
+fn isAuthorized(auth_header: ?[]const u8, expected_token: ?[]const u8) bool {
+    const token = expected_token orelse return true;
+    if (token.len == 0) return true;
+    const hdr = auth_header orelse return false;
+    if (!std.mem.startsWith(u8, hdr, "Bearer ")) return false;
+    return std.mem.eql(u8, hdr[7..], token);
+}
+
+fn jsonResponse(gpa: Allocator, status: http.Status, body: []const u8) !RouteResponse {
+    return .{ .status = status, .content_type = "application/json", .body = try gpa.dupe(u8, body) };
+}
+
+fn handleHealthz(_: *ledger_mod.Ledger, gpa: Allocator, _: []const u8) !RouteResponse {
+    return jsonResponse(gpa, .ok, "{\"status\":\"ok\",\"service\":\"meta-factory\"}\n");
+}
+
+fn handleMetrics(l: *ledger_mod.Ledger, gpa: Allocator, _: []const u8) !RouteResponse {
+    var pending_gates: usize = 0;
+    for (l.gates.items) |g| if (g.status == .pending) {
+        pending_gates += 1;
+    };
+    var open_incidents: usize = 0;
+    for (l.incidents.items) |inc| if (inc.status != .resolved) {
+        open_incidents += 1;
+    };
+    const metrics = try std.fmt.allocPrint(gpa,
+        \\# TYPE factory_projects_total gauge
+        \\factory_projects_total {d}
+        \\# TYPE factory_tickets_total gauge
+        \\factory_tickets_total {d}
+        \\# TYPE factory_gates_pending gauge
+        \\factory_gates_pending {d}
+        \\# TYPE factory_incidents_open gauge
+        \\factory_incidents_open {d}
+        \\# TYPE factory_releases_total counter
+        \\factory_releases_total {d}
+        \\# TYPE factory_research_total counter
+        \\factory_research_total {d}
+        \\
+    , .{ l.projects.items.len, l.tickets.items.len, pending_gates, open_incidents, l.releases.items.len, l.research.items.len });
+    return .{ .status = .ok, .content_type = "text/plain; version=0.0.4", .body = metrics };
+}
+
+fn handleState(l: *ledger_mod.Ledger, gpa: Allocator, _: []const u8) !RouteResponse {
+    return .{ .status = .ok, .content_type = "application/json", .body = try l.serializeJsonAlloc(gpa) };
+}
+
+fn handleGateway(l: *ledger_mod.Ledger, gpa: Allocator, _: []const u8) !RouteResponse {
+    var gw = try gateway_mod.Gateway.init(gpa, l.io, l.state_dir);
+    defer gw.deinit();
+    return .{ .status = .ok, .content_type = "application/json", .body = try gw.serializeJsonAlloc(gpa) };
+}
+
+fn handleIntake(l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) !RouteResponse {
+    const IntakeReq = struct { project_id: []const u8, requirement: []const u8 };
+    var parsed = std.json.parseFromSlice(IntakeReq, gpa, body, .{ .ignore_unknown_fields = true }) catch {
+        return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid intake json\"}\n");
+    };
+    defer parsed.deinit();
+
+    var plan_res = planner_mod.intakeRequirement(l, parsed.value.project_id, parsed.value.requirement, null) catch |err| {
+        const msg = try std.fmt.allocPrint(gpa, "{{\"error\":\"{s}\"}}\n", .{@errorName(err)});
+        return .{ .status = .bad_request, .content_type = "application/json", .body = msg };
+    };
+    defer plan_res.deinit(gpa);
+
+    var out: Io.Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    try std.json.Stringify.value(.{
+        .project_id = plan_res.project_id,
+        .winner_profile = plan_res.winner_profile,
+        .rationale = plan_res.rationale,
+        .tickets = plan_res.created_ticket_ids.items,
+    }, .{}, &out.writer);
+    try out.writer.writeByte('\n');
+    return .{ .status = .created, .content_type = "application/json", .body = try out.toOwnedSlice() };
+}
+
+fn handleCreateTicket(l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) !RouteResponse {
+    const CreateReq = struct {
+        project_id: []const u8,
+        title: []const u8,
+        brief: []const u8 = "",
+        kind: []const u8 = "feature",
+        priority: u8 = 2,
+        budget_cents: ?u64 = null,
+    };
+    var parsed = std.json.parseFromSlice(CreateReq, gpa, body, .{ .ignore_unknown_fields = true }) catch {
+        return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid json\"}\n");
+    };
+    defer parsed.deinit();
+
+    const v = parsed.value;
+    const t = l.createTicket(v.project_id, v.title, if (v.brief.len > 0) v.brief else v.title, model.ticketKindFromString(v.kind) orelse .feature, v.priority, v.budget_cents) catch {
+        return jsonResponse(gpa, .not_found, "{\"error\":\"project not found\"}\n");
+    };
+    const resp = try std.fmt.allocPrint(gpa, "{{\"ticket_id\":\"{s}\",\"stage\":\"{s}\"}}\n", .{ t.id, @tagName(t.stage) });
+    return .{ .status = .created, .content_type = "application/json", .body = resp };
+}
+
+fn handleOpsAlert(l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) !RouteResponse {
+    const AlertReq = struct { project_id: []const u8, fingerprint: []const u8, release_sha: []const u8, severity: []const u8 = "p1", summary: []const u8 };
+    var parsed = std.json.parseFromSlice(AlertReq, gpa, body, .{ .ignore_unknown_fields = true }) catch {
+        return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid alert json\"}\n");
+    };
+    defer parsed.deinit();
+
+    const a = parsed.value;
+    const res = ops.ingestAlert(l, .{
+        .project_id = a.project_id,
+        .fingerprint = a.fingerprint,
+        .release_sha = a.release_sha,
+        .severity = model.severityFromString(a.severity) orelse .p1,
+        .summary = a.summary,
+    }) catch return jsonResponse(gpa, .not_found, "{\"error\":\"project not found\"}\n");
+
+    const resp = try std.fmt.allocPrint(gpa, "{{\"incident_id\":\"{s}\",\"deduplicated\":{s},\"rolled_back\":{s},\"ticket_id\":\"{s}\",\"occurrences\":{d}}}\n", .{
+        res.incident_id, if (res.deduplicated) "true" else "false", if (res.rolled_back) "true" else "false", res.ticket_id, res.occurrences,
+    });
+    return .{ .status = .ok, .content_type = "application/json", .body = resp };
+}
+
+fn handleGateResolve(l: *ledger_mod.Ledger, gpa: Allocator, body: []const u8) !RouteResponse {
+    const ResolveReq = struct { gate_id: []const u8, approve: bool, note: []const u8 = "Resolved via API", extra_budget_cents: u64 = 0 };
+    var parsed = std.json.parseFromSlice(ResolveReq, gpa, body, .{ .ignore_unknown_fields = true }) catch {
+        return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid gate json\"}\n");
+    };
+    defer parsed.deinit();
+
+    const r = parsed.value;
+    const g = l.resolveHumanGate(r.gate_id, r.approve, r.note, r.extra_budget_cents) catch {
+        return jsonResponse(gpa, .not_found, "{\"error\":\"gate not found or already resolved\"}\n");
+    };
+    const resp = try std.fmt.allocPrint(gpa, "{{\"gate_id\":\"{s}\",\"status\":\"{s}\"}}\n", .{ g.id, @tagName(g.status) });
+    return .{ .status = .ok, .content_type = "application/json", .body = resp };
+}
+
+fn handleMobileUi(l: *ledger_mod.Ledger, gpa: Allocator, _: []const u8) !RouteResponse {
+    var out: Io.Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    const w = &out.writer;
+    try w.writeAll(
+        \\<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        \\<title>Meta-Factory OPC Control Plane</title>
+        \\<style>body{font-family:-apple-system,system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;background:#0b0d12;color:#e8ecf1}.card{background:#151923;border:1px solid #262c3d;border-radius:12px;padding:14px;margin:10px 0}.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#232a3b;color:#9cc2ff}button{background:#2d6cdf;color:#fff;border:none;border-radius:8px;padding:8px 12px;margin-right:8px;cursor:pointer}button.reject{background:#a93232}</style></head><body>
+        \\<h1>Meta-Factory Control Plane</h1>
+        \\<p>API: <code>/api/v1/state</code> | <code>/api/v1/gateway</code> | <code>/api/v1/intake</code> | <code>/healthz</code> | <code>/metrics</code></p>
+        \\<h2>Ask Factory Agent</h2><div class="card"><input id="req_pid" value="META" style="width:90px;padding:6px;background:#0b0d12;color:#fff;border:1px solid #333;border-radius:6px"/> <input id="req_text" placeholder="Drop an idea..." style="width:65%;padding:6px;background:#0b0d12;color:#fff;border:1px solid #333;border-radius:6px"/> <button onclick="submitIntake()">Ask</button></div>
+        \\<h2>Pending Human Gates</h2>
+    );
+    var any_pending = false;
+    for (l.gates.items) |g| {
+        if (g.status != .pending) continue;
+        any_pending = true;
+        try w.print("<div class=\"card\"><span class=\"badge\">{s}</span> <strong>{s}</strong> ({s}/{s})<p>{s}</p><button onclick=\"resolveGate('{s}',true)\">Approve (+500c)</button><button class=\"reject\" onclick=\"resolveGate('{s}',false)\">Reject</button></div>", .{
+            @tagName(g.category), g.id, g.project_id, g.ticket_id, g.prompt, g.id, g.id,
+        });
+    }
+    if (!any_pending) try w.writeAll("<div class=\"card\">All clear — no pending human decisions.</div>");
+    try w.writeAll("<h2>Projects</h2>");
+    for (l.projects.items) |p| {
+        try w.print("<div class=\"card\"><strong>{s}</strong> — {s}<br>Active: <code>{s}</code> | Budget: {d}/{d}c</div>", .{ p.id, p.name, p.active_sha, p.spent_cents, p.budget_cents });
+    }
+    try w.writeAll("<script>async function submitIntake(){const pid=document.getElementById('req_pid').value,req=document.getElementById('req_text').value;if(!req)return;await fetch('/api/v1/intake',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({project_id:pid,requirement:req})});location.reload();}async function resolveGate(id,approve){await fetch('/api/v1/gates/resolve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({gate_id:id,approve,note:approve?'Approved':'Rejected',extra_budget_cents:approve?500:0})});location.reload();}</script></body></html>");
+    return .{ .status = .ok, .content_type = "text/html; charset=utf-8", .body = try out.toOwnedSlice() };
+}
+
+test "http router serves routes and enforces optional Bearer auth on mutating endpoints" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-http";
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+
+    var l = try ledger_mod.Ledger.init(gpa, io, tmp_dir);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "META", .name = "Meta", .repo_path = ".", .active_sha = "sha-2", .previous_good_sha = "sha-1" });
+
+    var h = try routeRequest(&l, gpa, .GET, "/healthz", "");
+    defer h.deinit(gpa);
+    try std.testing.expectEqual(http.Status.ok, h.status);
+
+    // Mutating endpoint rejects missing/wrong token when expected_token is configured
+    var unauth = try routeRequestWithAuth(&l, gpa, .POST, "/api/v1/ops/alerts", "{}", "Bearer wrong", "secret-123");
+    defer unauth.deinit(gpa);
+    try std.testing.expectEqual(http.Status.unauthorized, unauth.status);
+
+    // Valid Bearer token succeeds and triggers P0 rollback
+    var auth_ok = try routeRequestWithAuth(&l, gpa, .POST, "/api/v1/ops/alerts", "{\"project_id\":\"META\",\"fingerprint\":\"oom\",\"release_sha\":\"sha-2\",\"severity\":\"p0\",\"summary\":\"OOM\"}", "Bearer secret-123", "secret-123");
+    defer auth_ok.deinit(gpa);
+    try std.testing.expectEqual(http.Status.ok, auth_ok.status);
+    try std.testing.expect(std.mem.indexOf(u8, auth_ok.body, "\"rolled_back\":true") != null);
+}

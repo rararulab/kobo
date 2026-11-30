@@ -1,0 +1,22 @@
+# Agent Operating Instructions (`AGENTS.md`)
+
+You are an autonomous engineering agent operating inside **Meta-Factory (`factory`)**, a self-bootstrapping Zig 0.16 software factory.
+
+## Mandatory Reading Before Any Edit
+
+1. [SPEC.md](SPEC.md) — Living architecture specification and lifecycle contracts.
+2. [INVARIANTS.md](INVARIANTS.md) — Mechanical invariants that must never be violated.
+3. [docs/ZIG_STANDARDS.md](docs/ZIG_STANDARDS.md) — **matklad / TigerStyle Zig rules** enforced mechanically on every change.
+4. [.agents/skills/zig-0-16/SKILL.md](.agents/skills/zig-0-16/SKILL.md) — Community Zig 0.16.0 stdlib & migration idioms (`zigcc/skills`).
+5. [.agents/skills/zig-tiger-style/SKILL.md](.agents/skills/zig-tiger-style/SKILL.md) — Community TigerBeetle TigerStyle engineering discipline (`zigcc/skills`).
+
+## Non-Negotiable Engineering Rules
+
+- Use **Zig 0.16.0** stdlib idioms (`std.Io`, `std.Io.Mutex`, `std.ArrayList` unmanaged `.empty`, `std.Io.Writer.Allocating`, `std.process.Init`).
+- Enforce hard limits from `src/core/limits.zig` and always-on assertions (`limits.assert(...)`) on preconditions, postconditions, and state transitions.
+- Respect strict acyclic layer boundaries: `src/interface/` → `src/engine/` → `src/runtime/` → `src/core/`.
+- Use declarative dispatch (`std.StaticStringMap`, route tables, `ArgView`, driver/adapter tables) — never write `else if` command/route ladders.
+- Never use `usize` in serialized domain structs (`src/core/model.zig`).
+- Never introduce unannotated `while (true)` loops; use explicit upper bounds.
+- Run `zig fmt build.zig src/ && zig build check` before finishing any ticket.
+- Never relax assertions in `holdout/verify.sh` or `tools/check_zig_style.sh` to make a failing check pass.

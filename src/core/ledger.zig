@@ -1,6 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const limits = @import("limits.zig");
 const model = @import("model.zig");
 
 pub const Ledger = struct {
@@ -250,6 +251,8 @@ pub const Ledger = struct {
     }
 
     pub fn registerProject(self: *Ledger, input: model.Project) !*model.Project {
+        limits.assert(input.id.len > 0);
+        limits.assert(input.budget_cents <= limits.max_budget_cents);
         if (self.findProject(input.id)) |existing| {
             existing.name = try self.dupeStr(input.name);
             existing.repo_path = try self.dupeStr(input.repo_path);
@@ -281,6 +284,7 @@ pub const Ledger = struct {
             .blueprint = input.blueprint,
             .created_at = self.nowUnix(),
         };
+        limits.assert(self.projects.items.len < limits.max_projects);
         try self.projects.append(self.gpa, p);
         try self.appendEvent("project.registered", "system", p.id, p.id, p.name);
         try self.save();
@@ -296,6 +300,9 @@ pub const Ledger = struct {
         priority: u8,
         budget_cents_override: ?u64,
     ) !*model.Ticket {
+        limits.assert(project_id.len > 0);
+        limits.assert(title.len > 0);
+        limits.assert(self.tickets.items.len < limits.max_tickets);
         const proj = self.findProjectConst(project_id) orelse return error.ProjectNotFound;
         const id = try self.fmtStr("{s}-T{d}", .{ proj.id, self.next_ticket_num });
         self.next_ticket_num += 1;
