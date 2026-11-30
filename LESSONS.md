@@ -75,3 +75,8 @@ Inspired by `yetone/magpie`'s autonomous engineering loop: Meta-Factory code is 
 - **Why**: Calling `gh pr checks --watch` right after `gh pr create` fails with `no checks reported on the branch` during the 2–10s window before GitHub Actions registers the workflow run, wasting an entire retry cycle.
 - **Mechanical Guard (Graduated)**: `tools/pr_release.sh` polls `gh pr checks` up to 36s for checks to register before invoking `gh pr checks --watch`.
 - **Seen**: 1× (Caught supervising `META-T2` PR #6; fixed in `tools/pr_release.sh`).
+
+### 15. Approving a `compliance_security` Human Gate must authorize the ticket's protected-path edits
+- **Why**: `resolveHumanGate` resumed `waiting_human` tickets back to `implementing` without changing `ticket.kind`, causing `.feature` tickets that legitimately edit `tools/` or `.github/workflows/` (`META-T3`, `META-T5`) to re-trigger the exact same tamper guard in an infinite loop even after founder approval.
+- **Mechanical Guard (Graduated)**: `Ledger.resolveHumanGate` promotes approved `.compliance_security` gates on non-bootstrap tickets to `kind = .maintenance`, granting explicit founder authorization for protected governance/CI paths.
+- **Seen**: 1× (Caught supervising `META-T3` / `META-T5`; fixed & unit-tested in `src/core/ledger.zig`).

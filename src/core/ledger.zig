@@ -416,6 +416,9 @@ pub const Ledger = struct {
             if (approve) {
                 t.research_rounds = 0;
                 t.verify_retries = 0;
+                if (gate.category == .compliance_security and t.kind != .bootstrap) {
+                    t.kind = .maintenance;
+                }
             }
             t.next_step = try self.fmtStr("Human Gate {s} {s}: {s}", .{ gate.id, if (approve) "approved" else "rejected", note });
             t.updated_at = self.clock_unix;
@@ -461,4 +464,10 @@ test "Sans-I/O in-memory ledger serializes, reloads, and resolves gates with zer
     try l2.loadSnapshotBytes(bytes);
     try std.testing.expectEqual(@as(usize, 1), l2.projects.items.len);
     try std.testing.expectEqual(@as(u64, 700), l2.findTicket("META-T1").?.budget_cents);
+
+    const feat = try l2.createTicket("META", "Add CD workflow", "Edit .github/workflows", .feature, 1, 200);
+    const sec_gate = try l2.openHumanGate("META", feat.id, .compliance_security, "Protected path edit");
+    _ = try l2.resolveHumanGate(sec_gate.id, true, "Founder authorized protected path", 0);
+    try std.testing.expectEqual(model.TicketKind.maintenance, l2.findTicket(feat.id).?.kind);
+    try std.testing.expectEqual(@TypeOf(l2.findTicket(feat.id).?.stage).implementing, l2.findTicket(feat.id).?.stage);
 }
