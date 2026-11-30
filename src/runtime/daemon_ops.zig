@@ -29,6 +29,7 @@ pub const RestartResult = enum {
 
 pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !RestartResult {
     limits.assert(cfg.service_label.len > 0);
+    limits.assert(std.mem.indexOfScalar(u8, cfg.service_label, '/') == null);
     limits.assert(cfg.healthz_url.len > 0);
     limits.assert(cfg.healthz_timeout_secs > 0);
     limits.assert(cfg.healthz_timeout_secs <= limits.max_healthz_timeout_secs);
@@ -43,6 +44,7 @@ pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !RestartRe
 
 pub fn kickstartOnly(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
     limits.assert(cfg.service_label.len > 0);
+    limits.assert(std.mem.indexOfScalar(u8, cfg.service_label, '/') == null);
     if (!cfg.enabled) return false;
     if (!(try isInstalled(gpa, io, cfg))) return false;
     return kickstart(gpa, io, cfg);
@@ -340,8 +342,14 @@ test "runCommandOk handles large stdout output without stream limit failures" {
         "printf '0123456789abcdef0123456789abcdef\\n'; i=$((i + 1)); done";
     try std.testing.expect(runCommandOk(io, &.{ "/bin/sh", "-c", verbose_cmd }));
     try std.testing.expect(!runCommandOk(io, &.{ "/bin/sh", "-c", verbose_cmd ++ "; exit 1" }));
-    try std.testing.expectEqual(@as(u8, 0), try runCommandExitCode(io, &.{ "/bin/sh", "-c", "exit 0" }));
-    try std.testing.expectEqual(@as(u8, 113), try runCommandExitCode(io, &.{ "/bin/sh", "-c", "exit 113" }));
+    try std.testing.expectEqual(
+        @as(u8, 0),
+        try runCommandExitCode(io, &.{ "/bin/sh", "-c", "exit 0" }),
+    );
+    try std.testing.expectEqual(
+        @as(u8, 113),
+        try runCommandExitCode(io, &.{ "/bin/sh", "-c", "exit 113" }),
+    );
     try std.testing.expectError(
         error.FileNotFound,
         runCommandExitCode(io, &.{"/nonexistent-kobo-launchctl-binary"}),
