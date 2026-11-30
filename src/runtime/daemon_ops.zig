@@ -43,9 +43,24 @@ pub fn isValidUid(uid: []const u8) bool {
     return true;
 }
 
+pub fn isValidHttpUrl(url: []const u8) bool {
+    const rest = stripHttpScheme(url) orelse return false;
+    if (rest.len == 0 or rest[0] == '/' or rest[0] == ':') return false;
+    for (url) |ch| {
+        if (!std.ascii.isPrint(ch) or std.ascii.isWhitespace(ch)) return false;
+    }
+    return true;
+}
+
+fn stripHttpScheme(url: []const u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, url, "http://")) return url["http://".len..];
+    if (std.mem.startsWith(u8, url, "https://")) return url["https://".len..];
+    return null;
+}
+
 pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !RestartResult {
     limits.assert(isValidServiceLabel(cfg.service_label));
-    limits.assert(cfg.healthz_url.len > 0);
+    limits.assert(isValidHttpUrl(cfg.healthz_url));
     limits.assert(cfg.healthz_timeout_secs > 0);
     limits.assert(cfg.healthz_timeout_secs <= limits.max_healthz_timeout_secs);
     limits.assert(cfg.healthz_poll_ms > 0);
@@ -126,7 +141,8 @@ fn waitForHealthz(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
         const elapsed_ns = Io.Timestamp.now(io, .awake).nanoseconds - start_ns;
         if (elapsed_ns >= budget_ns) return false;
 
-        const sleep_ns = @min(budget_ns - elapsed_ns, poll_ns);
+        const clamped_elapsed = @max(elapsed_ns, 0);
+        const sleep_ns = @min(budget_ns - clamped_elapsed, poll_ns);
         if (sleep_ns > 0) {
             Io.sleep(io, Io.Duration.fromNanoseconds(sleep_ns), .awake) catch return false;
         }
@@ -135,7 +151,7 @@ fn waitForHealthz(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
 }
 
 fn probeHealthzOnce(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
-    limits.assert(cfg.healthz_url.len > 0);
+    limits.assert(isValidHttpUrl(cfg.healthz_url));
     if (cfg.healthz_probe_cmd) |cmd| {
         return runCommandOk(io, &.{ "/bin/sh", "-c", cmd });
     }
@@ -233,6 +249,16 @@ test "formatLaunchdTargetAlloc builds macOS gui domain target" {
     try std.testing.expect(!isValidUid(""));
     try std.testing.expect(!isValidUid("501a"));
     try std.testing.expect(!isValidUid("501/evil"));
+    try std.testing.expect(isValidHttpUrl(default_api_healthz_url));
+    try std.testing.expect(isValidHttpUrl("https://kobo.crownni.com/healthz"));
+    try std.testing.expect(isValidHttpUrl("http://[::1]:8787/healthz"));
+    try std.testing.expect(!isValidHttpUrl(""));
+    try std.testing.expect(!isValidHttpUrl("http://"));
+    try std.testing.expect(!isValidHttpUrl("http:///healthz"));
+    try std.testing.expect(!isValidHttpUrl("http://:8787/healthz"));
+    try std.testing.expect(!isValidHttpUrl("file:///etc/passwd"));
+    try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:8787/healthz bad"));
+    try std.testing.expect(!isValidHttpUrl("http://127.0.0.1:8787/\x7f"));
     try std.testing.expect(isHttpStatus200("200"));
     try std.testing.expect(isHttpStatus200(" 200\r\n"));
     try std.testing.expect(!isHttpStatus200("503"));

@@ -36,12 +36,12 @@ if [ "$TIMEOUT_SECS" -lt 1 ] || [ "$TIMEOUT_SECS" -gt 60 ]; then
   exit 2
 fi
 
-if ! (LC_ALL=C; case "$SERVICE_LABEL" in ''|*[![:graph:]]*|*/*) exit 1 ;; *) exit 0 ;; esac); then
+if ! LC_ALL=C /bin/sh -c 'case "$1" in ""|*[![:graph:]]*|*/*) exit 1 ;; *) exit 0 ;; esac' _ "$SERVICE_LABEL"; then
   echo "[kobo-api] ERROR: --service must be a valid non-empty ASCII launchd label (got '${SERVICE_LABEL}')" >&2
   exit 2
 fi
-if [ -z "$HEALTHZ_URL" ]; then
-  echo "[kobo-api] ERROR: --healthz-url must be non-empty" >&2
+if ! LC_ALL=C /bin/sh -c 'case "$1" in http://[!/:]*|https://[!/:]*) case "$1" in *[![:graph:]]*) exit 1 ;; *) exit 0 ;; esac ;; *) exit 1 ;; esac' _ "$HEALTHZ_URL"; then
+  echo "[kobo-api] ERROR: --healthz-url must be a valid ASCII http(s) URL (got '${HEALTHZ_URL}')" >&2
   exit 2
 fi
 
@@ -72,6 +72,11 @@ if [ "$PRINT_RC" -eq 113 ] || [ "$PRINT_RC" -eq 112 ]; then
 fi
 if [ "$PRINT_RC" -ne 0 ]; then
   echo "[kobo-api] ERROR: /bin/launchctl print ${TARGET} failed with exit ${PRINT_RC}." >&2
+  exit 1
+fi
+
+if ! command -v curl >/dev/null 2>&1; then
+  echo "[kobo-api] ERROR: curl is unavailable; cannot verify ${HEALTHZ_URL}." >&2
   exit 1
 fi
 
