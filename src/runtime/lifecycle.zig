@@ -139,6 +139,15 @@ pub fn unfreezeUpgradeState(gpa: Allocator, io: Io, state_dir: []const u8) !void
     try saveUpgradeState(gpa, io, state_dir, m.toState(owned.state.last_good_sha, owned.state.last_attempt_sha));
 }
 
+pub fn resolveHeadSha(gpa: Allocator, io: Io, repo_path: []const u8) ![]u8 {
+    const raw = try runner.gitHeadSha(gpa, io, repo_path);
+    if (std.mem.eql(u8, raw, "0000000000000000000000000000000000000000")) {
+        gpa.free(raw);
+        return gpa.dupe(u8, "");
+    }
+    return raw;
+}
+
 pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutcome {
     var owned = try loadUpgradeState(gpa, io, opts.state_dir);
     defer owned.deinit();
@@ -154,6 +163,18 @@ pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutc
     errdefer gpa.free(prev_path);
     const next_path = try std.fmt.allocPrint(gpa, "{s}/kobo.next", .{bin_dir});
     defer gpa.free(next_path);
+
+    if (self_upgrade.shouldSkipForVerifiedSha(owned.state, opts.candidate_sha)) {
+        return makeUpgradeOutcome(
+            gpa,
+            false,
+            false,
+            m,
+            live_path,
+            prev_path,
+            self_upgrade.skip_verified_head_note,
+        );
+    }
 
     if (m.step(.begin) == .emit_freeze_alert) {
         return makeUpgradeOutcome(gpa, false, false, m, live_path, prev_path, "Self-evolution frozen; run 'kobo self-upgrade --unfreeze' after review");
@@ -350,4 +371,32 @@ test "runtime lifecycle runs self-bootstrap and materializes Zig Quality Pack pa
         else => false,
     };
     try std.testing.expect(ok);
+}
+
+test "runtime runSelfUpgrade skips rebuild and canary when candidate_sha matches last_good_sha" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const state_dir = ".factory/test-self-upgrade-dedup";
+    Io.Dir.cwd().deleteTree(io, state_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, state_dir) catch {};
+
+    try saveUpgradeState(gpa, io, state_dir, .{
+        .upgrades_succeeded = 1,
+        .last_good_sha = "abcdef1234567890",
+        .last_attempt_sha = "abcdef1234567890",
+    });
+
+    var out = try runSelfUpgrade(gpa, io, .{
+        .state_dir = state_dir,
+        .build_cmd = "false",
+        .canary_cmd = "false",
+        .candidate_sha = "abcdef1234567890",
+    });
+    defer out.deinit(gpa);
+
+    try std.testing.expect(!out.promoted);
+    try std.testing.expect(!out.rolled_back);
+    try std.testing.expect(!out.frozen);
+    try std.testing.expectEqual(@as(u32, 0), out.consecutive_failures);
+    try std.testing.expectEqualStrings(self_upgrade.skip_verified_head_note, out.note);
 }

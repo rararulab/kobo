@@ -3,6 +3,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const model = @import("../core/model.zig");
 const blueprint = @import("../engine/blueprint.zig");
+const gh_engine = @import("../engine/github.zig");
 const research_mod = @import("../engine/research.zig");
 const planner_mod = @import("../engine/planner.zig");
 const ops_mod = @import("../engine/ops.zig");
@@ -11,6 +12,7 @@ const runner = @import("runner.zig");
 const worktree_mod = @import("worktree.zig");
 const sandbox_mod = @import("sandbox.zig");
 const gateway_mod = @import("gateway.zig");
+const github_io = @import("github_io.zig");
 const holdout_io = @import("holdout_io.zig");
 
 /// Imperative Runtime Driver: executes `StepAction`s emitted by Sans-I/O `src/engine/`
@@ -25,6 +27,7 @@ pub const StepHooks = struct {
     adr_dir: []const u8 = "docs/adr",
     step_cost_cents: u64 = 10,
     candidate_sha_override: ?[]const u8 = null,
+    github_repo_slug: ?[]const u8 = null,
     use_worktree: bool = false,
     sandbox_policy: sandbox_mod.SandboxPolicy = .{ .backend = .none },
     ledger_mutex: ?*Io.Mutex = null,
@@ -107,6 +110,7 @@ pub fn tickTicket(store: *store_mod.Store, ticket_id: []const u8, hooks: StepHoo
 
     if (action == .completed) {
         try store.save();
+        emitGitHubLifecycleFeedback(store, ticket_id, action.completed, hooks);
         return action.completed;
     }
 
@@ -118,15 +122,46 @@ pub fn tickTicket(store: *store_mod.Store, ticket_id: []const u8, hooks: StepHoo
     const pid = try store.gpa.dupe(u8, p.id);
     defer store.gpa.free(pid);
 
-    return switch (action) {
-        .run_research => |r| execResearchStep(store, r, hooks),
-        .run_implement => |imp| execImplementStep(store, pid, repo_path, state_dir, imp.ticket_id, imp.title, imp.prompt, imp.seq, hooks),
-        .run_verify => |v| execVerifyStep(store, repo_path, state_dir, v.ticket_id, hooks.verify_cmd orelse v.verify_cmd, v.seq, hooks),
-        .run_review => |rev| execReviewStep(store, repo_path, state_dir, rev.ticket_id, rev.kind, rev.prompt, rev.seq, hooks),
-        .run_holdout => |h| execHoldoutStep(store, pid, repo_path, state_dir, h.ticket_id, h.kind, hooks.holdout_cmd orelse h.holdout_cmd, h.seq, hooks),
-        .run_release => |rel| execReleaseStep(store, repo_path, state_dir, rel.ticket_id, hooks.release_cmd orelse rel.deploy_cmd, rel.seq, hooks),
+    const res = switch (action) {
+        .run_research => |r| try execResearchStep(store, r, hooks),
+        .run_implement => |imp| try execImplementStep(store, pid, repo_path, state_dir, imp.ticket_id, imp.title, imp.prompt, imp.seq, hooks),
+        .run_verify => |v| try execVerifyStep(store, repo_path, state_dir, v.ticket_id, hooks.verify_cmd orelse v.verify_cmd, v.seq, hooks),
+        .run_review => |rev| try execReviewStep(store, repo_path, state_dir, rev.ticket_id, rev.kind, rev.prompt, rev.seq, hooks),
+        .run_holdout => |h| try execHoldoutStep(store, pid, repo_path, state_dir, h.ticket_id, h.kind, hooks.holdout_cmd orelse h.holdout_cmd, h.seq, hooks),
+        .run_release => |rel| try execReleaseStep(store, repo_path, state_dir, rel.ticket_id, hooks.release_cmd orelse rel.deploy_cmd, rel.seq, hooks),
         .completed => unreachable,
     };
+    emitGitHubLifecycleFeedback(store, ticket_id, res, hooks);
+    return res;
+}
+
+fn emitGitHubLifecycleFeedback(
+    store: *store_mod.Store,
+    ticket_id: []const u8,
+    res: blueprint.TickResult,
+    hooks: StepHooks,
+) void {
+    const ticket = store.ledger.findTicket(ticket_id) orelse return;
+    var update = (gh_engine.planStageLifecycleUpdate(
+        store.gpa,
+        ticket,
+        res.previous_stage,
+        res.new_stage,
+        res.note,
+    ) catch return) orelse return;
+    defer update.deinit(store.gpa);
+
+    const unlock = ScopedUnlock.enter(hooks.ledger_mutex, store.io);
+    defer unlock.exit();
+    github_io.updateIssueLifecycle(
+        store.gpa,
+        store.io,
+        hooks.github_repo_slug,
+        update.issue_num,
+        update.add_label,
+        update.remove_label,
+        update.comment_body,
+    );
 }
 
 fn execResearchStep(store: *store_mod.Store, r: anytype, hooks: StepHooks) !blueprint.TickResult {

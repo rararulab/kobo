@@ -287,11 +287,12 @@ pub fn buildMacosSeatbeltProfile(gpa: Allocator, sandbox_root: []const u8, allow
         \\  (subpath "/private/var/folders")
         \\  (subpath "/dev")
         \\  (subpath "{s}/.cache/zig")
+        \\  (subpath "{s}/.bun")
         \\  (subpath "{s}/.gemini")
         \\  (subpath "{s}/.codex"))
         \\{s}
         \\
-    , .{ hide_rule, sandbox_root, home_str, home_str, home_str, net_rule });
+    , .{ hide_rule, sandbox_root, home_str, home_str, home_str, home_str, net_rule });
 }
 
 pub fn renderK8sJobManifest(gpa: Allocator, ticket_id: []const u8, policy: SandboxPolicy) ![]u8 {
@@ -384,4 +385,11 @@ test "sandbox driver isolates workspace and renders hardened K8s Job" {
     const k8s_yaml = try renderK8sJobManifest(gpa, "META-T42", .{});
     defer gpa.free(k8s_yaml);
     try std.testing.expect(std.mem.indexOf(u8, k8s_yaml, "name: factory-meta-t42") != null);
+
+    const sb_profile = try buildMacosSeatbeltProfile(gpa, "/tmp/sbx", true, null, "/Users/tester");
+    defer gpa.free(sb_profile);
+    try std.testing.expect(std.mem.indexOf(u8, sb_profile, "(subpath \"/Users/tester/.cache/zig\")") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sb_profile, "(subpath \"/Users/tester/.bun\")") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sb_profile, "(subpath \"/Users/tester/.gemini\")") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sb_profile, "(subpath \"/Users/tester/.codex\")") != null);
 }

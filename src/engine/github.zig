@@ -39,9 +39,31 @@ pub const PrReleasePlan = struct {
     }
 };
 
+pub const label_auto = "kobo:auto";
+pub const label_in_progress = "kobo:in-progress";
+pub const label_pr_open = "kobo:pr-open";
+pub const label_done = "kobo:done";
+pub const label_blocked = "kobo:blocked";
+
 pub const KindPriority = struct {
     kind: model.TicketKind,
     priority: u8,
+};
+
+pub const LabelTransition = struct {
+    add_label: []const u8,
+    remove_label: []const u8,
+};
+
+pub const IssueLifecycleUpdate = struct {
+    issue_num: u64,
+    add_label: []const u8,
+    remove_label: []const u8,
+    comment_body: []u8,
+
+    pub fn deinit(self: *IssueLifecycleUpdate, gpa: Allocator) void {
+        gpa.free(self.comment_body);
+    }
 };
 
 pub fn extractIssueNumber(text: []const u8) ?u64 {
@@ -51,6 +73,139 @@ pub fn extractIssueNumber(text: []const u8) ?u64 {
     const end_rel = std.mem.indexOfScalar(u8, text[digits_start..], ']') orelse return null;
     if (end_rel == 0) return null;
     return std.fmt.parseInt(u64, text[digits_start .. digits_start + end_rel], 10) catch null;
+}
+
+pub fn ticketIssueNumber(ticket: *const model.Ticket) ?u64 {
+    return extractIssueNumber(ticket.title) orelse extractIssueNumber(ticket.brief);
+}
+
+/// Pure Magpie-style label state machine for GitHub Issues:
+/// `kobo:auto` -> `kobo:in-progress` -> `kobo:pr-open` -> `kobo:done` / `kobo:blocked`.
+/// Returns null for internal transitions or same-stage no-ops to avoid comment spam.
+pub fn decideStageLabels(
+    previous_stage: model.Stage,
+    new_stage: model.Stage,
+) ?LabelTransition {
+    if (previous_stage == new_stage) return null;
+    return switch (new_stage) {
+        .implementing, .researching => if (previous_stage == .queued)
+            .{ .add_label = label_in_progress, .remove_label = label_auto }
+        else
+            null,
+        .releasing => if (previous_stage == .holdout)
+            .{ .add_label = label_pr_open, .remove_label = label_in_progress }
+        else
+            null,
+        .live => .{ .add_label = label_done, .remove_label = label_pr_open },
+        .waiting_human, .failed => .{
+            .add_label = label_blocked,
+            .remove_label = if (previous_stage == .queued) label_auto else label_in_progress,
+        },
+        .queued, .verifying, .reviewing, .holdout, .cancelled => null,
+    };
+}
+
+pub fn planStageLifecycleUpdate(
+    gpa: Allocator,
+    ticket: *const model.Ticket,
+    previous_stage: model.Stage,
+    new_stage: model.Stage,
+    note: []const u8,
+) !?IssueLifecycleUpdate {
+    const issue_num = ticketIssueNumber(ticket) orelse return null;
+    if (issue_num == 0) return null;
+    const labels = decideStageLabels(previous_stage, new_stage) orelse return null;
+    limits.assert(labels.add_label.len > 0);
+    limits.assert(issue_num > 0);
+
+    const detail = formatStageComment(gpa, ticket, previous_stage, new_stage, note);
+    const comment_body = try detail;
+    return .{
+        .issue_num = issue_num,
+        .add_label = labels.add_label,
+        .remove_label = labels.remove_label,
+        .comment_body = comment_body,
+    };
+}
+
+fn formatStageComment(
+    gpa: Allocator,
+    ticket: *const model.Ticket,
+    previous_stage: model.Stage,
+    new_stage: model.Stage,
+    note: []const u8,
+) ![]u8 {
+    const sha_display = if (ticket.candidate_sha.len > 0) ticket.candidate_sha else "HEAD";
+    return switch (new_stage) {
+        .implementing, .researching => std.fmt.allocPrint(
+            gpa,
+            "[kobo] Picked up `{s}` (`{s}` -> `{s}`): {s}",
+            .{ ticket.id, @tagName(previous_stage), @tagName(new_stage), note },
+        ),
+        .releasing => std.fmt.allocPrint(
+            gpa,
+            "[kobo] `{s}` passed verification, review, and holdout on `{s}`; opening PR.",
+            .{ ticket.id, sha_display },
+        ),
+        .live => std.fmt.allocPrint(
+            gpa,
+            "[kobo] `{s}` is live (`{s}`): {s}",
+            .{ ticket.id, sha_display, note },
+        ),
+        .waiting_human, .failed => blk: {
+            const reason = if (ticket.last_error.len > 0) ticket.last_error else note;
+            break :blk std.fmt.allocPrint(
+                gpa,
+                "[kobo] `{s}` blocked (`{s}`): {s}",
+                .{ ticket.id, @tagName(new_stage), reason },
+            );
+        },
+        else => unreachable,
+    };
+}
+
+pub fn planPrOpenedUpdate(
+    gpa: Allocator,
+    ticket: *const model.Ticket,
+    pr_url: []const u8,
+) !?IssueLifecycleUpdate {
+    const issue_num = ticketIssueNumber(ticket) orelse return null;
+    if (issue_num == 0) return null;
+    limits.assert(issue_num > 0);
+    const sha_display = if (ticket.candidate_sha.len > 0) ticket.candidate_sha else "HEAD";
+    const body = try std.fmt.allocPrint(
+        gpa,
+        "[kobo] PR opened for `{s}` (`{s}`): {s}",
+        .{ ticket.id, sha_display, pr_url },
+    );
+    return .{
+        .issue_num = issue_num,
+        .add_label = label_pr_open,
+        .remove_label = label_in_progress,
+        .comment_body = body,
+    };
+}
+
+pub fn planPrMergedUpdate(
+    gpa: Allocator,
+    ticket: *const model.Ticket,
+    pr_url: []const u8,
+) !?IssueLifecycleUpdate {
+    const issue_num = ticketIssueNumber(ticket) orelse return null;
+    if (issue_num == 0) return null;
+    limits.assert(issue_num > 0);
+    const sha_display = if (ticket.candidate_sha.len > 0) ticket.candidate_sha else "HEAD";
+    const body = try std.fmt.allocPrint(
+        gpa,
+        "[kobo] PR merged for `{s}` (`{s}`): {s}",
+        .{ ticket.id, sha_display, pr_url },
+    );
+    return .{
+        .issue_num = issue_num,
+        .add_label = label_done,
+        .remove_label = label_pr_open,
+        .comment_body = body,
+    };
 }
 
 pub fn hasIngestedIssue(l: *const ledger_mod.Ledger, project_id: []const u8, issue_num: u64) bool {
@@ -122,7 +277,7 @@ pub fn buildPrPlan(gpa: Allocator, ticket: *const model.Ticket, base_branch: []c
     const title = try std.fmt.allocPrint(gpa, "kobo({s}): {s}", .{ ticket.id, ticket.title });
     errdefer gpa.free(title);
 
-    const closes = extractIssueNumber(ticket.title) orelse extractIssueNumber(ticket.brief);
+    const closes = ticketIssueNumber(ticket);
     const closes_line = if (closes) |n|
         try std.fmt.allocPrint(gpa, "\nCloses #{d}\n", .{n})
     else
@@ -202,4 +357,75 @@ test "Sans-I/O github engine ingests labeled issues idempotently and builds pinn
     // Unpinned SHA must be rejected fail-closed.
     t.reviewed_sha = try l.dupeStr("stale0000");
     try std.testing.expectError(error.UnpinnedReviewedSha, buildPrPlan(gpa, t, "main"));
+}
+
+test "Sans-I/O github lifecycle plans Magpie labels and comments for GH tickets only" {
+    const gpa = std.testing.allocator;
+    const gh_ticket: model.Ticket = .{
+        .id = "META-T3",
+        .project_id = "META",
+        .title = "[GH#4] Magpie issue lifecycle",
+        .brief = "GitHub Issue #4",
+        .candidate_sha = "abc1234567",
+        .last_error = "Budget cap exceeded",
+    };
+
+    // Picked up: queued -> implementing transitions kobo:auto -> kobo:in-progress.
+    var pickup = (try planStageLifecycleUpdate(gpa, &gh_ticket, .queued, .implementing, "Dequeued")).?;
+    defer pickup.deinit(gpa);
+    try std.testing.expectEqual(@as(u64, 4), pickup.issue_num);
+    try std.testing.expectEqualStrings(label_in_progress, pickup.add_label);
+    try std.testing.expectEqualStrings(label_auto, pickup.remove_label);
+    try std.testing.expect(std.mem.indexOf(u8, pickup.comment_body, "META-T3") != null);
+
+    // Internal transitions and same-stage no-ops emit nothing.
+    try std.testing.expect(try planStageLifecycleUpdate(gpa, &gh_ticket, .implementing, .verifying, "ok") == null);
+    try std.testing.expect(try planStageLifecycleUpdate(gpa, &gh_ticket, .verifying, .implementing, "retry") == null);
+    try std.testing.expect(try planStageLifecycleUpdate(gpa, &gh_ticket, .waiting_human, .waiting_human, "noop") == null);
+
+    // Holdout -> releasing transitions kobo:in-progress -> kobo:pr-open.
+    var pr_stage = (try planStageLifecycleUpdate(gpa, &gh_ticket, .holdout, .releasing, "Holdout passed")).?;
+    defer pr_stage.deinit(gpa);
+    try std.testing.expectEqualStrings(label_pr_open, pr_stage.add_label);
+    try std.testing.expectEqualStrings(label_in_progress, pr_stage.remove_label);
+    try std.testing.expect(std.mem.indexOf(u8, pr_stage.comment_body, "abc1234567") != null);
+
+    // Releasing -> live transitions kobo:pr-open -> kobo:done.
+    var live = (try planStageLifecycleUpdate(gpa, &gh_ticket, .releasing, .live, "Merged")).?;
+    defer live.deinit(gpa);
+    try std.testing.expectEqualStrings(label_done, live.add_label);
+    try std.testing.expectEqualStrings(label_pr_open, live.remove_label);
+
+    // Blocked / waiting_human transitions to kobo:blocked.
+    var blocked = (try planStageLifecycleUpdate(gpa, &gh_ticket, .implementing, .waiting_human, "Gate opened")).?;
+    defer blocked.deinit(gpa);
+    try std.testing.expectEqualStrings(label_blocked, blocked.add_label);
+    try std.testing.expectEqualStrings(label_in_progress, blocked.remove_label);
+    try std.testing.expect(std.mem.indexOf(u8, blocked.comment_body, "Budget cap exceeded") != null);
+
+    var queued_blocked = (try planStageLifecycleUpdate(gpa, &gh_ticket, .queued, .waiting_human, "Budget")).?;
+    defer queued_blocked.deinit(gpa);
+    try std.testing.expectEqualStrings(label_blocked, queued_blocked.add_label);
+    try std.testing.expectEqualStrings(label_auto, queued_blocked.remove_label);
+
+    // Explicit PR opened / merged helpers carry the PR URL.
+    var pr_open = (try planPrOpenedUpdate(gpa, &gh_ticket, "https://github.com/rararulab/kobo/pull/9")).?;
+    defer pr_open.deinit(gpa);
+    try std.testing.expectEqualStrings(label_pr_open, pr_open.add_label);
+    try std.testing.expect(std.mem.indexOf(u8, pr_open.comment_body, "pull/9") != null);
+
+    var pr_merged = (try planPrMergedUpdate(gpa, &gh_ticket, "https://github.com/rararulab/kobo/pull/9")).?;
+    defer pr_merged.deinit(gpa);
+    try std.testing.expectEqualStrings(label_done, pr_merged.add_label);
+    try std.testing.expectEqualStrings(label_pr_open, pr_merged.remove_label);
+
+    // Non-GitHub local tickets must never emit issue updates.
+    const local_ticket: model.Ticket = .{
+        .id = "META-T99",
+        .project_id = "META",
+        .title = "Local refactor without issue tag",
+        .brief = "No GH marker",
+    };
+    try std.testing.expect(try planStageLifecycleUpdate(gpa, &local_ticket, .queued, .implementing, "Dequeued") == null);
+    try std.testing.expect(try planPrOpenedUpdate(gpa, &local_ticket, "https://example.com/pr/1") == null);
 }

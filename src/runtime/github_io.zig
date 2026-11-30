@@ -1,6 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const limits = @import("../core/limits.zig");
 const gh_engine = @import("../engine/github.zig");
 const store_mod = @import("store.zig");
 
@@ -83,6 +84,12 @@ pub fn publishTicketPr(
     };
     defer store.gpa.free(pr_url);
     try store.ledger.appendEvent("github.pr_opened", "github-io", proj.id, ticket.id, pr_url);
+    applyPlannedLifecycleUpdate(
+        store.gpa,
+        store.io,
+        opts.repo_slug,
+        gh_engine.planPrOpenedUpdate(store.gpa, ticket, pr_url) catch null,
+    );
 
     var ci_green = true;
     if (opts.watch_ci) {
@@ -99,6 +106,12 @@ pub fn publishTicketPr(
         if (merged) {
             _ = runInDirOk(store.gpa, store.io, proj.repo_path, &.{ "git", "pull", "--ff-only", "origin", plan.base_branch });
             try store.ledger.appendEvent("github.pr_merged", "github-io", proj.id, ticket.id, plan.head_sha);
+            applyPlannedLifecycleUpdate(
+                store.gpa,
+                store.io,
+                opts.repo_slug,
+                gh_engine.planPrMergedUpdate(store.gpa, ticket, pr_url) catch null,
+            );
         }
     }
     try store.save();
@@ -153,6 +166,79 @@ fn mergePrPinned(gpa: Allocator, io: Io, cwd: []const u8, plan: *const gh_engine
     }) catch return false;
     if (repo_slug) |s| if (s.len > 0) argv.appendSlice(gpa, &.{ "-R", s }) catch return false;
     return runInDirOk(gpa, io, cwd, argv.items);
+}
+
+/// Best-effort GitHub Issue label transition & progress comment via `gh`.
+/// Non-fatal when offline, unauthenticated, or when `gh` is unavailable.
+pub fn updateIssueLifecycle(
+    gpa: Allocator,
+    io: Io,
+    repo_slug: ?[]const u8,
+    issue_num: u64,
+    add_label: ?[]const u8,
+    remove_label: ?[]const u8,
+    comment_body: ?[]const u8,
+) void {
+    limits.assert(issue_num > 0);
+    var num_buf: [32]u8 = undefined;
+    const issue_str = std.fmt.bufPrint(&num_buf, "{d}", .{issue_num}) catch return;
+
+    const has_add = if (add_label) |lbl| lbl.len > 0 else false;
+    const has_remove = if (remove_label) |lbl| lbl.len > 0 else false;
+    if (has_add or has_remove) {
+        var edit_argv: std.ArrayList([]const u8) = .empty;
+        defer edit_argv.deinit(gpa);
+        edit_argv.appendSlice(gpa, &.{ "gh", "issue", "edit", issue_str }) catch return;
+        if (add_label) |lbl| {
+            if (lbl.len > 0) edit_argv.appendSlice(gpa, &.{ "--add-label", lbl }) catch return;
+        }
+        if (remove_label) |lbl| {
+            if (lbl.len > 0) edit_argv.appendSlice(gpa, &.{ "--remove-label", lbl }) catch return;
+        }
+        if (repo_slug) |slug| {
+            if (slug.len > 0) edit_argv.appendSlice(gpa, &.{ "-R", slug }) catch return;
+        }
+        runBestEffort(gpa, io, edit_argv.items);
+    }
+
+    if (comment_body) |body| {
+        if (body.len > 0) {
+            var comment_argv: std.ArrayList([]const u8) = .empty;
+            defer comment_argv.deinit(gpa);
+            comment_argv.appendSlice(gpa, &.{
+                "gh", "issue", "comment", issue_str, "--body", body,
+            }) catch return;
+            if (repo_slug) |slug| {
+                if (slug.len > 0) comment_argv.appendSlice(gpa, &.{ "-R", slug }) catch return;
+            }
+            runBestEffort(gpa, io, comment_argv.items);
+        }
+    }
+}
+
+fn applyPlannedLifecycleUpdate(
+    gpa: Allocator,
+    io: Io,
+    repo_slug: ?[]const u8,
+    update_opt: ?gh_engine.IssueLifecycleUpdate,
+) void {
+    var upd = update_opt orelse return;
+    defer upd.deinit(gpa);
+    updateIssueLifecycle(
+        gpa,
+        io,
+        repo_slug,
+        upd.issue_num,
+        upd.add_label,
+        upd.remove_label,
+        upd.comment_body,
+    );
+}
+
+fn runBestEffort(gpa: Allocator, io: Io, argv: []const []const u8) void {
+    const res = std.process.run(gpa, io, .{ .argv = argv }) catch return;
+    gpa.free(res.stdout);
+    gpa.free(res.stderr);
 }
 
 fn runInDirOk(gpa: Allocator, io: Io, cwd: []const u8, argv: []const []const u8) bool {

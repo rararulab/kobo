@@ -6,6 +6,7 @@ const limits = @import("../core/limits.zig");
 /// ZERO `std.Io`, ZERO `std.fs`, ZERO `std.process`, ZERO file paths.
 /// Concrete binary build/copy/canary execution lives in `src/runtime/driver.zig`.
 pub const max_consecutive_failures: u32 = 2;
+pub const skip_verified_head_note = "Already running verified HEAD; skipped self-upgrade";
 
 pub const UpgradePhase = enum {
     idle,
@@ -124,6 +125,15 @@ pub const SelfUpgradeMachine = struct {
     }
 };
 
+/// Returns true when `candidate_sha` matches an already-verified `last_good_sha`
+/// and self-evolution is not frozen, avoiding redundant rebuilds on unchanged HEAD.
+pub fn shouldSkipForVerifiedSha(state: UpgradeState, candidate_sha: []const u8) bool {
+    if (state.frozen) return false;
+    if (candidate_sha.len == 0) return false;
+    if (state.last_good_sha.len == 0) return false;
+    return std.mem.eql(u8, candidate_sha, state.last_good_sha);
+}
+
 /// Magpie Fail-Closed lesson: corrupt JSON state freezes self-evolution rather than allowing blind edits.
 pub fn parseStateFailClosed(arena_alloc: Allocator, raw: []const u8) UpgradeState {
     if (raw.len == 0) return .{};
@@ -196,4 +206,23 @@ test "Sans-I/O SelfUpgradeMachine enforces freeze breaker and fail-closed state 
     defer arena.deinit();
     const corrupt = parseStateFailClosed(arena.allocator(), "{not-json");
     try std.testing.expect(corrupt.frozen);
+}
+
+test "Sans-I/O self_upgrade skips rebuild only when candidate_sha matches unfrozen last_good_sha" {
+    const verified: UpgradeState = .{ .last_good_sha = "deadbeef0123456789" };
+    try std.testing.expect(shouldSkipForVerifiedSha(verified, "deadbeef0123456789"));
+    try std.testing.expect(!shouldSkipForVerifiedSha(verified, ""));
+    try std.testing.expect(!shouldSkipForVerifiedSha(verified, "newcommit987654321"));
+
+    const initial: UpgradeState = .{};
+    try std.testing.expect(!shouldSkipForVerifiedSha(initial, ""));
+    try std.testing.expect(!shouldSkipForVerifiedSha(initial, "deadbeef0123456789"));
+
+    // Fail-closed: frozen state must emit freeze alert instead of silently skipping.
+    const frozen_state: UpgradeState = .{
+        .frozen = true,
+        .consecutive_failures = max_consecutive_failures,
+        .last_good_sha = "deadbeef0123456789",
+    };
+    try std.testing.expect(!shouldSkipForVerifiedSha(frozen_state, "deadbeef0123456789"));
 }
