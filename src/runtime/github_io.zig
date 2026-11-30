@@ -245,7 +245,7 @@ fn runIssueEdit(
 fn ensureRepoLabelBestEffort(gpa: Allocator, io: Io, repo_slug: ?[]const u8, label: []const u8) void {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
-    argv.appendSlice(gpa, &.{ "gh", "label", "create", label, "--force" }) catch return;
+    argv.appendSlice(gpa, &.{ "gh", "label", "create", label }) catch return;
     if (repo_slug) |slug| {
         if (slug.len > 0) argv.appendSlice(gpa, &.{ "-R", slug }) catch return;
     }
