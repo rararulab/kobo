@@ -72,8 +72,16 @@ pub fn backendFromString(s: []const u8) ?SandboxBackend {
 }
 
 pub fn resolveBackend(gpa: Allocator, io: Io, requested: SandboxBackend) SandboxBackend {
-    if (requested != .auto) return requested;
-    if (probeCommand(gpa, io, &.{ "docker", "info", "--format", "{{.ServerVersion}}" })) return .docker;
+    return resolveBackendForPolicy(gpa, io, .{ .backend = requested });
+}
+
+pub fn resolveBackendForPolicy(gpa: Allocator, io: Io, policy: SandboxPolicy) SandboxBackend {
+    if (policy.backend != .auto) return policy.backend;
+    if (probeCommand(gpa, io, &.{ "docker", "info", "--format", "{{.ServerVersion}}" }) and
+        probeCommand(gpa, io, &.{ "docker", "image", "inspect", policy.docker_image }))
+    {
+        return .docker;
+    }
     if (builtin.os.tag == .macos and probeCommand(gpa, io, &.{ "/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true" })) {
         return .seatbelt;
     }
@@ -109,7 +117,7 @@ pub fn provision(
 
     const workspace_dir = try std.fmt.allocPrint(gpa, "{s}/workspace", .{root_dir});
     errdefer gpa.free(workspace_dir);
-    const effective = resolveBackend(gpa, io, policy.backend);
+    const effective = resolveBackendForPolicy(gpa, io, policy);
 
     if (Io.Dir.cwd().access(io, workspace_dir, .{})) |_| {
         return .{ .ticket_id = try gpa.dupe(u8, ticket_id), .root_dir = root_dir, .workspace_dir = workspace_dir, .effective_backend = effective, .isolated_clone = true };
