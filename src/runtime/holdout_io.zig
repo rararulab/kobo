@@ -133,6 +133,7 @@ pub fn runExternalHoldouts(
         const sub_run_id = try std.fmt.allocPrint(gpa, "{s}-ext-{d}", .{ run_id, executed });
         defer gpa.free(sub_run_id);
 
+        // Clear FACTORY_API_TOKEN so ephemeral holdout servers stay isolated from host auth secrets.
         const env = [_]runner.EnvKV{
             .{ .key = "FACTORY_WORKSPACE", .value = workspace_dir },
             .{ .key = "FACTORY_PROJECT_ID", .value = project_id },
@@ -201,6 +202,7 @@ pub fn verifyRedGreenOnBase(
 
     const rg_run_id = try std.fmt.allocPrint(gpa, "{s}-base-red", .{run_id});
     defer gpa.free(rg_run_id);
+    // Clear FACTORY_API_TOKEN so base Red-Green holdouts do not inherit host tunnel credentials.
     const rg_env = [_]runner.EnvKV{.{ .key = "FACTORY_API_TOKEN", .value = "" }};
     var base_out = try runner.runArgv(gpa, io, &.{ "/bin/sh", ticket_script }, base_dir, state_dir, rg_run_id, "red-green-base", &rg_env);
     defer base_out.deinit(gpa);

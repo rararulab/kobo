@@ -451,8 +451,14 @@ fn cmdGate(ctx: *Context, argv: args_mod.ArgView) !void {
     }
     if (argv.items.len >= 4 and std.mem.eql(u8, argv.items[0], "resolve")) {
         const flags = args_mod.ArgView.init(argv.items[4..]);
-        const g = try ctx.store.ledger.resolveHumanGate(argv.items[1], std.mem.eql(u8, argv.items[2], "approve"), argv.items[3], flags.intOr(u64, "--budget", 0));
-        try ctx.store.save();
+        const g = try driver.resolveHumanGate(
+            ctx.store,
+            argv.items[1],
+            std.mem.eql(u8, argv.items[2], "approve"),
+            argv.items[3],
+            flags.intOr(u64, "--budget", 0),
+            flags.str("--repo"),
+        );
         return ctx.out.print("Resolved {s} -> {s}\n", .{ g.id, @tagName(g.status) });
     }
     try ctx.out.writeAll("Usage: kobo gate list | kobo gate resolve <gate_id> <approve|reject> <note> [--budget <cents>]\n");

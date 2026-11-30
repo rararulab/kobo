@@ -155,11 +155,18 @@ fn emitGitHubLifecycleFeedback(
     ) catch return) orelse return;
     defer update.deinit(store.gpa);
 
+    const repo_path_opt: ?[]u8 = if (store.ledger.findProjectConst(ticket.project_id)) |proj|
+        store.gpa.dupe(u8, proj.repo_path) catch null
+    else
+        null;
+    defer if (repo_path_opt) |p| store.gpa.free(p);
+
     const unlock = ScopedUnlock.enter(hooks.ledger_mutex, store.io);
     defer unlock.exit();
-    github_io.updateIssueLifecycle(
+    github_io.updateIssueLifecycleInDir(
         store.gpa,
         store.io,
+        repo_path_opt,
         hooks.github_repo_slug,
         update.issue_num,
         update.add_label,
@@ -299,6 +306,8 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
         var env = try ExecEnv.prepare(store.gpa, store.io, repo_path, state_dir, tid, hooks);
         defer env.deinit(store.gpa);
 
+        // Clear FACTORY_API_TOKEN so ephemeral holdout `kobo serve` checks run unauthenticated
+        // even when the host environment exports a production control-plane token.
         const holdout_env = [_]runner.EnvKV{.{ .key = "FACTORY_API_TOKEN", .value = "" }};
         const repo_out = try env.runShellWithEnv(store.gpa, store.io, hooks, holdout_cmd, state_dir, run_id, &holdout_env);
         if (!repo_out.passed) break :blk .{ .repo = repo_out, .ext = null, .rg = null };
@@ -419,6 +428,36 @@ pub fn ingestAlert(store: *store_mod.Store, alert: ops_mod.AlertInput) !ops_mod.
     return res;
 }
 
+pub fn resolveHumanGate(
+    store: *store_mod.Store,
+    gate_id: []const u8,
+    approve: bool,
+    note: []const u8,
+    extra_budget_cents: u64,
+    github_repo_slug: ?[]const u8,
+) !*model.HumanGate {
+    store.syncClock();
+    const prev_ticket_stage: ?model.Stage = blk: {
+        const gate = store.ledger.findGate(gate_id) orelse break :blk null;
+        const ticket = store.ledger.findTicket(gate.ticket_id) orelse break :blk null;
+        break :blk ticket.stage;
+    };
+    const gate = try store.ledger.resolveHumanGate(gate_id, approve, note, extra_budget_cents);
+    try store.save();
+
+    if (prev_ticket_stage) |prev| {
+        if (store.ledger.findTicket(gate.ticket_id)) |ticket| {
+            emitGitHubLifecycleFeedback(store, ticket.id, .{
+                .ticket_id = ticket.id,
+                .previous_stage = prev,
+                .new_stage = ticket.stage,
+                .note = note,
+            }, .{ .github_repo_slug = github_repo_slug });
+        }
+    }
+    return gate;
+}
+
 pub fn resolveIncident(store: *store_mod.Store, incident_id: []const u8, regression_note: []const u8) !*model.Incident {
     store.syncClock();
     const pid = (store.ledger.findIncident(incident_id) orelse return error.IncidentNotFound).project_id;
@@ -464,4 +503,24 @@ fn resolveCandidateSha(gpa: Allocator, io: Io, env: *const ExecEnv, repo_path: [
     if (env.sandbox) |sb| if (sb.isolated_clone) return worktree_mod.commitIfDirty(gpa, io, sb.workspace_dir, msg) catch runner.gitHeadSha(gpa, io, sb.workspace_dir);
     if (env.worktree) |w| if (w.isolated) return worktree_mod.commitIfDirty(gpa, io, w.path, msg) catch runner.gitHeadSha(gpa, io, w.path);
     return runner.gitHeadSha(gpa, io, repo_path);
+}
+
+test "runtime driver resolveHumanGate resumes ticket and persists ledger state" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const state_dir = ".factory/test-driver-gate";
+    Io.Dir.cwd().deleteTree(io, state_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, state_dir) catch {};
+
+    var store = try store_mod.Store.init(gpa, io, state_dir);
+    defer store.deinit();
+    _ = try store.ledger.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." });
+    const t = try store.ledger.createTicket("META", "Local gated ticket", "No GH tag", .feature, 1, 0);
+    const ticked = try tickTicket(&store, t.id, .{});
+    try std.testing.expectEqual(model.Stage.waiting_human, ticked.new_stage);
+
+    const gate = try resolveHumanGate(&store, "GATE-1", true, "Approved budget", 300, null);
+    try std.testing.expectEqual(model.GateStatus.approved, gate.status);
+    try std.testing.expectEqual(model.Stage.implementing, store.ledger.findTicket(t.id).?.stage);
+    try std.testing.expectEqual(@as(u64, 300), store.ledger.findTicket(t.id).?.budget_cents);
 }

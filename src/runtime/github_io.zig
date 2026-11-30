@@ -87,6 +87,7 @@ pub fn publishTicketPr(
     applyPlannedLifecycleUpdate(
         store.gpa,
         store.io,
+        proj.repo_path,
         opts.repo_slug,
         gh_engine.planPrOpenedUpdate(store.gpa, ticket, pr_url) catch null,
     );
@@ -109,6 +110,7 @@ pub fn publishTicketPr(
             applyPlannedLifecycleUpdate(
                 store.gpa,
                 store.io,
+                proj.repo_path,
                 opts.repo_slug,
                 gh_engine.planPrMergedUpdate(store.gpa, ticket, pr_url) catch null,
             );
@@ -179,17 +181,31 @@ pub fn updateIssueLifecycle(
     remove_label: ?[]const u8,
     comment_body: ?[]const u8,
 ) void {
+    updateIssueLifecycleInDir(gpa, io, null, repo_slug, issue_num, add_label, remove_label, comment_body);
+}
+
+pub fn updateIssueLifecycleInDir(
+    gpa: Allocator,
+    io: Io,
+    cwd: ?[]const u8,
+    repo_slug: ?[]const u8,
+    issue_num: u64,
+    add_label: ?[]const u8,
+    remove_label: ?[]const u8,
+    comment_body: ?[]const u8,
+) void {
     limits.assert(issue_num > 0);
     var num_buf: [32]u8 = undefined;
     const issue_str = std.fmt.bufPrint(&num_buf, "{d}", .{issue_num}) catch return;
 
-    editIssueLabels(gpa, io, repo_slug, issue_str, add_label, remove_label);
-    postIssueComment(gpa, io, repo_slug, issue_str, comment_body);
+    editIssueLabels(gpa, io, cwd, repo_slug, issue_str, add_label, remove_label);
+    postIssueComment(gpa, io, cwd, repo_slug, issue_str, comment_body);
 }
 
 fn editIssueLabels(
     gpa: Allocator,
     io: Io,
+    cwd: ?[]const u8,
     repo_slug: ?[]const u8,
     issue_str: []const u8,
     add_label: ?[]const u8,
@@ -199,17 +215,17 @@ fn editIssueLabels(
     const remove = if (remove_label) |lbl| (if (lbl.len > 0) lbl else null) else null;
     if (add == null and remove == null) return;
 
-    const first = runIssueEdit(gpa, io, repo_slug, issue_str, add, remove);
+    const first = runIssueEdit(gpa, io, cwd, repo_slug, issue_str, add, remove);
     if (first == .ok) return;
 
     // Self-heal missing `kobo:*` repository labels on first transition without
     // adding extra retries when offline or unauthenticated.
     if (first == .label_not_found) {
         if (add) |lbl| {
-            ensureRepoLabelBestEffort(gpa, io, repo_slug, lbl);
-            if (runIssueEdit(gpa, io, repo_slug, issue_str, add, remove) == .ok) return;
+            ensureRepoLabelBestEffort(gpa, io, cwd, repo_slug, lbl);
+            if (runIssueEdit(gpa, io, cwd, repo_slug, issue_str, add, remove) == .ok) return;
             if (remove != null) {
-                _ = runIssueEdit(gpa, io, repo_slug, issue_str, add, null);
+                _ = runIssueEdit(gpa, io, cwd, repo_slug, issue_str, add, null);
             }
         }
     }
@@ -220,6 +236,7 @@ const EditResult = enum { ok, label_not_found, failed };
 fn runIssueEdit(
     gpa: Allocator,
     io: Io,
+    cwd: ?[]const u8,
     repo_slug: ?[]const u8,
     issue_str: []const u8,
     add_label: ?[]const u8,
@@ -234,7 +251,10 @@ fn runIssueEdit(
         if (slug.len > 0) argv.appendSlice(gpa, &.{ "-R", slug }) catch return .failed;
     }
 
-    const res = std.process.run(gpa, io, .{ .argv = argv.items }) catch return .failed;
+    const res = std.process.run(gpa, io, .{
+        .argv = argv.items,
+        .cwd = if (cwd) |dir| .{ .path = dir } else .inherit,
+    }) catch return .failed;
     defer gpa.free(res.stdout);
     defer gpa.free(res.stderr);
     if (exitOk(res.term)) return .ok;
@@ -242,19 +262,26 @@ fn runIssueEdit(
     return .failed;
 }
 
-fn ensureRepoLabelBestEffort(gpa: Allocator, io: Io, repo_slug: ?[]const u8, label: []const u8) void {
+fn ensureRepoLabelBestEffort(
+    gpa: Allocator,
+    io: Io,
+    cwd: ?[]const u8,
+    repo_slug: ?[]const u8,
+    label: []const u8,
+) void {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     argv.appendSlice(gpa, &.{ "gh", "label", "create", label }) catch return;
     if (repo_slug) |slug| {
         if (slug.len > 0) argv.appendSlice(gpa, &.{ "-R", slug }) catch return;
     }
-    runBestEffort(gpa, io, argv.items);
+    runBestEffort(gpa, io, cwd, argv.items);
 }
 
 fn postIssueComment(
     gpa: Allocator,
     io: Io,
+    cwd: ?[]const u8,
     repo_slug: ?[]const u8,
     issue_str: []const u8,
     comment_body: ?[]const u8,
@@ -268,20 +295,22 @@ fn postIssueComment(
     if (repo_slug) |slug| {
         if (slug.len > 0) argv.appendSlice(gpa, &.{ "-R", slug }) catch return;
     }
-    runBestEffort(gpa, io, argv.items);
+    runBestEffort(gpa, io, cwd, argv.items);
 }
 
 fn applyPlannedLifecycleUpdate(
     gpa: Allocator,
     io: Io,
+    cwd: ?[]const u8,
     repo_slug: ?[]const u8,
     update_opt: ?gh_engine.IssueLifecycleUpdate,
 ) void {
     var upd = update_opt orelse return;
     defer upd.deinit(gpa);
-    updateIssueLifecycle(
+    updateIssueLifecycleInDir(
         gpa,
         io,
+        cwd,
         repo_slug,
         upd.issue_num,
         upd.add_label,
@@ -290,8 +319,11 @@ fn applyPlannedLifecycleUpdate(
     );
 }
 
-fn runBestEffort(gpa: Allocator, io: Io, argv: []const []const u8) void {
-    const res = std.process.run(gpa, io, .{ .argv = argv }) catch return;
+fn runBestEffort(gpa: Allocator, io: Io, cwd: ?[]const u8, argv: []const []const u8) void {
+    const res = std.process.run(gpa, io, .{
+        .argv = argv,
+        .cwd = if (cwd) |dir| .{ .path = dir } else .inherit,
+    }) catch return;
     gpa.free(res.stdout);
     gpa.free(res.stderr);
 }
@@ -346,6 +378,7 @@ test "runtime github_io syncGitHubIssues persists ingested tickets with override
     try std.testing.expectEqual(@as(u32, 1), sum.tickets_created);
     try std.testing.expect(store.ledger.findTicket("META-T1") != null);
 
-    // No-op lifecycle call returns cleanly without spawning `gh` or leaking memory.
+    // No-op lifecycle calls return cleanly without spawning `gh` or leaking memory.
     updateIssueLifecycle(gpa, io, null, 7, "", "", "");
+    updateIssueLifecycleInDir(gpa, io, ".", null, 7, null, null, null);
 }

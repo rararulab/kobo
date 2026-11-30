@@ -42,10 +42,14 @@ cleanup() {
 trap cleanup EXIT
 
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  if [ -z "$(git status --porcelain 2>/dev/null || true)" ]; then
-    (git fetch origin main && git pull --ff-only origin main) || true
+  if STATUS_OUT="$(git status --porcelain 2>/dev/null)"; then
+    if [ -z "$STATUS_OUT" ]; then
+      (git fetch origin main && git pull --ff-only origin main) || true
+    else
+      echo "[kobo-loop] Working tree is dirty; skipping pre-loop git pull."
+    fi
   else
-    echo "[kobo-loop] Working tree is dirty; skipping pre-loop git pull."
+    echo "[kobo-loop] Failed to inspect git working tree; skipping pre-loop git pull."
   fi
 fi
 
