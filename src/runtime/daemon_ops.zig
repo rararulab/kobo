@@ -27,9 +27,16 @@ pub const RestartResult = enum {
     healthz_failed,
 };
 
+pub fn isValidServiceLabel(label: []const u8) bool {
+    if (label.len == 0) return false;
+    for (label) |ch| {
+        if (ch == '/' or std.ascii.isWhitespace(ch)) return false;
+    }
+    return true;
+}
+
 pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !RestartResult {
-    limits.assert(cfg.service_label.len > 0);
-    limits.assert(std.mem.indexOfScalar(u8, cfg.service_label, '/') == null);
+    limits.assert(isValidServiceLabel(cfg.service_label));
     limits.assert(cfg.healthz_url.len > 0);
     limits.assert(cfg.healthz_timeout_secs > 0);
     limits.assert(cfg.healthz_timeout_secs <= limits.max_healthz_timeout_secs);
@@ -43,8 +50,7 @@ pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !RestartRe
 }
 
 pub fn kickstartOnly(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
-    limits.assert(cfg.service_label.len > 0);
-    limits.assert(std.mem.indexOfScalar(u8, cfg.service_label, '/') == null);
+    limits.assert(isValidServiceLabel(cfg.service_label));
     if (!cfg.enabled) return false;
     if (!(try isInstalled(gpa, io, cfg))) return false;
     return kickstart(gpa, io, cfg);
@@ -56,8 +62,7 @@ pub fn formatLaunchdTargetAlloc(
     service_label: []const u8,
 ) ![]u8 {
     limits.assert(uid.len > 0);
-    limits.assert(service_label.len > 0);
-    limits.assert(std.mem.indexOfScalar(u8, service_label, '/') == null);
+    limits.assert(isValidServiceLabel(service_label));
     return std.fmt.allocPrint(gpa, "gui/{s}/{s}", .{ uid, service_label });
 }
 
@@ -207,6 +212,11 @@ test "formatLaunchdTargetAlloc builds macOS gui domain target" {
     const target = try formatLaunchdTargetAlloc(gpa, "501", default_api_service_label);
     defer gpa.free(target);
     try std.testing.expectEqualStrings("gui/501/com.rararulab.kobo-api", target);
+    try std.testing.expect(isValidServiceLabel(default_api_service_label));
+    try std.testing.expect(!isValidServiceLabel(""));
+    try std.testing.expect(!isValidServiceLabel("bad/label"));
+    try std.testing.expect(!isValidServiceLabel("bad label"));
+    try std.testing.expect(!isValidServiceLabel("bad\tlabel"));
     try std.testing.expect(isHttpStatus200("200"));
     try std.testing.expect(isHttpStatus200(" 200\r\n"));
     try std.testing.expect(!isHttpStatus200("503"));

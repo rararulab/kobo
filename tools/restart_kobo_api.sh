@@ -54,6 +54,12 @@ if [ ! -x /bin/launchctl ]; then
 fi
 
 UID_NUM="$(/usr/bin/id -u)"
+case "$UID_NUM" in
+  ''|*[!0-9]*)
+    echo "[kobo-api] ERROR: /usr/bin/id -u returned invalid uid '${UID_NUM}'." >&2
+    exit 1
+    ;;
+esac
 TARGET="gui/${UID_NUM}/${SERVICE_LABEL}"
 
 PRINT_RC=0
