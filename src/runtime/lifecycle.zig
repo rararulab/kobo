@@ -4,14 +4,8 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const audit_mod = @import("../engine/audit.zig");
 const ci_watch = @import("../engine/ci_watch.zig");
-const self_upgrade = @import("../engine/self_upgrade.zig");
-const templates = @import("../engine/templates.zig");
-const blueprint = @import("../engine/blueprint.zig");
 const store_mod = @import("store.zig");
-const runner = @import("runner.zig");
-const holdout_io = @import("holdout_io.zig");
 const github_io = @import("github_io.zig");
-const driver = @import("driver.zig");
 
 /// Imperative I/O Shell for Lifecycle Services:
 /// Nightly Audit, GitHub Actions CI Sync, A/B Binary Canary Self-Upgrade,
@@ -112,10 +106,15 @@ fn fetchGhRunsForBranch(gpa: Allocator, io: Io, repo_slug: ?[]const u8, branch: 
     return res.stdout;
 }
 
+fn shouldFallbackToMaster(raw_json: []const u8) bool {
+    const trimmed = std.mem.trim(u8, raw_json, " \t\r\n");
+    return trimmed.len == 0 or std.mem.eql(u8, trimmed, "[]");
+}
+
 fn fetchGhRuns(gpa: Allocator, io: Io, repo_slug: ?[]const u8) ![]u8 {
     // Query the production default branch directly so active PRs cannot push main runs out of the window.
     const main_json = try fetchGhRunsForBranch(gpa, io, repo_slug, ci_watch.default_watch_branch);
-    if (!std.mem.eql(u8, std.mem.trim(u8, main_json, " \t\r\n"), "[]")) return main_json;
+    if (!shouldFallbackToMaster(main_json)) return main_json;
     gpa.free(main_json);
     return fetchGhRunsForBranch(gpa, io, repo_slug, ci_watch.fallback_watch_branch);
 }
@@ -219,4 +218,52 @@ test "runtime syncGitHubCi scopes gh run list to default branch and ignores fact
     try std.testing.expectEqual(@as(u32, 0), sum.incidents_opened);
     try std.testing.expect(!sum.main_ci_red);
     try std.testing.expectEqual(@as(usize, 0), store.ledger.incidents.items.len);
+}
+
+// Regression test for META-T10 (CI run 46485813231 on factory/META-T5, commit c744d795):
+// Verifies runtime CI sync ignores pre-merge factory/* PR failures (both with and without event),
+// falls back to master on empty run arrays, and still opens p0 alerts on real main push failures.
+test "regression META-T10: run 46485813231 on factory/META-T5 (c744d795) never opens production incident" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    try std.testing.expect(shouldFallbackToMaster(""));
+    try std.testing.expect(shouldFallbackToMaster(" \r\n\t "));
+    try std.testing.expect(shouldFallbackToMaster("[]"));
+    try std.testing.expect(shouldFallbackToMaster(" []\n"));
+    try std.testing.expect(!shouldFallbackToMaster("[{\"databaseId\":46448733751}]"));
+
+    const state_dir = ".factory/test-lifecycle-meta-t10";
+    Io.Dir.cwd().deleteTree(io, state_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, state_dir) catch {};
+
+    var store = try store_mod.Store.init(gpa, io, state_dir);
+    defer store.deinit();
+    _ = try store.ledger.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." });
+
+    const payload =
+        \\[
+        \\  {"databaseId":46485813231,"workflowName":"Kobo CI & Architectural Gate","headSha":"c744d795bcc820c76b66040fc926be3f7be2cb32","headBranch":"factory/META-T5","conclusion":"failure","event":"pull_request","url":"https://github.com/rararulab/kobo/actions/runs/46485813231"},
+        \\  {"databaseId":46485813232,"workflowName":"Kobo CI & Architectural Gate","headSha":"c744d795bcc820c76b66040fc926be3f7be2cb32","headBranch":"factory/META-T5","conclusion":"failure","url":"https://github.com/rararulab/kobo/actions/runs/46485813231"},
+        \\  {"databaseId":46448733751,"workflowName":"Kobo CI & Architectural Gate","headSha":"3dbf9088","headBranch":"main","conclusion":"success","event":"push","url":"https://github.com/rararulab/kobo/actions/runs/46448733751"}
+        \\]
+    ;
+    const pr_sum = try syncGitHubCi(&store, "META", "rararulab/kobo", payload);
+    try std.testing.expectEqual(@as(u32, 3), pr_sum.runs_checked);
+    try std.testing.expectEqual(@as(u32, 0), pr_sum.failures_detected);
+    try std.testing.expectEqual(@as(u32, 0), pr_sum.incidents_opened);
+    try std.testing.expect(!pr_sum.main_ci_red);
+    try std.testing.expectEqual(@as(usize, 0), store.ledger.incidents.items.len);
+    try std.testing.expectEqual(@as(usize, 0), store.ledger.tickets.items.len);
+
+    // Negative space: genuine push failure on main must still block self-upgrade and open a p0 alert.
+    const main_fail =
+        \\[{"databaseId":46485899999,"workflowName":"Kobo CI & Architectural Gate","headSha":"deadbeef","headBranch":"main","conclusion":"failure","event":"push","url":"https://github.com/rararulab/kobo/actions/runs/46485899999"}]
+    ;
+    const main_sum = try syncGitHubCi(&store, "META", "rararulab/kobo", main_fail);
+    try std.testing.expect(main_sum.main_ci_red);
+    try std.testing.expectEqual(@as(u32, 1), main_sum.failures_detected);
+    try std.testing.expectEqual(@as(u32, 1), main_sum.incidents_opened);
+    try std.testing.expectEqual(@as(usize, 1), store.ledger.incidents.items.len);
+    try std.testing.expectEqual(@as(usize, 1), store.ledger.tickets.items.len);
 }
