@@ -70,3 +70,8 @@ Inspired by `yetone/magpie`'s autonomous engineering loop: Meta-Factory code is 
 - **Why**: Deploying `kobo-control-plane` before GitHub OAuth exposed read-only telemetry briefly; silent `kobo:auto` ingestion gave no status feedback on GitHub Issues.
 - **Rule**: (1) Default every public edge Worker and backend `/api/*` route to Fail-Closed auth (GitHub OAuth + allowlist + Bearer token on all `/api/*` GET & POST); (2) Adopt Magpie's transparent Issue state machine (`kobo:auto → kobo:in-progress → kobo:pr-open → kobo:done/blocked`) with automated GitHub Issue progress comments.
 - **Seen**: 1× (Auth deployed on `44b437c`; Issue lifecycle tracked in Issue #4).
+
+### 14. `gh pr checks --watch` immediately after `gh pr create` races GitHub Actions registration
+- **Why**: Calling `gh pr checks --watch` right after `gh pr create` fails with `no checks reported on the branch` during the 2–10s window before GitHub Actions registers the workflow run, wasting an entire retry cycle.
+- **Mechanical Guard (Graduated)**: `tools/pr_release.sh` polls `gh pr checks` up to 36s for checks to register before invoking `gh pr checks --watch`.
+- **Seen**: 1× (Caught supervising `META-T2` PR #6; fixed in `tools/pr_release.sh`).

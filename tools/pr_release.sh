@@ -32,6 +32,16 @@ if [ -z "$PR_URL" ]; then
 fi
 echo "[pr-release] PR: ${PR_URL}"
 
+echo "[pr-release] Waiting for GitHub Actions checks to register..."
+i=0
+while [ "$i" -lt 12 ]; do
+  if gh pr checks "${BRANCH}" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 3
+  i=$((i + 1))
+done
+
 echo "[pr-release] Watching remote CI checks..."
 gh pr checks "${BRANCH}" --watch --interval 15
 
