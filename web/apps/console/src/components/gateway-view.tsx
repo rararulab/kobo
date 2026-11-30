@@ -1,4 +1,6 @@
+import { AgentAvatar } from "@/components/status-glyphs";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Table,
   TableBody,
@@ -7,134 +9,255 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { type GatewaySnapshot, type UsageRecord, isProfileCoolingDown } from "@kobo/sdk";
-import { ArrowRight } from "lucide-react";
-
-function fmtTime(ts: number): string {
-  if (!ts) return "—";
-  return new Date(ts * 1000).toLocaleTimeString([], {
-    hour12: false,
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
+import {
+  type GatewaySnapshot,
+  type NodeSummary,
+  type SelfUpgradeState,
+  type UsageRecord,
+  formatDuration,
+  isProfileCoolingDown,
+  shortSha,
+} from "@kobo/sdk";
+import { Cpu, Loader2, Play, Route } from "lucide-react";
 
 interface GatewayViewProps {
+  node?: NodeSummary;
   gateway?: GatewaySnapshot;
+  selfUpgrade?: SelfUpgradeState;
   usage: UsageRecord[];
+  loopTriggering: boolean;
+  onTriggerLoop: () => void;
 }
 
-export function GatewayView({ gateway, usage }: GatewayViewProps) {
-  const groups = gateway?.groups ?? [];
+export function GatewayView({
+  node,
+  gateway,
+  selfUpgrade,
+  usage,
+  loopTriggering,
+  onTriggerLoop,
+}: GatewayViewProps) {
+  const now = Math.floor(Date.now() / 1000);
   const profiles = gateway?.profiles ?? [];
-  const recent = [...usage].reverse();
-  const nowSec = Math.floor(Date.now() / 1000);
+  const groups = gateway?.groups ?? [];
+  const recentUsage = usage.slice(-30).reverse();
+
+  const groupMap = new Map<string, string[]>();
+  for (const g of groups) {
+    for (const m of g.members) {
+      const existing = groupMap.get(m) ?? [];
+      existing.push(g.name);
+      groupMap.set(m, existing);
+    }
+  }
 
   return (
-    <div>
-      <section className="border-b border-border p-4">
-        <h2 className="mb-2.5 text-[13px] font-semibold">Failover Routing Groups</h2>
-        <div className="flex flex-wrap gap-2">
-          {groups.map((g) => (
-            <div
-              key={g.name}
-              className="flex-1 basis-[260px] rounded-md border border-border bg-card p-2.5"
-            >
-              <div className="mb-1.5 flex items-center justify-between font-medium">
-                <span>{g.name}</span>
-                <Badge>{g.strategy}</Badge>
+    <div className="flex flex-col gap-6 p-5">
+      <section aria-label="Compute runtimes">
+        <div className="mb-3 flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-foreground">Compute Runtimes</h2>
+            <p className="text-xs text-muted-foreground">
+              Live daemon nodes executing isolated agent sandboxes and verification loops
+            </p>
+          </div>
+          <Button size="sm" variant="secondary" disabled={loopTriggering} onClick={onTriggerLoop}>
+            {loopTriggering ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Play className="h-3.5 w-3.5 text-[var(--state-live)]" />
+            )}
+            Run Loop Now
+          </Button>
+        </div>
+
+        <div className="grid gap-3 md:grid-cols-2">
+          <div className="rounded-xl border border-surface-border bg-surface p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="grid h-9 w-9 place-items-center rounded-lg border border-surface-border bg-surface-raised">
+                  <Cpu className="h-4 w-4 text-primary" />
+                </span>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[13px] font-semibold text-foreground">
+                      {node?.name || "local-rara"}
+                    </span>
+                    <Badge variant="live">Online</Badge>
+                  </div>
+                  <div className="font-mono text-[11px] text-muted-foreground">
+                    State: {node?.state_dir || ".factory"} ·{" "}
+                    {node?.timestamp
+                      ? new Date(node.timestamp * 1000).toLocaleTimeString([], { hour12: false })
+                      : "Live"}
+                  </div>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1 font-mono text-[11.5px] text-muted-foreground">
-                {g.members.map((m, idx) => (
-                  <span key={m} className="inline-flex items-center gap-1">
-                    {idx > 0 ? <ArrowRight className="h-3 w-3 opacity-60" /> : null}
-                    <span className="text-foreground">{m}</span>
-                  </span>
-                ))}
-              </div>
+              {selfUpgrade ? (
+                <Badge variant={selfUpgrade.frozen ? "danger" : "accent"}>
+                  {selfUpgrade.frozen
+                    ? "Canary Frozen"
+                    : `Canary ${shortSha(selfUpgrade.last_good_sha)}`}
+                </Badge>
+              ) : null}
             </div>
-          ))}
+          </div>
+
+          <div className="rounded-xl border border-surface-border bg-surface p-4">
+            <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+              <Route className="h-3.5 w-3.5 text-primary" />
+              Routing Groups ({groups.length})
+            </div>
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              {groups.length === 0 ? (
+                <span className="text-xs text-faint-foreground">No routing groups configured</span>
+              ) : (
+                groups.map((g) => (
+                  <div
+                    key={g.name}
+                    className="flex items-center gap-1.5 rounded-lg border border-surface-border bg-surface-raised px-2.5 py-1 text-xs"
+                  >
+                    <span className="font-mono font-semibold text-foreground">{g.name}</span>
+                    <span className="text-faint-foreground">·</span>
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      {g.members.join(" → ")}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
         </div>
       </section>
 
-      <section className="border-b border-border p-4">
-        <h2 className="mb-2.5 text-[13px] font-semibold">Agent Profiles</h2>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Profile</TableHead>
-              <TableHead>Kind</TableHead>
-              <TableHead>Approval</TableHead>
-              <TableHead>Timeout</TableHead>
-              <TableHead>Health</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {profiles.map((p) => {
-              const cooling = isProfileCoolingDown(p, nowSec);
-              return (
-                <TableRow key={p.id}>
-                  <TableCell className="font-mono">{p.id}</TableCell>
-                  <TableCell>{p.kind}</TableCell>
-                  <TableCell>
-                    <Badge>{p.approval_mode}</Badge>
-                  </TableCell>
-                  <TableCell className="font-mono text-muted-foreground">
-                    {p.print_timeout || "default"}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={!p.enabled ? "default" : cooling ? "warn" : "live"}>
-                      {!p.enabled ? "disabled" : cooling ? "cooldown" : "healthy"}
-                    </Badge>
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
+      <section aria-label="AI Teammates">
+        <div className="mb-3">
+          <h2 className="text-sm font-semibold text-foreground">
+            AI Teammates ({profiles.length})
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            Configured coding & review agent identities routed across sandbox lanes
+          </p>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {profiles.map((p) => {
+            const cooling = isProfileCoolingDown(p, now);
+            const memberGroups = groupMap.get(p.id) ?? [];
+            const calls = usage.filter((u) => u.profile_id === p.id);
+            const passed = calls.filter((u) => u.passed).length;
+
+            return (
+              <div
+                key={p.id}
+                className="flex flex-col gap-3 rounded-xl border border-surface-border bg-surface p-4 transition-colors hover:border-primary/35"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <AgentAvatar name={p.id} kind={p.kind} size="md" />
+                    <div className="min-w-0">
+                      <div className="truncate font-mono text-[13px] font-semibold text-foreground">
+                        {p.id}
+                      </div>
+                      <div className="truncate font-mono text-[11px] text-muted-foreground">
+                        {p.kind} · {p.model || "default"}
+                      </div>
+                    </div>
+                  </div>
+                  <Badge variant={!p.enabled ? "danger" : cooling ? "warn" : "live"}>
+                    {!p.enabled
+                      ? "Disabled"
+                      : cooling
+                        ? `Cooldown ${p.cooldown_until - now}s`
+                        : "Ready"}
+                  </Badge>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 rounded-lg bg-surface-raised/60 px-2.5 py-2 font-mono text-[11px]">
+                  <div>
+                    <div className="text-[10px] uppercase text-faint-foreground">Binary</div>
+                    <div className="truncate text-foreground">{p.bin || p.kind}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase text-faint-foreground">Invocations</div>
+                    <div className="text-foreground">
+                      {calls.length > 0 ? `${passed}/${calls.length} ok` : "Idle"}
+                    </div>
+                  </div>
+                </div>
+
+                {memberGroups.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {memberGroups.map((gn) => (
+                      <Badge key={gn} variant="accent" className="font-mono text-[10px]">
+                        @{gn}
+                      </Badge>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
       </section>
 
-      <section className="p-4">
-        <h2 className="mb-2.5 text-[13px] font-semibold">Recent Invocations ({recent.length})</h2>
-        {recent.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No agent invocations recorded yet.</p>
-        ) : (
+      <section aria-label="Recent agent invocations">
+        <h2 className="mb-2.5 text-sm font-semibold text-foreground">
+          Recent Invocations ({recentUsage.length})
+        </h2>
+        <div className="overflow-hidden rounded-xl border border-surface-border bg-surface">
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead>Time</TableHead>
+                <TableHead>Agent</TableHead>
                 <TableHead>Group</TableHead>
-                <TableHead>Profile</TableHead>
-                <TableHead>Duration</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Receipt</TableHead>
+                <TableHead>Run ID</TableHead>
+                <TableHead>Result</TableHead>
+                <TableHead className="text-right">Duration</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {recent.map((u) => (
-                <TableRow key={`${u.run_id}-${u.attempt}`}>
-                  <TableCell className="font-mono text-muted-foreground">
-                    {fmtTime(u.timestamp)}
-                  </TableCell>
-                  <TableCell>{u.group}</TableCell>
-                  <TableCell className="font-mono">{u.profile_id}</TableCell>
-                  <TableCell className="font-mono tabular-nums text-muted-foreground">
-                    {u.duration_ms}ms
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={u.passed ? "live" : u.rate_limited ? "warn" : "danger"}>
-                      {u.passed ? "pass" : u.rate_limited ? "429" : `exit ${u.exit_code}`}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="font-mono text-muted-foreground">
-                    {u.receipt_path.split("/").pop()}
+              {recentUsage.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                    No agent invocations recorded yet.
                   </TableCell>
                 </TableRow>
-              ))}
+              ) : (
+                recentUsage.map((u) => (
+                  <TableRow key={`${u.timestamp}-${u.run_id}-${u.attempt}`}>
+                    <TableCell className="font-mono text-muted-foreground">
+                      {u.timestamp
+                        ? new Date(u.timestamp * 1000).toLocaleTimeString([], { hour12: false })
+                        : "—"}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-2">
+                        <AgentAvatar name={u.profile_id} kind={u.agent_kind} size="xs" />
+                        <span className="font-mono text-xs">{u.profile_id}</span>
+                      </div>
+                    </TableCell>
+                    <TableCell className="font-mono text-muted-foreground">{u.group}</TableCell>
+                    <TableCell className="font-mono text-muted-foreground">{u.run_id}</TableCell>
+                    <TableCell>
+                      <Badge variant={u.passed ? "live" : u.rate_limited ? "warn" : "danger"}>
+                        {u.passed
+                          ? "PASS"
+                          : u.rate_limited
+                            ? "429 RATE LIMIT"
+                            : `EXIT ${u.exit_code}`}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                      {formatDuration(u.duration_ms)}
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
             </TableBody>
           </Table>
-        )}
+        </div>
       </section>
     </div>
   );

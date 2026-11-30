@@ -3,10 +3,13 @@ import { KoboClient } from "./client";
 import {
   createEmptyTelemetry,
   filterTickets,
+  getEventMessage,
   groupTicketsByStage,
   isProfileCoolingDown,
   isShaPinned,
+  parseReceiptRun,
   shortSha,
+  stripAnsi,
 } from "./selectors";
 import type { Ticket } from "./types";
 
@@ -70,6 +73,27 @@ describe("@kobo/sdk pure selectors", () => {
   test("isProfileCoolingDown compares unix seconds deterministically", () => {
     expect(isProfileCoolingDown({ cooldown_until: 2000 }, 1500)).toBe(true);
     expect(isProfileCoolingDown({ cooldown_until: 1000 }, 1500)).toBe(false);
+  });
+
+  test("parseReceiptRun parses structured Zig run JSON and strips ANSI codes", () => {
+    const raw = JSON.stringify({
+      run_id: "verify-META-T2-99",
+      command: "zig build check",
+      exit_code: 0,
+      duration_ms: 4120,
+      stdout: "\u001b[32mPASSED\u001b[0m",
+      stderr: "",
+    });
+    const parsed = parseReceiptRun({
+      name: "verify-META-T2-99.json",
+      size_bytes: raw.length,
+      tail: raw,
+    });
+    expect(parsed.ticket_id).toBe("META-T2");
+    expect(parsed.exit_code).toBe(0);
+    expect(parsed.stdout).toBe("PASSED");
+    expect(stripAnsi("\u001b[31mERR\u001b[0m")).toBe("ERR");
+    expect(getEventMessage({ message: "hello from zig" })).toBe("hello from zig");
   });
 });
 

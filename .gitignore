@@ -6,4 +6,5 @@ zig-out/
 web/node_modules/
 web/**/node_modules/
 web/apps/console/dist/
+.wrangler/
 web/**/.wrangler/

@@ -1,4 +1,5 @@
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Table,
   TableBody,
@@ -7,128 +8,233 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import type { Incident, LedgerEvent, SelfUpgradeState } from "@kobo/sdk";
-
-function fmtTime(ts: number): string {
-  if (!ts) return "—";
-  return new Date(ts * 1000).toLocaleTimeString([], {
-    hour12: false,
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
+import {
+  type Incident,
+  type LedgerEvent,
+  type SelfUpgradeState,
+  getEventMessage,
+  shortSha,
+} from "@kobo/sdk";
+import { Loader2, Play, ShieldCheck, Sparkles } from "lucide-react";
 
 interface IncidentsViewProps {
   incidents: Incident[];
   events: LedgerEvent[];
   selfUpgrade?: SelfUpgradeState;
+  loopTriggering: boolean;
   onSelectTicket: (ticketId: string) => void;
+  onTriggerLoop: () => void;
 }
 
 export function IncidentsView({
   incidents,
   events,
   selfUpgrade,
+  loopTriggering,
   onSelectTicket,
+  onTriggerLoop,
 }: IncidentsViewProps) {
-  const orderedIncidents = [...incidents].reverse();
-  const orderedEvents = [...events].reverse();
+  const recentEvents = events.slice(-40).reverse();
 
   return (
-    <div>
-      <section className="border-b border-border p-4">
-        <h2 className="mb-2.5 text-[13px] font-semibold">
-          Self-Upgrade Canary &amp; Incidents ({orderedIncidents.length})
-        </h2>
-        <div className="mb-3 grid grid-cols-[120px_1fr] gap-y-1.5 rounded-md border border-border bg-card p-2.5 text-xs">
-          <span className="text-muted-foreground">Canary State</span>
-          <span className="font-mono">
-            {selfUpgrade?.frozen ? "FROZEN" : "ACTIVE"} ({selfUpgrade?.upgrades_succeeded ?? 0}{" "}
-            promoted / {selfUpgrade?.upgrades_rolled_back ?? 0} rolled back)
-          </span>
-          <span className="text-muted-foreground">Last Good SHA</span>
-          <span className="font-mono">{selfUpgrade?.last_good_sha || "—"}</span>
+    <div className="flex flex-col gap-6 p-5">
+      <section aria-label="Autopilots and self-upgrade status">
+        <div className="mb-3 flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-foreground">Autopilots & Canary</h2>
+            <p className="text-xs text-muted-foreground">
+              Recurring factory loops, GitHub Issue ingestion, and autonomous self-upgrade
+              guardrails
+            </p>
+          </div>
+          <Button size="sm" variant="secondary" disabled={loopTriggering} onClick={onTriggerLoop}>
+            {loopTriggering ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Play className="h-3.5 w-3.5 text-[var(--state-live)]" />
+            )}
+            Trigger Loop
+          </Button>
         </div>
 
-        {orderedIncidents.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No production or CI incidents logged.</p>
-        ) : (
+        <div className="grid gap-3 md:grid-cols-2">
+          <div className="rounded-xl border border-surface-border bg-surface p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="grid h-8 w-8 place-items-center rounded-lg bg-[var(--state-active-soft)] text-[var(--state-active)]">
+                  <Sparkles className="h-4 w-4" />
+                </span>
+                <div>
+                  <div className="text-[13px] font-semibold text-foreground">
+                    Autonomous Factory Loop
+                  </div>
+                  <div className="font-mono text-[11px] text-muted-foreground">
+                    launchd · every 5m · single-instance lock
+                  </div>
+                </div>
+              </div>
+              <Badge variant="live">Active</Badge>
+            </div>
+            <p className="mt-2.5 text-xs text-muted-foreground">
+              Syncs <code className="font-mono text-foreground">kobo:auto</code> GitHub Issues,
+              advances parallel sandboxes, runs holdout + CI checks, auto-merges SHA-pinned PRs, and
+              pushes telemetry.
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-surface-border bg-surface p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="grid h-8 w-8 place-items-center rounded-lg bg-[var(--state-live-soft)] text-[var(--state-live)]">
+                  <ShieldCheck className="h-4 w-4" />
+                </span>
+                <div>
+                  <div className="text-[13px] font-semibold text-foreground">
+                    Self-Upgrade Canary
+                  </div>
+                  <div className="font-mono text-[11px] text-muted-foreground">
+                    Last good: {shortSha(selfUpgrade?.last_good_sha)}
+                  </div>
+                </div>
+              </div>
+              <Badge variant={selfUpgrade?.frozen ? "danger" : "live"}>
+                {selfUpgrade?.frozen ? "FROZEN" : "Healthy"}
+              </Badge>
+            </div>
+            <div className="mt-3 grid grid-cols-3 gap-2 rounded-lg bg-surface-raised/60 px-3 py-2 font-mono text-xs">
+              <div>
+                <div className="text-[10px] uppercase text-faint-foreground">Succeeded</div>
+                <div className="text-foreground">{selfUpgrade?.upgrades_succeeded ?? 0}</div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-faint-foreground">Rolled Back</div>
+                <div className="text-foreground">{selfUpgrade?.upgrades_rolled_back ?? 0}</div>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase text-faint-foreground">Failures</div>
+                <div className="text-foreground">{selfUpgrade?.consecutive_failures ?? 0} / 2</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section aria-label="Incidents">
+        <h2 className="mb-2.5 text-sm font-semibold text-foreground">
+          Incidents ({incidents.length})
+        </h2>
+        <div className="overflow-hidden rounded-xl border border-surface-border bg-surface">
+          {incidents.length === 0 ? (
+            <div className="px-4 py-8 text-center text-xs text-muted-foreground">
+              Zero open incidents. All monitored CI workflows and services are green.
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>ID</TableHead>
+                  <TableHead>Severity</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Summary</TableHead>
+                  <TableHead>Ticket</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {incidents.map((inc) => (
+                  <TableRow key={inc.id}>
+                    <TableCell className="font-mono text-muted-foreground">{inc.id}</TableCell>
+                    <TableCell>
+                      <Badge variant={inc.severity === "p0" ? "danger" : "warn"}>
+                        {inc.severity.toUpperCase()}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={inc.status === "resolved" ? "live" : "warn"}>
+                        {inc.status}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="max-w-md truncate">{inc.summary}</TableCell>
+                    <TableCell>
+                      {inc.linked_ticket_id ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectTicket(inc.linked_ticket_id)}
+                          className="cursor-pointer font-mono text-primary hover:underline"
+                        >
+                          {inc.linked_ticket_id}
+                        </button>
+                      ) : (
+                        "—"
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </div>
+      </section>
+
+      <section aria-label="Ledger event stream">
+        <h2 className="mb-2.5 text-sm font-semibold text-foreground">
+          Live Event Stream ({recentEvents.length})
+        </h2>
+        <div className="overflow-hidden rounded-xl border border-surface-border bg-surface">
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>ID</TableHead>
-                <TableHead>Severity</TableHead>
-                <TableHead>Fingerprint</TableHead>
-                <TableHead>Hits</TableHead>
-                <TableHead>Ticket</TableHead>
-                <TableHead>Status</TableHead>
+                <TableHead className="w-16">Seq</TableHead>
+                <TableHead className="w-24">Time</TableHead>
+                <TableHead className="w-36">Kind</TableHead>
+                <TableHead className="w-28">Entity</TableHead>
+                <TableHead>Detail</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {orderedIncidents.map((inc) => (
-                <TableRow
-                  key={inc.id}
-                  onClick={() => inc.linked_ticket_id && onSelectTicket(inc.linked_ticket_id)}
-                  className="cursor-pointer"
-                >
-                  <TableCell className="font-mono text-muted-foreground">{inc.id}</TableCell>
-                  <TableCell>
-                    <Badge variant={inc.severity === "p0" ? "danger" : "warn"}>
-                      {inc.severity}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="font-mono">{inc.fingerprint}</TableCell>
-                  <TableCell className="font-mono tabular-nums">{inc.occurrences}</TableCell>
-                  <TableCell className="font-mono text-muted-foreground">
-                    {inc.linked_ticket_id}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={inc.status === "resolved" ? "live" : "danger"}>
-                      {inc.status}
-                    </Badge>
+              {recentEvents.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
+                    No ledger events yet.
                   </TableCell>
                 </TableRow>
-              ))}
+              ) : (
+                recentEvents.map((ev) => (
+                  <TableRow key={ev.seq}>
+                    <TableCell className="font-mono text-faint-foreground">#{ev.seq}</TableCell>
+                    <TableCell className="font-mono text-muted-foreground">
+                      {ev.timestamp
+                        ? new Date(ev.timestamp * 1000).toLocaleTimeString([], { hour12: false })
+                        : "—"}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="default" className="font-mono text-[10.5px]">
+                        {ev.kind}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      {ev.entity_id.includes("-T") ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectTicket(ev.entity_id)}
+                          className="cursor-pointer font-mono text-primary hover:underline"
+                        >
+                          {ev.entity_id}
+                        </button>
+                      ) : (
+                        <span className="font-mono text-muted-foreground">
+                          {ev.entity_id || ev.project_id || "—"}
+                        </span>
+                      )}
+                    </TableCell>
+                    <TableCell className="max-w-xl break-words text-foreground">
+                      {getEventMessage(ev) || ev.actor || "—"}
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
             </TableBody>
           </Table>
-        )}
-      </section>
-
-      <section className="p-4">
-        <h2 className="mb-2.5 text-[13px] font-semibold">
-          Ledger Event Stream ({orderedEvents.length})
-        </h2>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Seq</TableHead>
-              <TableHead>Time</TableHead>
-              <TableHead>Kind</TableHead>
-              <TableHead>Actor</TableHead>
-              <TableHead>Entity</TableHead>
-              <TableHead>Detail</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {orderedEvents.map((ev) => (
-              <TableRow key={ev.seq}>
-                <TableCell className="font-mono tabular-nums text-muted-foreground">
-                  #{ev.seq}
-                </TableCell>
-                <TableCell className="font-mono text-muted-foreground">
-                  {fmtTime(ev.timestamp)}
-                </TableCell>
-                <TableCell className="font-mono">{ev.kind}</TableCell>
-                <TableCell>{ev.actor}</TableCell>
-                <TableCell className="font-mono text-muted-foreground">{ev.entity_id}</TableCell>
-                <TableCell className="max-w-[42ch] truncate text-muted-foreground">
-                  {ev.payload}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+        </div>
       </section>
     </div>
   );

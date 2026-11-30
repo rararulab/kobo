@@ -2,6 +2,18 @@
 @import "@kobo/tokens/tokens.css";
 
 @theme inline {
+  --color-app-shell: var(--app-shell);
+  --color-page-canvas: var(--page-canvas);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-hover: var(--surface-hover);
+  --color-surface-selected: var(--surface-selected);
+  --color-surface-border: var(--surface-border);
+  --color-board-column: var(--board-column);
+  --color-board-card: var(--board-card);
+  --color-board-card-hover: var(--board-card-hover);
+  --color-faint-foreground: var(--faint-foreground);
+  --color-pr-merged: var(--pr-merged);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-sidebar: var(--sidebar);

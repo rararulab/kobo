@@ -89,4 +89,11 @@ export class KoboClient {
       body: JSON.stringify(input),
     });
   }
+
+  async triggerLoop(): Promise<{ triggered: boolean; note?: string }> {
+    return this.requestJson("/api/v1/loop/trigger", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
 }

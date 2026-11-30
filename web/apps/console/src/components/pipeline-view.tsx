@@ -1,93 +1,117 @@
-import { Badge, type BadgeProps } from "@/components/ui/badge";
+import { AgentAvatar, KindPill, PriorityBars, StageIcon } from "@/components/status-glyphs";
 import { cn } from "@/lib/utils";
 import {
   type Ticket,
-  type TicketStage,
+  type UsageRecord,
   groupTicketsByStage,
   isShaPinned,
   shortSha,
 } from "@kobo/sdk";
-import { Check } from "lucide-react";
-
-export function stageBadgeVariant(stage: TicketStage): BadgeProps["variant"] {
-  if (stage === "live") return "live";
-  if (stage === "waiting_human" || stage === "holdout_testing") return "warn";
-  if (stage === "rejected") return "danger";
-  if (stage === "intake") return "default";
-  return "active";
-}
-
-function prioClass(priority: number): string {
-  if (priority === 0) return "text-[var(--state-danger)]";
-  if (priority === 1) return "text-[var(--state-warn)]";
-  if (priority === 2) return "text-foreground/80";
-  return "text-muted-foreground";
-}
+import { Check, GitCommitHorizontal } from "lucide-react";
 
 interface PipelineViewProps {
   tickets: Ticket[];
+  usage: UsageRecord[];
   selectedTicketId: string;
   onSelectTicket: (id: string) => void;
 }
 
-export function PipelineView({ tickets, selectedTicketId, onSelectTicket }: PipelineViewProps) {
+function findLatestAgent(ticketId: string, usage: UsageRecord[]): UsageRecord | null {
+  for (let i = usage.length - 1; i >= 0; i--) {
+    const u = usage[i];
+    if (u?.run_id.includes(ticketId)) return u;
+  }
+  return null;
+}
+
+export function PipelineView({
+  tickets,
+  usage,
+  selectedTicketId,
+  onSelectTicket,
+}: PipelineViewProps) {
   const groups = groupTicketsByStage(tickets);
 
   if (groups.length === 0) {
     return (
-      <div className="px-6 py-16 text-center">
-        <h2 className="mb-1.5 text-sm font-semibold">Pipeline clear</h2>
+      <div className="px-6 py-20 text-center">
+        <h2 className="mb-1.5 text-sm font-semibold">No matching issues</h2>
         <p className="mx-auto max-w-[46ch] text-xs text-muted-foreground">
-          No tickets match this filter. Press{" "}
-          <kbd className="rounded border border-border px-1 font-mono text-[10px]">C</kbd> to create
-          a ticket, or label a GitHub issue <code className="font-mono">kobo:auto</code> to trigger
-          autonomous execution.
+          Press{" "}
+          <kbd className="rounded border border-surface-border px-1.5 py-0.5 font-mono">C</kbd> to
+          create a ticket or submit a requirement for autonomous decomposition.
         </p>
       </div>
     );
   }
 
   return (
-    <div>
-      {groups.map((group) => (
-        <section key={group.stage} className="border-b border-border">
-          <div className="flex items-center gap-2 border-b border-border bg-sidebar px-4 py-1.5">
-            <Badge variant={stageBadgeVariant(group.stage)}>{group.label}</Badge>
-            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-              {group.tickets.length}
+    <div className="flex flex-col pb-8">
+      {groups.map((g) => (
+        <section key={g.stage} aria-label={`${g.label} issues`}>
+          <div className="sticky top-0 z-10 flex items-center gap-2 border-y border-surface-border/70 bg-surface/80 px-4 py-2 backdrop-blur-xs">
+            <StageIcon stage={g.stage} />
+            <span className="text-[12px] font-semibold text-foreground">{g.label}</span>
+            <span className="rounded bg-surface-raised px-1.5 py-[1px] font-mono text-[10.5px] tabular-nums text-muted-foreground">
+              {g.tickets.length}
             </span>
           </div>
 
-          <div>
-            {group.tickets.map((t) => {
+          <div className="divide-y divide-surface-border/50">
+            {g.tickets.map((t) => {
               const pinned = isShaPinned(t);
+              const latestUsage = findLatestAgent(t.id, usage);
+
               return (
                 <button
                   key={t.id}
                   type="button"
                   onClick={() => onSelectTicket(t.id)}
                   className={cn(
-                    "grid w-full grid-cols-[24px_86px_minmax(180px,1fr)_auto_auto_auto] items-center gap-2.5 border-b border-border px-4 py-2 text-left transition-colors last:border-b-0 cursor-pointer",
-                    selectedTicketId === t.id ? "bg-accent" : "hover:bg-accent/55",
+                    "grid w-full cursor-pointer grid-cols-[20px_18px_82px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-surface-hover",
+                    selectedTicketId === t.id && "bg-surface-selected",
                   )}
                 >
-                  <span
-                    className={cn("font-mono text-[11px] font-semibold", prioClass(t.priority))}
-                  >
-                    P{t.priority}
-                  </span>
-                  <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                    {t.id}
-                  </span>
+                  <PriorityBars priority={t.priority} />
+                  <StageIcon stage={t.stage} />
+                  <span className="font-mono text-[11.5px] text-muted-foreground">{t.id}</span>
                   <span className="truncate text-[13px] font-medium text-foreground">
                     {t.title}
                   </span>
-                  <Badge>{t.kind}</Badge>
-                  <Badge variant={pinned ? "live" : "default"} className="font-mono tabular-nums">
-                    {pinned ? <Check className="h-3 w-3" /> : null}
-                    {shortSha(t.candidate_sha)}
-                  </Badge>
-                  <span className="font-mono text-xs text-muted-foreground">{t.project_id}</span>
+
+                  <div className="flex items-center gap-2.5">
+                    <KindPill kind={t.kind} />
+                    {latestUsage ? (
+                      <div className="hidden items-center gap-1.5 sm:flex">
+                        <AgentAvatar
+                          name={latestUsage.profile_id}
+                          kind={latestUsage.agent_kind}
+                          size="xs"
+                        />
+                        <span className="max-w-[96px] truncate font-mono text-[11px] text-muted-foreground">
+                          {latestUsage.profile_id}
+                        </span>
+                      </div>
+                    ) : null}
+                    <span className="hidden w-16 text-right font-mono text-[11px] tabular-nums text-faint-foreground md:inline">
+                      {t.spent_cents}/{t.budget_cents}c
+                    </span>
+                    <span
+                      className={cn(
+                        "inline-flex w-[76px] items-center justify-end gap-1 font-mono text-[11px]",
+                        pinned ? "text-[var(--state-live)]" : "text-faint-foreground",
+                      )}
+                    >
+                      {t.candidate_sha ? (
+                        pinned ? (
+                          <Check className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <GitCommitHorizontal className="h-3 w-3 shrink-0" />
+                        )
+                      ) : null}
+                      {shortSha(t.candidate_sha)}
+                    </span>
+                  </div>
                 </button>
               );
             })}

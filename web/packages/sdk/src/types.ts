@@ -123,7 +123,32 @@ export interface LedgerEvent {
   actor: string;
   project_id: string;
   entity_id: string;
-  payload: string;
+  message?: string;
+  payload?: string;
+}
+
+export interface RunRecord {
+  run_id: string;
+  command: string;
+  exit_code: number;
+  duration_ms: number;
+  stdout: string;
+  stderr: string;
+  file_name: string;
+  size_bytes: number;
+}
+
+export interface ParsedRunRecord {
+  run_id: string;
+  file_name: string;
+  size_bytes: number;
+  command: string;
+  exit_code: number | null;
+  duration_ms: number | null;
+  stdout: string;
+  stderr: string;
+  stage: string;
+  ticket_id: string;
 }
 
 export interface UsageRecord {
@@ -160,6 +185,7 @@ export interface TelemetrySnapshot {
   self_upgrade: SelfUpgradeState;
   events: LedgerEvent[];
   usage: UsageRecord[];
+  runs?: RunRecord[];
   receipts: ReceiptSummary[];
 }
 
