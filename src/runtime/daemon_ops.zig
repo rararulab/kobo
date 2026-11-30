@@ -44,6 +44,7 @@ pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !RestartRe
 pub fn kickstartOnly(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
     limits.assert(cfg.service_label.len > 0);
     if (!cfg.enabled) return false;
+    if (!(try isInstalled(gpa, io, cfg))) return false;
     return kickstart(gpa, io, cfg);
 }
 
@@ -62,7 +63,7 @@ fn isInstalled(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
         return runCommandOk(io, &.{ "/bin/sh", "-c", cmd });
     }
     if (builtin.os.tag != .macos) return false;
-    const uid = currentUidAlloc(gpa, io) orelse return false;
+    const uid = currentUidAlloc(gpa, io) orelse return error.UidLookupFailed;
     defer gpa.free(uid);
     const target = try formatLaunchdTargetAlloc(gpa, uid, cfg.service_label);
     defer gpa.free(target);
@@ -226,6 +227,15 @@ test "restartAndVerify handles skipped, healthy, restart_failed, and healthz_fai
         .healthz_poll_ms = 50,
     });
     try std.testing.expectEqual(RestartResult.healthz_failed, health_fail);
+
+    try std.testing.expect(!(try kickstartOnly(gpa, io, .{
+        .check_installed_cmd = "false",
+        .restart_cmd = "true",
+    })));
+    try std.testing.expect(try kickstartOnly(gpa, io, .{
+        .check_installed_cmd = "true",
+        .restart_cmd = "true",
+    }));
 }
 
 test "waitForHealthz retries until probe succeeds within timeout" {

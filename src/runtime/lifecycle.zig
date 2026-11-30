@@ -230,9 +230,19 @@ fn promoteAndVerifyDaemon(
         return makeUpgradeOutcome(gpa, false, true, m.*, live_path, prev_path, note);
     }
     const had_prev_live = backup == .backed_up;
-    Io.Dir.cwd().rename(next_path, Io.Dir.cwd(), live_path, io) catch |err| {
+    Io.Dir.cwd().rename(next_path, Io.Dir.cwd(), live_path, io) catch {
         Io.Dir.cwd().deleteFile(io, next_path) catch {};
-        return err;
+        _ = m.step(.restart_fail);
+        try saveUpgradeState(gpa, io, opts.state_dir, m.toState(last_good_sha, opts.candidate_sha));
+        return makeUpgradeOutcome(
+            gpa,
+            false,
+            true,
+            m.*,
+            live_path,
+            prev_path,
+            "Failed to atomically swap kobo.next -> kobo.live; preserved existing kobo.live",
+        );
     };
 
     const restart_res = daemon_ops.restartAndVerify(gpa, io, opts.api_daemon) catch .restart_failed;
@@ -279,15 +289,15 @@ fn rollbackLiveBinary(
     limits.assert(prev_path.len > 0);
     limits.assert(stage_path.len > 0);
     if (had_prev_live) {
-        if (copyExecutable(gpa, io, prev_path, stage_path)) {
-            Io.Dir.cwd().rename(stage_path, Io.Dir.cwd(), live_path, io) catch {
-                Io.Dir.cwd().deleteFile(io, stage_path) catch {};
-                return copyExecutable(gpa, io, prev_path, live_path);
-            };
-            return true;
+        if (!copyExecutable(gpa, io, prev_path, stage_path)) {
+            Io.Dir.cwd().deleteFile(io, stage_path) catch {};
+            return false;
         }
-        Io.Dir.cwd().deleteFile(io, stage_path) catch {};
-        return copyExecutable(gpa, io, prev_path, live_path);
+        Io.Dir.cwd().rename(stage_path, Io.Dir.cwd(), live_path, io) catch {
+            Io.Dir.cwd().deleteFile(io, stage_path) catch {};
+            return false;
+        };
+        return true;
     }
     Io.Dir.cwd().deleteFile(io, live_path) catch return false;
     return true;
@@ -407,7 +417,7 @@ fn copyExecutable(gpa: Allocator, io: Io, src: []const u8, dst: []const u8) bool
         else => false,
     };
     if (!ok) return false;
-    const ch = std.process.run(gpa, io, .{ .argv = &.{ "/bin/chmod", "+x", dst } }) catch return false;
+    const ch = std.process.run(gpa, io, .{ .argv = &.{ "/bin/chmod", "+x", "--", dst } }) catch return false;
     defer gpa.free(ch.stdout);
     defer gpa.free(ch.stderr);
     return switch (ch.term) {
