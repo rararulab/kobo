@@ -191,13 +191,14 @@ fn toolIngestAlert(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMa
 
 fn toolOpenHumanGate(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
     const a = args orelse return error.InvalidArguments;
-    const g = try s.ledger.openHumanGate(
+    const g = try driver.openHumanGate(
+        s,
         reqStr(a, "project_id") orelse return error.MissingProjectId,
         reqStr(a, "ticket_id") orelse return error.MissingTicketId,
         model.gateCategoryFromString(reqStr(a, "category") orelse "strategic_decision") orelse .strategic_decision,
         reqStr(a, "prompt") orelse return error.MissingPrompt,
+        null,
     );
-    try s.save();
     return std.fmt.allocPrint(gpa, "{{\"gate_id\":\"{s}\",\"status\":\"{s}\"}}", .{ g.id, @tagName(g.status) });
 }
 

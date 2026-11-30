@@ -428,6 +428,32 @@ pub fn ingestAlert(store: *store_mod.Store, alert: ops_mod.AlertInput) !ops_mod.
     return res;
 }
 
+pub fn openHumanGate(
+    store: *store_mod.Store,
+    project_id: []const u8,
+    ticket_id: []const u8,
+    category: model.GateCategory,
+    prompt: []const u8,
+    github_repo_slug: ?[]const u8,
+) !*model.HumanGate {
+    store.syncClock();
+    const prev_ticket_stage: ?model.Stage = if (store.ledger.findTicket(ticket_id)) |t| t.stage else null;
+    const gate = try store.ledger.openHumanGate(project_id, ticket_id, category, prompt);
+    try store.save();
+
+    if (prev_ticket_stage) |prev| {
+        if (store.ledger.findTicket(gate.ticket_id)) |ticket| {
+            emitGitHubLifecycleFeedback(store, ticket.id, .{
+                .ticket_id = ticket.id,
+                .previous_stage = prev,
+                .new_stage = ticket.stage,
+                .note = prompt,
+            }, .{ .github_repo_slug = github_repo_slug });
+        }
+    }
+    return gate;
+}
+
 pub fn resolveHumanGate(
     store: *store_mod.Store,
     gate_id: []const u8,
@@ -523,4 +549,8 @@ test "runtime driver resolveHumanGate resumes ticket and persists ledger state" 
     try std.testing.expectEqual(model.GateStatus.approved, gate.status);
     try std.testing.expectEqual(model.Stage.implementing, store.ledger.findTicket(t.id).?.stage);
     try std.testing.expectEqual(@as(u64, 300), store.ledger.findTicket(t.id).?.budget_cents);
+
+    const gate2 = try openHumanGate(&store, "META", t.id, .strategic_decision, "Need confirmation", null);
+    try std.testing.expectEqual(model.GateStatus.pending, gate2.status);
+    try std.testing.expectEqual(model.Stage.waiting_human, store.ledger.findTicket(t.id).?.stage);
 }

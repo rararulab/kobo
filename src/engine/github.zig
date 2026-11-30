@@ -100,7 +100,10 @@ pub fn decideStageLabels(
             .{ .add_label = label_pr_open, .remove_label = label_in_progress }
         else
             null,
-        .live => .{ .add_label = label_done, .remove_label = label_pr_open },
+        .live => if (previous_stage == .releasing)
+            .{ .add_label = label_done, .remove_label = label_pr_open }
+        else
+            null,
         .waiting_human, .failed => switch (previous_stage) {
             .waiting_human, .failed => null,
             .queued => .{ .add_label = label_blocked, .remove_label = label_auto },
@@ -119,10 +122,9 @@ pub fn planStageLifecycleUpdate(
     note: []const u8,
 ) !?IssueLifecycleUpdate {
     const issue_num = ticketIssueNumber(ticket) orelse return null;
-    if (issue_num == 0) return null;
+    limits.assert(issue_num > 0);
     const labels = decideStageLabels(previous_stage, new_stage) orelse return null;
     limits.assert(labels.add_label.len > 0);
-    limits.assert(issue_num > 0);
 
     const comment_body = try formatStageComment(gpa, ticket, previous_stage, new_stage, note);
     return .{
@@ -188,14 +190,12 @@ pub fn planPrOpenedUpdate(
     pr_url: []const u8,
 ) !?IssueLifecycleUpdate {
     const issue_num = ticketIssueNumber(ticket) orelse return null;
-    if (issue_num == 0) return null;
     limits.assert(issue_num > 0);
     const sha_display = if (ticket.candidate_sha.len > 0) ticket.candidate_sha else "HEAD";
-    const body = try std.fmt.allocPrint(
-        gpa,
-        "[kobo] PR opened for `{s}` (`{s}`): {s}",
-        .{ ticket.id, sha_display, pr_url },
-    );
+    const body = if (pr_url.len > 0)
+        try std.fmt.allocPrint(gpa, "[kobo] PR opened for `{s}` (`{s}`): {s}", .{ ticket.id, sha_display, pr_url })
+    else
+        try std.fmt.allocPrint(gpa, "[kobo] PR opened for `{s}` (`{s}`).", .{ ticket.id, sha_display });
     return .{
         .issue_num = issue_num,
         .add_label = label_pr_open,
@@ -210,14 +210,12 @@ pub fn planPrMergedUpdate(
     pr_url: []const u8,
 ) !?IssueLifecycleUpdate {
     const issue_num = ticketIssueNumber(ticket) orelse return null;
-    if (issue_num == 0) return null;
     limits.assert(issue_num > 0);
     const sha_display = if (ticket.candidate_sha.len > 0) ticket.candidate_sha else "HEAD";
-    const body = try std.fmt.allocPrint(
-        gpa,
-        "[kobo] PR merged for `{s}` (`{s}`): {s}",
-        .{ ticket.id, sha_display, pr_url },
-    );
+    const body = if (pr_url.len > 0)
+        try std.fmt.allocPrint(gpa, "[kobo] PR merged for `{s}` (`{s}`): {s}", .{ ticket.id, sha_display, pr_url })
+    else
+        try std.fmt.allocPrint(gpa, "[kobo] PR merged for `{s}` (`{s}`).", .{ ticket.id, sha_display });
     return .{
         .issue_num = issue_num,
         .add_label = label_done,
@@ -409,11 +407,12 @@ test "Sans-I/O github lifecycle plans Magpie labels and comments for GH tickets 
     try std.testing.expectEqualStrings(label_in_progress, pr_stage.remove_label);
     try std.testing.expect(std.mem.indexOf(u8, pr_stage.comment_body, "abc1234567") != null);
 
-    // Releasing -> live transitions kobo:pr-open -> kobo:done.
+    // Releasing -> live transitions kobo:pr-open -> kobo:done; direct jump from non-releasing emits nothing.
     var live = (try planStageLifecycleUpdate(gpa, &gh_ticket, .releasing, .live, "Merged")).?;
     defer live.deinit(gpa);
     try std.testing.expectEqualStrings(label_done, live.add_label);
     try std.testing.expectEqualStrings(label_pr_open, live.remove_label);
+    try std.testing.expect(try planStageLifecycleUpdate(gpa, &gh_ticket, .implementing, .live, "illegal") == null);
 
     // Blocked / waiting_human transitions to kobo:blocked.
     var blocked = (try planStageLifecycleUpdate(gpa, &gh_ticket, .implementing, .waiting_human, "Gate opened")).?;
@@ -456,6 +455,14 @@ test "Sans-I/O github lifecycle plans Magpie labels and comments for GH tickets 
     defer pr_merged.deinit(gpa);
     try std.testing.expectEqualStrings(label_done, pr_merged.add_label);
     try std.testing.expectEqualStrings(label_pr_open, pr_merged.remove_label);
+
+    var pr_open_empty = (try planPrOpenedUpdate(gpa, &gh_ticket, "")).?;
+    defer pr_open_empty.deinit(gpa);
+    try std.testing.expect(std.mem.endsWith(u8, pr_open_empty.comment_body, ")."));
+
+    var pr_merged_empty = (try planPrMergedUpdate(gpa, &gh_ticket, "")).?;
+    defer pr_merged_empty.deinit(gpa);
+    try std.testing.expect(std.mem.endsWith(u8, pr_merged_empty.comment_body, ")."));
 
     // Non-GitHub local tickets must never emit issue updates.
     const local_ticket: model.Ticket = .{

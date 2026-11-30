@@ -178,8 +178,12 @@ pub fn gitHeadSha(gpa: Allocator, io: Io, repo_path: []const u8) ![]u8 {
     defer gpa.free(res.stdout);
     defer gpa.free(res.stderr);
 
+    const ok = switch (res.term) {
+        .exited => |c| c == 0,
+        else => false,
+    };
     const trimmed = std.mem.trim(u8, res.stdout, " \r\n\t");
-    if (trimmed.len == 0 or std.mem.startsWith(u8, trimmed, "fatal:")) {
+    if (!ok or trimmed.len == 0 or std.mem.startsWith(u8, trimmed, "fatal:")) {
         return gpa.dupe(u8, "0000000000000000000000000000000000000000");
     }
     return gpa.dupe(u8, trimmed);
