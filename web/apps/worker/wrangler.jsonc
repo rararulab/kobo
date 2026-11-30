@@ -12,9 +12,13 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*", "/healthz"]
-  }
-  // Bind KV for multi-node push snapshots:
-  // "kv_namespaces": [{ "binding": "KOBO_STATE", "id": "<kv-namespace-id>" }]
-  // Set secrets via `wrangler secret put`:
+  },
+  "kv_namespaces": [
+    {
+      "binding": "KOBO_STATE",
+      "id": "0f8e99f7471a4f6aae24b2e61cf1b60d"
+    }
+  ]
+  // Secrets (set via `wrangler secret put`):
   //   KOBO_INGEST_TOKEN, KOBO_UPSTREAM_URL, KOBO_UPSTREAM_TOKEN
 }
