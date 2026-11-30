@@ -91,6 +91,7 @@ pub fn decideStageLabels(
         .implementing, .researching => switch (previous_stage) {
             .queued => .{ .add_label = label_in_progress, .remove_label = label_auto },
             .waiting_human => .{ .add_label = label_in_progress, .remove_label = label_blocked },
+            .releasing => .{ .add_label = label_in_progress, .remove_label = label_pr_open },
             else => null,
         },
         .releasing => if (previous_stage == .holdout)
@@ -141,17 +142,24 @@ fn formatStageComment(
 ) ![]u8 {
     const sha_display = if (ticket.candidate_sha.len > 0) ticket.candidate_sha else "HEAD";
     return switch (new_stage) {
-        .implementing, .researching => std.fmt.allocPrint(
-            gpa,
-            "[kobo] {s} `{s}` (`{s}` -> `{s}`): {s}",
-            .{
-                if (previous_stage == .waiting_human) "Resumed" else "Picked up",
-                ticket.id,
-                @tagName(previous_stage),
-                @tagName(new_stage),
-                note,
-            },
-        ),
+        .implementing, .researching => blk: {
+            const action_verb = switch (previous_stage) {
+                .waiting_human => "Resumed",
+                .releasing => "Returned",
+                else => "Picked up",
+            };
+            break :blk std.fmt.allocPrint(
+                gpa,
+                "[kobo] {s} `{s}` (`{s}` -> `{s}`): {s}",
+                .{
+                    action_verb,
+                    ticket.id,
+                    @tagName(previous_stage),
+                    @tagName(new_stage),
+                    note,
+                },
+            );
+        },
         .releasing => std.fmt.allocPrint(
             gpa,
             "[kobo] `{s}` passed verification, review, and holdout on `{s}`; opening PR.",
@@ -429,6 +437,13 @@ test "Sans-I/O github lifecycle plans Magpie labels and comments for GH tickets 
     try std.testing.expectEqualStrings(label_in_progress, resumed.add_label);
     try std.testing.expectEqualStrings(label_blocked, resumed.remove_label);
     try std.testing.expect(std.mem.indexOf(u8, resumed.comment_body, "Resumed") != null);
+
+    // Release rejection returns kobo:pr-open -> kobo:in-progress without leaving stale labels.
+    var returned = (try planStageLifecycleUpdate(gpa, &gh_ticket, .releasing, .implementing, "Release rejected")).?;
+    defer returned.deinit(gpa);
+    try std.testing.expectEqualStrings(label_in_progress, returned.add_label);
+    try std.testing.expectEqualStrings(label_pr_open, returned.remove_label);
+    try std.testing.expect(std.mem.indexOf(u8, returned.comment_body, "Returned") != null);
 
     // Explicit PR opened / merged helpers carry the PR URL.
     var pr_open = (try planPrOpenedUpdate(gpa, &gh_ticket, "https://github.com/rararulab/kobo/pull/9")).?;
