@@ -198,21 +198,35 @@ fn collectRunsAndReceipts(gpa: Allocator, io: Io, state_dir: []const u8, max_cou
 
     const count = @min(entries.items.len, @as(usize, @intCast(max_count)));
     for (entries.items[0..count]) |entry| {
-        var file = dir.openFile(io, entry.name, .{}) catch continue;
-        defer file.close(io);
+        try appendRunAndReceipt(gpa, io, dir, entry, &out);
+    }
+    return out;
+}
 
-        const max_read: usize = if (entry.size_bytes <= limits.max_telemetry_run_file_bytes)
-            limits.max_telemetry_run_file_bytes
-        else
-            limits.max_telemetry_run_output_bytes;
-        const raw = readOpenedFileTailAlloc(gpa, io, file, entry.size_bytes, max_read) catch
-            try gpa.dupe(u8, "");
-        defer gpa.free(raw);
+fn appendRunAndReceipt(
+    gpa: Allocator,
+    io: Io,
+    dir: Io.Dir,
+    entry: RunFileEntry,
+    out: *RunCollection,
+) !void {
+    var file = dir.openFile(io, entry.name, .{}) catch return;
+    defer file.close(io);
 
+    const max_read: usize = if (entry.size_bytes <= limits.max_telemetry_run_file_bytes)
+        limits.max_telemetry_run_file_bytes
+    else
+        limits.max_telemetry_run_output_bytes;
+    const raw = readOpenedFileTailAlloc(gpa, io, file, entry.size_bytes, max_read) catch
+        try gpa.dupe(u8, "");
+    defer gpa.free(raw);
+
+    {
         var run = try parseRunRecord(gpa, entry.name, entry.size_bytes, raw);
         errdefer run.deinit(gpa);
         try out.runs.append(gpa, run);
-
+    }
+    {
         const tail = try gpa.dupe(u8, utf8TailSlice(raw, 2048));
         errdefer gpa.free(tail);
         const rec_name = try gpa.dupe(u8, entry.name);
@@ -223,7 +237,6 @@ fn collectRunsAndReceipts(gpa: Allocator, io: Io, state_dir: []const u8, max_cou
             .tail = tail,
         });
     }
-    return out;
 }
 
 fn scanRunFiles(gpa: Allocator, io: Io, dir_path: []const u8) !std.ArrayList(RunFileEntry) {

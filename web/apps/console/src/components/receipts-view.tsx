@@ -119,9 +119,9 @@ export function ReceiptsView({
                 Copy log
               </Button>
             </div>
-            <div className="flex items-start gap-1.5 rounded border border-border bg-[var(--code-bg)] px-2.5 py-1.5 font-mono text-[11.5px] text-foreground">
+            <div className="flex max-h-28 items-start gap-1.5 overflow-auto rounded border border-border bg-[var(--code-bg)] px-2.5 py-1.5 font-mono text-[11.5px] text-foreground">
               <Terminal className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              <span className="break-all">
+              <span className="whitespace-pre-wrap break-words">
                 {active.command ? active.command : "(no command recorded)"}
               </span>
             </div>

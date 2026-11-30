@@ -262,8 +262,7 @@ export function resolveTelemetryRuns(
   return [];
 }
 
-export function parseTelemetrySnapshot(raw: string): TelemetrySnapshot {
-  const parsed = JSON.parse(raw) as Partial<TelemetrySnapshot>;
+export function normalizeTelemetrySnapshot(parsed: Partial<TelemetrySnapshot>): TelemetrySnapshot {
   const base = createEmptyTelemetry(parsed.node?.name ?? "local", parsed.node?.timestamp ?? 0);
   const events: LedgerEvent[] = Array.isArray(parsed.events)
     ? parsed.events.map((ev) => ({
@@ -288,6 +287,10 @@ export function parseTelemetrySnapshot(raw: string): TelemetrySnapshot {
     runs,
     receipts,
   };
+}
+
+export function parseTelemetrySnapshot(raw: string): TelemetrySnapshot {
+  return normalizeTelemetrySnapshot(JSON.parse(raw) as Partial<TelemetrySnapshot>);
 }
 
 export function createEmptyTelemetry(nodeName: string, nowUnixSec: number): TelemetrySnapshot {

@@ -59,7 +59,9 @@ export function TicketInspector({ ticket, runs, events, onClose }: TicketInspect
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-3.5">
         <div className="flex items-center gap-2">
           <span className="font-mono text-xs text-muted-foreground">{ticket.id}</span>
-          <Badge variant={stageBadgeVariant(ticket.stage)}>{STAGE_LABELS[ticket.stage]}</Badge>
+          <Badge variant={stageBadgeVariant(ticket.stage)}>
+            {STAGE_LABELS[ticket.stage] ?? ticket.stage}
+          </Badge>
           {pinned ? (
             <Badge variant="live">
               <Check className="h-3 w-3" />
@@ -177,7 +179,7 @@ export function TicketInspector({ ticket, runs, events, onClose }: TicketInspect
 
                     {isOpen ? (
                       <div className="space-y-2 border-t border-border bg-[var(--code-bg)] p-2.5">
-                        <div className="break-all font-mono text-[11px] text-muted-foreground">
+                        <div className="max-h-20 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-muted-foreground">
                           <span className="text-foreground">{run.run_id}</span>
                           {run.command ? ` · $ ${run.command}` : ""}
                         </div>

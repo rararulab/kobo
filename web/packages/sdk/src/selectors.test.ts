@@ -95,6 +95,46 @@ describe("@kobo/sdk KoboClient", () => {
     const out = await client.fetchTelemetry("local-rara");
     expect(out.node.name).toBe("local-rara");
   });
+
+  test("fetchTelemetry normalizes legacy receipts-only responses into structured runs", async () => {
+    const legacyPayload = {
+      node: { name: "edge-node", timestamp: 1_700_000_123 },
+      events: [
+        {
+          seq: 1,
+          timestamp: 1_700_000_100,
+          kind: "blueprint.verified",
+          actor: "verifier",
+          project_id: "META",
+          entity_id: "META-T4",
+          message: ".factory/runs/verify-META-T4-1.json",
+        },
+      ],
+      receipts: [
+        {
+          name: "verify-META-T4-1.json",
+          size_bytes: 96,
+          tail: JSON.stringify({
+            run_id: "verify-META-T4-1",
+            command: "zig build check",
+            exit_code: 0,
+            duration_ms: 912,
+            stdout: "ok",
+            stderr: "",
+          }),
+        },
+      ],
+    };
+    const client = new KoboClient({
+      baseUrl: "https://kobo.example.workers.dev",
+      fetchImpl: async () => new Response(JSON.stringify(legacyPayload), { status: 200 }),
+    });
+    const out = await client.fetchTelemetry("edge-node");
+    expect(out.events[0]?.message).toBe(".factory/runs/verify-META-T4-1.json");
+    expect(out.runs).toHaveLength(1);
+    expect(out.runs[0]?.run_id).toBe("verify-META-T4-1");
+    expect(out.runs[0]?.duration_ms).toBe(912);
+  });
 });
 
 describe("@kobo/sdk Zig-to-TypeScript telemetry contract & ANSI helpers", () => {
