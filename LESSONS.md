@@ -30,3 +30,8 @@ Inspired by `yetone/magpie`'s autonomous engineering loop: Meta-Factory code is 
 - **Why**: Parallel coding sandboxes are fast, but running multiple full build/test suites concurrently saturates CPU/RAM and causes flaky timeouts.
 - **Mechanical Guard (Graduated)**: `src/engine/scheduler.zig` runs implementation concurrently across workers while serializing heavy `verifying`/`holdout` slots via `verify_mutex`.
 - **Seen**: 3× (Graduated into `scheduler.zig`).
+
+### 6. Implicit `std.c.*` compiles on macOS but breaks static Linux CI
+- **Why**: macOS links `libSystem` implicitly, hiding `std.c.getenv` dependencies that fail on Linux without `-lc`.
+- **Mechanical Guard (Graduated)**: `src/tools/lint.zig` (Rule #10) forbids `std.c.*` calls across `src/`; environment values are injected explicitly from `std.process.Init.environ_map`, and `tools/check_zig_style.sh` cross-compiles `x86_64-linux` locally.
+- **Seen**: 1× (Graduated immediately due to Linux CI red on `b259c0f`).

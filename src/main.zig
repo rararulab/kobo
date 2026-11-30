@@ -11,5 +11,5 @@ pub fn main(init: std.process.Init) !void {
     const out = &stdout_fw.interface;
     defer out.flush() catch {};
 
-    try factory.interface.cli.execute(init.gpa, init.io, raw_args, out);
+    try factory.interface.cli.executeWithEnv(init.gpa, init.io, raw_args, init.environ_map, out);
 }

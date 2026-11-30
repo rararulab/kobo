@@ -14,6 +14,7 @@ const bootstrap = @import("../engine/bootstrap.zig");
 const templates = @import("../engine/templates.zig");
 const acceptance = @import("../engine/acceptance.zig");
 const audit = @import("../engine/audit.zig");
+const ci_watch = @import("../engine/ci_watch.zig");
 const self_upgrade = @import("../engine/self_upgrade.zig");
 const http_server = @import("http_server.zig");
 const mcp = @import("mcp.zig");
@@ -24,7 +25,13 @@ pub const Context = struct {
     io: Io,
     state_dir: []const u8,
     ledger: *ledger_mod.Ledger,
+    env: ?*const std.process.Environ.Map = null,
     out: *Io.Writer,
+
+    fn getEnv(self: *const Context, key: []const u8) ?[]const u8 {
+        const m = self.env orelse return null;
+        return m.get(key);
+    }
 };
 
 const CommandFn = *const fn (ctx: *Context, argv: args_mod.ArgView) anyerror!void;
@@ -47,6 +54,7 @@ const command_table = std.StaticStringMap(CommandFn).initComptime(.{
     .{ "ops", cmdOps },
     .{ "holdout", cmdHoldout },
     .{ "audit", cmdAudit },
+    .{ "ci", cmdCi },
     .{ "gate", cmdGate },
     .{ "status", cmdStatus },
     .{ "gateway", cmdGateway },
@@ -55,6 +63,10 @@ const command_table = std.StaticStringMap(CommandFn).initComptime(.{
 });
 
 pub fn execute(gpa: Allocator, io: Io, raw_args: []const []const u8, out: *Io.Writer) !void {
+    return executeWithEnv(gpa, io, raw_args, null, out);
+}
+
+pub fn executeWithEnv(gpa: Allocator, io: Io, raw_args: []const []const u8, env: ?*const std.process.Environ.Map, out: *Io.Writer) !void {
     const state_dir = extractGlobalStateDir(raw_args);
     var filtered: std.ArrayList([]const u8) = .empty;
     defer filtered.deinit(gpa);
@@ -83,7 +95,7 @@ pub fn execute(gpa: Allocator, io: Io, raw_args: []const []const u8, out: *Io.Wr
     var l = try ledger_mod.Ledger.init(gpa, io, state_dir);
     defer l.deinit();
 
-    var ctx: Context = .{ .gpa = gpa, .io = io, .state_dir = state_dir, .ledger = &l, .out = out };
+    var ctx: Context = .{ .gpa = gpa, .io = io, .state_dir = state_dir, .ledger = &l, .env = env, .out = out };
     try handler(&ctx, args_mod.ArgView.init(argv[1..]));
 }
 
@@ -181,7 +193,7 @@ fn cmdAsk(ctx: *Context, argv: args_mod.ArgView) !void {
     }
     if (!flags.has("--run")) return;
 
-    const hooks = parseStepHooks(flags, true);
+    const hooks = parseStepHooks(ctx, flags, true);
     const concurrency = flags.intOr(usize, "--concurrency", 3);
     const eff_sb = sandbox_mod.resolveBackend(ctx.gpa, ctx.io, hooks.sandbox_policy.backend);
     try ctx.out.print("\n--- Executing parallel sandboxed pool (concurrency={d}, sandbox={s}) ---\n", .{ concurrency, @tagName(eff_sb) });
@@ -216,7 +228,7 @@ fn cmdTicket(ctx: *Context, argv: args_mod.ArgView) !void {
 }
 
 fn cmdTick(ctx: *Context, argv: args_mod.ArgView) !void {
-    const hooks = parseStepHooks(argv, false);
+    const hooks = parseStepHooks(ctx, argv, false);
     const tid = argv.positional(0, &step_value_flags) orelse blk: {
         const next = blueprint.pickNextRunnable(ctx.ledger, argv.str("--project")) orelse {
             try ctx.out.writeAll("No runnable tickets.\n");
@@ -229,7 +241,7 @@ fn cmdTick(ctx: *Context, argv: args_mod.ArgView) !void {
 }
 
 fn cmdRun(ctx: *Context, argv: args_mod.ArgView) !void {
-    const hooks = parseStepHooks(argv, true);
+    const hooks = parseStepHooks(ctx, argv, true);
     const concurrency = argv.intOr(usize, "--concurrency", 3);
     const eff_sb = sandbox_mod.resolveBackend(ctx.gpa, ctx.io, hooks.sandbox_policy.backend);
     try ctx.out.print("Running parallel sandboxed pool (concurrency={d}, sandbox={s})\n", .{ concurrency, @tagName(eff_sb) });
@@ -245,14 +257,23 @@ fn cmdRun(ctx: *Context, argv: args_mod.ArgView) !void {
 }
 
 fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
-    const hooks = parseStepHooks(argv, true);
+    const hooks = parseStepHooks(ctx, argv, true);
     const max_cycles: u32 = if (argv.has("--once")) 1 else argv.intOr(u32, "--max-cycles", 1);
     const concurrency = argv.intOr(usize, "--concurrency", 3);
     const run_audit = argv.has("--audit");
+    const run_ci_sync = argv.has("--ci-sync");
     const do_upgrade = argv.has("--self-upgrade");
 
     for (0..max_cycles) |cycle| {
         try ctx.out.print("=== Kobo Autonomous Loop [cycle {d}/{d}] ===\n", .{ cycle + 1, max_cycles });
+        var main_ci_red = false;
+        if (run_ci_sync) {
+            const ci = try ci_watch.syncGitHubCi(ctx.ledger, argv.strOr("--project", "META"), argv.str("--repo"), null);
+            main_ci_red = ci.main_ci_red;
+            try ctx.out.print("  ci-sync: checked={d} failures={d} incidents_opened={d} main_red={s}\n", .{
+                ci.runs_checked, ci.failures_detected, ci.incidents_opened, if (ci.main_ci_red) "true" else "false",
+            });
+        }
         const sum = try scheduler.runParallelPool(ctx.ledger, .{
             .project_filter = argv.str("--project"),
             .concurrency = concurrency,
@@ -266,7 +287,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             defer rep.deinit(ctx.gpa);
             try ctx.out.print("  audit: events={d} graduation_candidates={d} report={s}\n", .{ rep.total_events, rep.graduation_candidates, rep.report_path });
         }
-        if (do_upgrade) {
+        if (do_upgrade and !main_ci_red) {
             var up = try self_upgrade.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir });
             defer up.deinit(ctx.gpa);
             try ctx.out.print("  self-upgrade: promoted={s} rolled_back={s} frozen={s} ({s})\n", .{
@@ -388,6 +409,17 @@ fn cmdAudit(ctx: *Context, _: args_mod.ArgView) !void {
     }
 }
 
+fn cmdCi(ctx: *Context, argv: args_mod.ArgView) !void {
+    if (argv.items.len >= 1 and std.mem.eql(u8, argv.items[0], "sync")) {
+        const flags = args_mod.ArgView.init(argv.items[1..]);
+        const sum = try ci_watch.syncGitHubCi(ctx.ledger, flags.strOr("--project", "META"), flags.str("--repo"), null);
+        return ctx.out.print("GitHub CI sync: checked={d} failures={d} incidents_opened={d} main_red={s}\n", .{
+            sum.runs_checked, sum.failures_detected, sum.incidents_opened, if (sum.main_ci_red) "true" else "false",
+        });
+    }
+    try ctx.out.writeAll("Usage: kobo ci sync [--project META] [--repo owner/name]\n");
+}
+
 fn cmdGate(ctx: *Context, argv: args_mod.ArgView) !void {
     if (argv.items.len >= 1 and std.mem.eql(u8, argv.items[0], "list")) {
         for (ctx.ledger.gates.items) |g| {
@@ -482,7 +514,7 @@ fn printGatewayStatus(ctx: *Context, gw: *const gateway_mod.Gateway, as_json: bo
 
 fn cmdServe(ctx: *Context, argv: args_mod.ArgView) !void {
     try ctx.out.flush();
-    try http_server.serve(ctx.ledger, argv.strOr("--host", "127.0.0.1"), argv.intOr(u16, "--port", 8787));
+    try http_server.serve(ctx.ledger, argv.strOr("--host", "127.0.0.1"), argv.intOr(u16, "--port", 8787), ctx.getEnv("FACTORY_API_TOKEN"));
 }
 
 fn cmdMcp(ctx: *Context, _: args_mod.ArgView) !void {
@@ -496,7 +528,7 @@ const step_value_flags = [_][]const u8{
     "--research-cmd", "--release-cmd",
 };
 
-fn parseStepHooks(flags: args_mod.ArgView, default_sandbox_auto: bool) blueprint.StepHooks {
+fn parseStepHooks(ctx: *const Context, flags: args_mod.ArgView, default_sandbox_auto: bool) blueprint.StepHooks {
     var backend: sandbox_mod.SandboxBackend = if (default_sandbox_auto) .auto else .none;
     if (flags.has("--worktree")) backend = .none;
     if (flags.str("--sandbox")) |sb| backend = sandbox_mod.backendFromString(sb) orelse backend;
@@ -509,7 +541,7 @@ fn parseStepHooks(flags: args_mod.ArgView, default_sandbox_auto: bool) blueprint
         .research_poc_cmd = flags.str("--research-cmd"),
         .release_cmd = flags.str("--release-cmd"),
         .use_worktree = flags.has("--worktree"),
-        .sandbox_policy = .{ .backend = backend },
+        .sandbox_policy = .{ .backend = backend, .home_dir = ctx.getEnv("HOME") orelse "/tmp" },
     };
 }
 
@@ -535,6 +567,7 @@ fn printUsage(out: *Io.Writer) !void {
         \\  ops ingest ...              Ingest prod alert (dedup + P0 auto-rollback + SRE ticket)
         \\  holdout list|add ...        Inspect or lock external isolated black-box holdout scenarios
         \\  audit                       Run Magpie-style nightly postmortem & 3-strikes graduation audit
+        \\  ci sync [--repo o/r]        Sync GitHub Actions CI failures into Kobo incident ledger
         \\  gate list | resolve ...     Inspect or approve/reject async Human Gates
         \\  status [--json]             Print factory ledger status
         \\  gateway status|set-magpie|dispatch  Manage Unified Multi-Agent Gateway

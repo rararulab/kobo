@@ -17,6 +17,7 @@ pub const runtime = struct {
 pub const engine = struct {
     pub const acceptance = @import("engine/acceptance.zig");
     pub const audit = @import("engine/audit.zig");
+    pub const ci_watch = @import("engine/ci_watch.zig");
     pub const self_upgrade = @import("engine/self_upgrade.zig");
     pub const templates = @import("engine/templates.zig");
     pub const research = @import("engine/research.zig");
@@ -46,6 +47,7 @@ test {
     _ = runtime.gateway;
     _ = engine.acceptance;
     _ = engine.audit;
+    _ = engine.ci_watch;
     _ = engine.self_upgrade;
     _ = engine.templates;
     _ = engine.research;

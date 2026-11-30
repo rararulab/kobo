@@ -32,4 +32,7 @@ grep -q 'limits.assert' src/core/transition.zig
 grep -q 'limits.assert' src/engine/blueprint.zig
 grep -q 'limits.assert' src/engine/ops.zig
 
-echo "[style] ALL MATKLAD / TIGERSTYLE DOC & ASSERTION CHECKS PASSED!"
+echo "[style] 4. Cross-compile check for zero-libc Linux target (x86_64-linux)"
+zig build -Dtarget=x86_64-linux --prefix .zig-cache/linux-check
+
+echo "[style] ALL MATKLAD / TIGERSTYLE DOC, CROSS-OS & ASSERTION CHECKS PASSED!"

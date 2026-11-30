@@ -15,6 +15,7 @@ const Allocator = std.mem.Allocator;
 ///   8. TigerBeetle `DeadFilesDetector`: zero orphaned `.zig` files ignored by lazy compilation
 ///   9. Strict Sans-I/O Core: pure `src/core/` state machines (`limits`, `model`, `transition`, `machines`)
 ///      MUST NOT touch `std.Io`, `std.fs`, `std.process`, or `std.posix`
+///  10. Zero implicit libc (`std.c.*`) calls so static Linux & macOS builds stay portable
 const max_fn_lines: u32 = 75;
 const max_file_lines: u32 = 600;
 const max_else_if_depth_general: u32 = 2;
@@ -186,6 +187,7 @@ fn checkAstNodes(
             checkBuiltinImport(state, tree, node, full_path, rel_under_src, layer);
         }
         if (tag == .field_access and layer != .tools) checkDebugAssert(state, tree, node, full_path);
+        if (tag == .field_access and layer != .tools) checkImplicitLibc(state, tree, node, full_path);
         if (tag == .field_access and isSansIoCoreFile(rel_under_src)) checkSansIoPurity(state, tree, node, full_path);
         if (std.mem.eql(u8, rel_under_src, "core/model.zig") and tag == .identifier) {
             const tok = tree.nodeMainToken(node);
@@ -333,6 +335,14 @@ fn checkDebugAssert(state: *LintState, tree: *const Ast, node: Ast.Node.Index, f
     if (std.mem.eql(u8, src, "std.debug.assert")) {
         const line = tree.tokenLocation(0, tree.nodeMainToken(node)).line + 1;
         state.fail(full_path, line, "use always-on 'limits.assert' instead of 'std.debug.assert'", .{});
+    }
+}
+
+fn checkImplicitLibc(state: *LintState, tree: *const Ast, node: Ast.Node.Index, full_path: []const u8) void {
+    const src = tree.getNodeSource(node);
+    if (std.mem.startsWith(u8, src, "std.c.")) {
+        const line = tree.tokenLocation(0, tree.nodeMainToken(node)).line + 1;
+        state.fail(full_path, line, "implicit libc call '{s}' breaks static Linux builds; inject via std.process.Init.environ_map", .{src});
     }
 }
 

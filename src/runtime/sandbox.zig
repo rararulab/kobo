@@ -26,6 +26,8 @@ pub const SandboxPolicy = struct {
     allow_network: bool = true,
     /// Optional absolute host path (e.g. `<state_dir>/holdouts`) kernel-denied for reads during implementation.
     hidden_read_dir: ?[]const u8 = null,
+    /// Explicit caller-injected home directory (avoids libc `getenv` for static zero-libc Linux builds).
+    home_dir: []const u8 = "/tmp",
 };
 
 pub const SandboxHandle = struct {
@@ -191,7 +193,7 @@ fn execDocker(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
 }
 
 fn execSeatbelt(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
-    const profile = try buildMacosSeatbeltProfile(gpa, req.handle.root_dir, req.policy.allow_network, req.policy.hidden_read_dir);
+    const profile = try buildMacosSeatbeltProfile(gpa, req.handle.root_dir, req.policy.allow_network, req.policy.hidden_read_dir, req.policy.home_dir);
     defer gpa.free(profile);
 
     var sb_argv: std.ArrayList([]const u8) = .empty;
@@ -228,9 +230,9 @@ pub fn fetchVerifiedCommitToHost(gpa: Allocator, io: Io, host_repo_path: []const
     return runner.gitHeadSha(gpa, io, handle.workspace_dir);
 }
 
-pub fn buildMacosSeatbeltProfile(gpa: Allocator, sandbox_root: []const u8, allow_network: bool, hidden_read_dir: ?[]const u8) ![]u8 {
+pub fn buildMacosSeatbeltProfile(gpa: Allocator, sandbox_root: []const u8, allow_network: bool, hidden_read_dir: ?[]const u8, home_dir: []const u8) ![]u8 {
     const net_rule = if (allow_network) "(allow network*)" else "(deny network*)";
-    const home_str: []const u8 = if (std.c.getenv("HOME")) |h| std.mem.span(h) else "/tmp";
+    const home_str: []const u8 = if (home_dir.len > 0) home_dir else "/tmp";
     const hide_rule = if (hidden_read_dir) |hd|
         try std.fmt.allocPrint(gpa, "(deny file-read* (subpath \"{s}\"))\n", .{hd})
     else

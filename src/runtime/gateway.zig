@@ -364,10 +364,6 @@ pub const Gateway = struct {
 
     fn resolveBinaryAlloc(self: *const Gateway, prof: *const AgentProfile, default_name: []const u8) ![]u8 {
         if (prof.bin.len > 0) return self.gpa.dupe(u8, prof.bin);
-        if (std.c.getenv("HOME")) |home_ptr| {
-            const candidate = try std.fmt.allocPrint(self.gpa, "{s}/.local/bin/{s}", .{ std.mem.span(home_ptr), default_name });
-            if (Io.Dir.cwd().access(self.io, candidate, .{})) |_| return candidate else |_| self.gpa.free(candidate);
-        }
         return self.gpa.dupe(u8, default_name);
     }
 

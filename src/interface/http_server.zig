@@ -41,12 +41,12 @@ const routes = [_]Route{
     .{ .method = .POST, .path = "/api/v1/gates/resolve", .mutating = true, .handler = handleGateResolve },
 };
 
-pub fn serve(l: *ledger_mod.Ledger, host: []const u8, port: u16) !void {
+pub fn serve(l: *ledger_mod.Ledger, host: []const u8, port: u16, expected_token: ?[]const u8) !void {
     const addr = try Io.net.IpAddress.parse(host, port);
     var tcp_server = try addr.listen(l.io, .{ .reuse_address = true });
     defer tcp_server.deinit(l.io);
 
-    std.debug.print("Meta-Factory Control Plane listening on http://{s}:{d}\n", .{ host, port });
+    std.debug.print("Kobo Control Plane listening on http://{s}:{d}\n", .{ host, port });
 
     while (true) { // unbounded: daemon loop
         const stream = tcp_server.accept(l.io) catch |err| {
@@ -54,13 +54,13 @@ pub fn serve(l: *ledger_mod.Ledger, host: []const u8, port: u16) !void {
             continue;
         };
         defer stream.close(l.io);
-        handleConnection(l, stream) catch |err| {
+        handleConnection(l, stream, expected_token) catch |err| {
             std.debug.print("connection error: {s}\n", .{@errorName(err)});
         };
     }
 }
 
-fn handleConnection(l: *ledger_mod.Ledger, stream: Io.net.Stream) !void {
+fn handleConnection(l: *ledger_mod.Ledger, stream: Io.net.Stream, expected_token: ?[]const u8) !void {
     var in_buf: [16 * 1024]u8 = undefined;
     var out_buf: [16 * 1024]u8 = undefined;
     var net_reader = stream.reader(l.io, &in_buf);
@@ -96,7 +96,6 @@ fn handleConnection(l: *ledger_mod.Ledger, stream: Io.net.Stream) !void {
         }
     }
 
-    const expected_token: ?[]const u8 = if (std.c.getenv("FACTORY_API_TOKEN")) |p| std.mem.span(p) else null;
     var resp = try routeRequestWithAuth(l, l.gpa, method, target_copy, body_buf.items, auth_header_copy, expected_token);
     defer resp.deinit(l.gpa);
 

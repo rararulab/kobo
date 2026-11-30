@@ -206,6 +206,27 @@ pub fn decideOpsAlert(already_open: bool, severity: model.Severity, has_previous
     };
 }
 
+// ---------------------------------------------------------------------------
+// 4. Sans-I/O GitHub Actions CI Failure Decision (Kobo CI Self-Awareness)
+// ---------------------------------------------------------------------------
+
+pub const CiDecision = struct {
+    should_alert: bool,
+    severity: model.Severity,
+    blocks_self_upgrade: bool,
+};
+
+pub fn decideCiRun(branch: []const u8, conclusion: []const u8) CiDecision {
+    const is_failed = std.mem.eql(u8, conclusion, "failure") or std.mem.eql(u8, conclusion, "timed_out");
+    if (!is_failed) return .{ .should_alert = false, .severity = .p2, .blocks_self_upgrade = false };
+    const is_main = std.mem.eql(u8, branch, "main") or std.mem.eql(u8, branch, "master");
+    return .{
+        .should_alert = true,
+        .severity = if (is_main) .p0 else .p1,
+        .blocks_self_upgrade = is_main,
+    };
+}
+
 test "Sans-I/O SelfUpgradeMachine transitions, freeze breaker, and unfreeze without any I/O" {
     var m: SelfUpgradeMachine = .{};
     try std.testing.expectEqual(UpgradeEffect.run_build, m.step(.begin));
