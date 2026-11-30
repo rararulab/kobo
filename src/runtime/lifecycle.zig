@@ -399,4 +399,23 @@ test "runtime runSelfUpgrade skips rebuild and canary when candidate_sha matches
     try std.testing.expect(!out.frozen);
     try std.testing.expectEqual(@as(u32, 0), out.consecutive_failures);
     try std.testing.expectEqualStrings(self_upgrade.skip_verified_head_note, out.note);
+
+    // Fail-closed: frozen state must surface freeze alert even when HEAD == last_good_sha.
+    try saveUpgradeState(gpa, io, state_dir, .{
+        .frozen = true,
+        .consecutive_failures = self_upgrade.max_consecutive_failures,
+        .upgrades_succeeded = 1,
+        .last_good_sha = "abcdef1234567890",
+        .last_attempt_sha = "abcdef1234567890",
+    });
+    var frozen_out = try runSelfUpgrade(gpa, io, .{
+        .state_dir = state_dir,
+        .build_cmd = "false",
+        .canary_cmd = "false",
+        .candidate_sha = "abcdef1234567890",
+    });
+    defer frozen_out.deinit(gpa);
+    try std.testing.expect(frozen_out.frozen);
+    try std.testing.expect(!frozen_out.promoted);
+    try std.testing.expect(!frozen_out.rolled_back);
 }

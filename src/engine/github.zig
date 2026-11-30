@@ -90,11 +90,16 @@ pub fn decideStageLabels(
 ) ?LabelTransition {
     if (previous_stage == new_stage) return null;
     return switch (new_stage) {
-        .implementing, .researching => switch (previous_stage) {
+        .implementing => switch (previous_stage) {
             .queued => .{ .add_label = label_in_progress, .remove_label = label_auto },
             .waiting_human => .{ .add_label = label_in_progress, .remove_label = label_blocked },
             .releasing => .{ .add_label = label_in_progress, .remove_label = label_pr_open },
-            else => null,
+            .researching, .implementing, .verifying, .reviewing, .holdout, .live, .failed, .cancelled => null,
+        },
+        .researching => switch (previous_stage) {
+            .queued => .{ .add_label = label_in_progress, .remove_label = label_auto },
+            .waiting_human => .{ .add_label = label_in_progress, .remove_label = label_blocked },
+            .researching, .implementing, .verifying, .reviewing, .holdout, .releasing, .live, .failed, .cancelled => null,
         },
         .releasing => if (previous_stage == .holdout)
             .{ .add_label = label_pr_open, .remove_label = label_in_progress }
@@ -104,11 +109,22 @@ pub fn decideStageLabels(
             .{ .add_label = label_done, .remove_label = label_pr_open }
         else
             null,
-        .waiting_human, .failed => switch (previous_stage) {
-            .waiting_human, .failed => null,
+        .waiting_human => switch (previous_stage) {
             .queued => .{ .add_label = label_blocked, .remove_label = label_auto },
+            .researching, .implementing, .verifying, .reviewing, .holdout => .{
+                .add_label = label_blocked,
+                .remove_label = label_in_progress,
+            },
             .releasing => .{ .add_label = label_blocked, .remove_label = label_pr_open },
-            else => .{ .add_label = label_blocked, .remove_label = label_in_progress },
+            .waiting_human, .live, .failed, .cancelled => null,
+        },
+        .failed => switch (previous_stage) {
+            .researching, .implementing, .verifying, .reviewing, .holdout => .{
+                .add_label = label_blocked,
+                .remove_label = label_in_progress,
+            },
+            .releasing => .{ .add_label = label_blocked, .remove_label = label_pr_open },
+            .queued, .waiting_human, .live, .failed, .cancelled => null,
         },
         .queued, .verifying, .reviewing, .holdout, .cancelled => null,
     };
@@ -127,6 +143,7 @@ pub fn planStageLifecycleUpdate(
     limits.assert(labels.add_label.len > 0);
 
     const comment_body = try formatStageComment(gpa, ticket, previous_stage, new_stage, note);
+    limits.assert(comment_body.len > 0);
     return .{
         .issue_num = issue_num,
         .add_label = labels.add_label,
@@ -510,4 +527,20 @@ test "Sans-I/O github lifecycle plans Magpie labels and comments for GH tickets 
     try std.testing.expect(try planStageLifecycleUpdate(gpa, &local_ticket, .queued, .implementing, "Dequeued") == null);
     try std.testing.expect(try planPrOpenedUpdate(gpa, &local_ticket, "https://example.com/pr/1") == null);
     try std.testing.expect(try planPrMergedUpdate(gpa, &local_ticket, "https://example.com/pr/1") == null);
+
+    // Exhaustive transition invariant: every label transition emitted by decideStageLabels
+    // must be a legal blueprint transition (terminal stages never transition).
+    const blueprint = @import("blueprint.zig");
+    const stages = std.enums.values(model.Stage);
+    for (stages) |from| {
+        for (stages) |to| {
+            if (decideStageLabels(from, to) != null) {
+                try std.testing.expect(blueprint.isLegalTransition(from, to));
+            }
+        }
+    }
+    try std.testing.expect(decideStageLabels(.live, .waiting_human) == null);
+    try std.testing.expect(decideStageLabels(.cancelled, .failed) == null);
+    try std.testing.expect(decideStageLabels(.queued, .failed) == null);
+    try std.testing.expect(decideStageLabels(.releasing, .researching) == null);
 }
