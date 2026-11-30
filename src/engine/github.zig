@@ -150,45 +150,57 @@ fn formatStageComment(
                 .releasing => "Returned",
                 else => "Picked up",
             };
-            break :blk std.fmt.allocPrint(
+            const prefix = try std.fmt.allocPrint(
                 gpa,
-                "[kobo] {s} `{s}` (`{s}` -> `{s}`): {s}",
-                .{
-                    action_verb,
-                    ticket.id,
-                    @tagName(previous_stage),
-                    @tagName(new_stage),
-                    note,
-                },
+                "[kobo] {s} `{s}` (`{s}` -> `{s}`)",
+                .{ action_verb, ticket.id, @tagName(previous_stage), @tagName(new_stage) },
             );
+            defer gpa.free(prefix);
+            break :blk formatPrefixWithNote(gpa, prefix, note);
         },
         .releasing => std.fmt.allocPrint(
             gpa,
             "[kobo] `{s}` passed verification, review, and holdout on `{s}`; opening PR.",
             .{ ticket.id, sha_display },
         ),
-        .live => std.fmt.allocPrint(
-            gpa,
-            "[kobo] `{s}` is live (`{s}`): {s}",
-            .{ ticket.id, sha_display, note },
-        ),
-        .waiting_human, .failed => blk: {
-            if (note.len > 0 and ticket.last_error.len > 0 and !std.mem.eql(u8, note, ticket.last_error)) {
-                break :blk std.fmt.allocPrint(
-                    gpa,
-                    "[kobo] `{s}` blocked (`{s}`): {s} ({s})",
-                    .{ ticket.id, @tagName(new_stage), note, ticket.last_error },
-                );
-            }
-            const reason = if (note.len > 0) note else ticket.last_error;
-            break :blk std.fmt.allocPrint(
+        .live => blk: {
+            const prefix = try std.fmt.allocPrint(
                 gpa,
-                "[kobo] `{s}` blocked (`{s}`): {s}",
-                .{ ticket.id, @tagName(new_stage), reason },
+                "[kobo] `{s}` is live (`{s}`)",
+                .{ ticket.id, sha_display },
             );
+            defer gpa.free(prefix);
+            break :blk formatPrefixWithNote(gpa, prefix, note);
         },
+        .waiting_human, .failed => formatBlockedComment(gpa, ticket, new_stage, note),
         else => unreachable,
     };
+}
+
+fn formatPrefixWithNote(gpa: Allocator, prefix: []const u8, note: []const u8) ![]u8 {
+    if (note.len > 0) {
+        return std.fmt.allocPrint(gpa, "{s}: {s}", .{ prefix, note });
+    }
+    return std.fmt.allocPrint(gpa, "{s}.", .{prefix});
+}
+
+fn formatBlockedComment(
+    gpa: Allocator,
+    ticket: *const model.Ticket,
+    new_stage: model.Stage,
+    note: []const u8,
+) ![]u8 {
+    const prefix = try std.fmt.allocPrint(
+        gpa,
+        "[kobo] `{s}` blocked (`{s}`)",
+        .{ ticket.id, @tagName(new_stage) },
+    );
+    defer gpa.free(prefix);
+    if (note.len > 0 and ticket.last_error.len > 0 and !std.mem.eql(u8, note, ticket.last_error)) {
+        return std.fmt.allocPrint(gpa, "{s}: {s} ({s})", .{ prefix, note, ticket.last_error });
+    }
+    const reason = if (note.len > 0) note else ticket.last_error;
+    return formatPrefixWithNote(gpa, prefix, reason);
 }
 
 pub fn planPrOpenedUpdate(
@@ -471,6 +483,21 @@ test "Sans-I/O github lifecycle plans Magpie labels and comments for GH tickets 
     var pr_merged_empty = (try planPrMergedUpdate(gpa, &gh_ticket, "")).?;
     defer pr_merged_empty.deinit(gpa);
     try std.testing.expect(std.mem.endsWith(u8, pr_merged_empty.comment_body, ")."));
+
+    // Empty notes and empty last_error omit trailing ": ".
+    const bare_gh_ticket: model.Ticket = .{
+        .id = "META-T4",
+        .project_id = "META",
+        .title = "[GH#4] Bare",
+        .brief = "",
+    };
+    var empty_resume = (try planStageLifecycleUpdate(gpa, &bare_gh_ticket, .waiting_human, .implementing, "")).?;
+    defer empty_resume.deinit(gpa);
+    try std.testing.expect(std.mem.endsWith(u8, empty_resume.comment_body, ")."));
+
+    var empty_blocked = (try planStageLifecycleUpdate(gpa, &bare_gh_ticket, .implementing, .waiting_human, "")).?;
+    defer empty_blocked.deinit(gpa);
+    try std.testing.expect(std.mem.endsWith(u8, empty_blocked.comment_body, ")."));
 
     // Non-GitHub local tickets must never emit issue updates.
     const local_ticket: model.Ticket = .{
