@@ -22,6 +22,7 @@ pub const UpgradeEvent = enum {
     build_fail,
     canary_ok,
     canary_fail,
+    restart_fail,
     unfreeze,
 };
 
@@ -46,6 +47,7 @@ pub const UpgradeState = struct {
 pub const SelfUpgradeMachine = struct {
     phase: UpgradePhase = .idle,
     consecutive_failures: u32 = 0,
+    prior_consecutive_failures: u32 = 0,
     frozen: bool = false,
     upgrades_succeeded: u32 = 0,
     upgrades_rolled_back: u32 = 0,
@@ -98,6 +100,7 @@ pub const SelfUpgradeMachine = struct {
             },
             .canary_ok => {
                 limits.assert(self.phase == .canary_testing and !self.frozen);
+                self.prior_consecutive_failures = self.consecutive_failures;
                 self.consecutive_failures = 0;
                 self.upgrades_succeeded += 1;
                 self.phase = .promoted;
@@ -105,6 +108,13 @@ pub const SelfUpgradeMachine = struct {
             },
             .canary_fail => {
                 limits.assert(self.phase == .canary_testing);
+                return self.onFailure();
+            },
+            .restart_fail => {
+                limits.assert(self.phase == .promoted);
+                limits.assert(self.upgrades_succeeded > 0);
+                self.upgrades_succeeded -= 1;
+                self.consecutive_failures = self.prior_consecutive_failures;
                 return self.onFailure();
             },
         }
@@ -196,4 +206,26 @@ test "Sans-I/O SelfUpgradeMachine enforces freeze breaker and fail-closed state 
     defer arena.deinit();
     const corrupt = parseStateFailClosed(arena.allocator(), "{not-json");
     try std.testing.expect(corrupt.frozen);
+}
+
+test "Sans-I/O SelfUpgradeMachine restart_fail reverts promotion and counts toward freeze" {
+    var m: SelfUpgradeMachine = .{};
+    try std.testing.expectEqual(UpgradeEffect.run_build, m.step(.begin));
+    try std.testing.expectEqual(UpgradeEffect.run_canary, m.step(.build_ok));
+    try std.testing.expectEqual(UpgradeEffect.promote_atomic, m.step(.canary_ok));
+    try std.testing.expectEqual(@as(u32, 1), m.upgrades_succeeded);
+
+    try std.testing.expectEqual(UpgradeEffect.discard_candidate, m.step(.restart_fail));
+    try std.testing.expectEqual(@as(u32, 0), m.upgrades_succeeded);
+    try std.testing.expectEqual(@as(u32, 1), m.upgrades_rolled_back);
+    try std.testing.expectEqual(@as(u32, 1), m.consecutive_failures);
+    try std.testing.expect(!m.frozen);
+
+    try std.testing.expectEqual(UpgradeEffect.run_build, m.step(.begin));
+    try std.testing.expectEqual(UpgradeEffect.run_canary, m.step(.build_ok));
+    try std.testing.expectEqual(UpgradeEffect.promote_atomic, m.step(.canary_ok));
+    try std.testing.expectEqual(UpgradeEffect.emit_freeze_alert, m.step(.restart_fail));
+    try std.testing.expectEqual(@as(u32, 0), m.upgrades_succeeded);
+    try std.testing.expectEqual(@as(u32, 2), m.upgrades_rolled_back);
+    try std.testing.expect(m.frozen);
 }

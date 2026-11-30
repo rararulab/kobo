@@ -152,6 +152,10 @@ fn simulateSelfUpgrade(up: *self_upgrade.SelfUpgradeMachine, rand: std.Random) v
     if (rand.boolean()) {
         limits.assert(up.step(.canary_ok) == .promote_atomic);
         limits.assert(up.consecutive_failures == 0 and !up.frozen);
+        if (rand.intRangeAtMost(u8, 0, 4) == 0) {
+            _ = up.step(.restart_fail);
+            limits.assert(up.consecutive_failures < self_upgrade.max_consecutive_failures or up.frozen);
+        }
     } else {
         _ = up.step(.canary_fail);
         limits.assert(up.consecutive_failures < self_upgrade.max_consecutive_failures or up.frozen);

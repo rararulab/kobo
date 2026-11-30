@@ -31,6 +31,7 @@ pub const runtime = struct {
     pub const github_io = @import("runtime/github_io.zig");
     pub const telemetry = @import("runtime/telemetry.zig");
     pub const driver = @import("runtime/driver.zig");
+    pub const daemon_ops = @import("runtime/daemon_ops.zig");
     pub const lifecycle = @import("runtime/lifecycle.zig");
     pub const pool = @import("runtime/pool.zig");
 };
@@ -67,6 +68,7 @@ test {
     _ = runtime.github_io;
     _ = runtime.telemetry;
     _ = runtime.driver;
+    _ = runtime.daemon_ops;
     _ = runtime.lifecycle;
     _ = runtime.pool;
     _ = interface.args;

@@ -17,6 +17,10 @@ pub const max_telemetry_runs: u32 = 25;
 pub const max_telemetry_run_scan: u32 = 512;
 pub const max_telemetry_run_output_bytes: u32 = 4096;
 pub const max_telemetry_run_file_bytes: u32 = 4 * 1024 * 1024;
+pub const default_healthz_timeout_secs: u32 = 10;
+pub const max_healthz_timeout_secs: u32 = 60;
+pub const default_healthz_poll_ms: u32 = 250;
+pub const max_healthz_probes: u32 = 256;
 pub const max_budget_cents: u64 = 100_000_000; // $1,000,000 hard sanity ceiling
 
 /// Always-on assertion (never stripped in ReleaseSafe / ReleaseFast).
@@ -46,6 +50,15 @@ comptime {
     }
     if (max_telemetry_run_output_bytes == 0 or max_telemetry_run_output_bytes > max_telemetry_run_file_bytes) {
         @compileError("max_telemetry_run_output_bytes out of safe range");
+    }
+    if (default_healthz_timeout_secs == 0 or default_healthz_timeout_secs > max_healthz_timeout_secs) {
+        @compileError("default_healthz_timeout_secs out of safe range");
+    }
+    if (default_healthz_poll_ms == 0 or max_healthz_probes == 0) {
+        @compileError("healthz probe limits must be positive");
+    }
+    if (max_healthz_probes < (max_healthz_timeout_secs * 1000) / default_healthz_poll_ms) {
+        @compileError("max_healthz_probes too small for max_healthz_timeout_secs");
     }
 }
 

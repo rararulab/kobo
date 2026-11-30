@@ -1,0 +1,238 @@
+const std = @import("std");
+const builtin = @import("builtin");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const limits = @import("../core/limits.zig");
+
+/// Imperative I/O shell for macOS launchd API daemon restart and HTTP /healthz verification.
+pub const default_api_service_label: []const u8 = "com.rararulab.kobo-api";
+pub const default_api_healthz_url: []const u8 = "http://127.0.0.1:8787/healthz";
+
+pub const ApiDaemonConfig = struct {
+    enabled: bool = true,
+    service_label: []const u8 = default_api_service_label,
+    healthz_url: []const u8 = default_api_healthz_url,
+    healthz_timeout_secs: u32 = limits.default_healthz_timeout_secs,
+    healthz_poll_ms: u32 = limits.default_healthz_poll_ms,
+    /// Optional shell overrides for deterministic testing (bypass macOS launchctl / curl).
+    check_installed_cmd: ?[]const u8 = null,
+    restart_cmd: ?[]const u8 = null,
+    healthz_probe_cmd: ?[]const u8 = null,
+};
+
+pub const RestartResult = enum {
+    skipped,
+    healthy,
+    restart_failed,
+    healthz_failed,
+};
+
+pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !RestartResult {
+    limits.assert(cfg.service_label.len > 0);
+    limits.assert(cfg.healthz_url.len > 0);
+    limits.assert(cfg.healthz_timeout_secs > 0);
+    limits.assert(cfg.healthz_timeout_secs <= limits.max_healthz_timeout_secs);
+    limits.assert(cfg.healthz_poll_ms > 0);
+
+    if (!cfg.enabled) return .skipped;
+    if (!(try isInstalled(gpa, io, cfg))) return .skipped;
+    if (!(try kickstart(gpa, io, cfg))) return .restart_failed;
+    if (try waitForHealthz(gpa, io, cfg)) return .healthy;
+    return .healthz_failed;
+}
+
+pub fn kickstartOnly(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
+    limits.assert(cfg.service_label.len > 0);
+    if (!cfg.enabled) return false;
+    return kickstart(gpa, io, cfg);
+}
+
+pub fn formatLaunchdTargetAlloc(
+    gpa: Allocator,
+    uid: []const u8,
+    service_label: []const u8,
+) ![]u8 {
+    limits.assert(uid.len > 0);
+    limits.assert(service_label.len > 0);
+    return std.fmt.allocPrint(gpa, "gui/{s}/{s}", .{ uid, service_label });
+}
+
+fn isInstalled(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
+    if (cfg.check_installed_cmd) |cmd| {
+        return runCommandOk(gpa, io, &.{ "/bin/sh", "-c", cmd });
+    }
+    if (builtin.os.tag != .macos) return false;
+    const uid = currentUidAlloc(gpa, io) orelse return false;
+    defer gpa.free(uid);
+    const target = try formatLaunchdTargetAlloc(gpa, uid, cfg.service_label);
+    defer gpa.free(target);
+    return runCommandOk(gpa, io, &.{ "/bin/launchctl", "print", target });
+}
+
+fn kickstart(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
+    if (cfg.restart_cmd) |cmd| {
+        return runCommandOk(gpa, io, &.{ "/bin/sh", "-c", cmd });
+    }
+    if (builtin.os.tag != .macos) return false;
+    const uid = currentUidAlloc(gpa, io) orelse return false;
+    defer gpa.free(uid);
+    const target = try formatLaunchdTargetAlloc(gpa, uid, cfg.service_label);
+    defer gpa.free(target);
+    return runCommandOk(gpa, io, &.{ "/bin/launchctl", "kickstart", "-k", target });
+}
+
+fn waitForHealthz(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) !bool {
+    const start_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+    const budget_ns: i96 = @as(i96, cfg.healthz_timeout_secs) * std.time.ns_per_s;
+    const poll_ns: i96 = @as(i96, cfg.healthz_poll_ms) * std.time.ns_per_ms;
+
+    for (0..limits.max_healthz_probes) |_| {
+        if (probeHealthzOnce(gpa, io, cfg)) return true;
+
+        const elapsed_ns = Io.Timestamp.now(io, .awake).nanoseconds - start_ns;
+        if (elapsed_ns >= budget_ns) return false;
+
+        const sleep_ns = @min(budget_ns - elapsed_ns, poll_ns);
+        if (sleep_ns > 0) {
+            Io.sleep(io, Io.Duration.fromNanoseconds(sleep_ns), .awake) catch {};
+        }
+    }
+    return false;
+}
+
+fn probeHealthzOnce(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
+    if (cfg.healthz_probe_cmd) |cmd| {
+        return runCommandOk(gpa, io, &.{ "/bin/sh", "-c", cmd });
+    }
+    const res = std.process.run(gpa, io, .{
+        .argv = &.{
+            "curl",
+            "-sS",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "--connect-timeout",
+            "1",
+            "--max-time",
+            "2",
+            cfg.healthz_url,
+        },
+        .stdout_limit = .limited(64),
+        .stderr_limit = .limited(4096),
+    }) catch return false;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+
+    const ok = switch (res.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (!ok) return false;
+    return std.mem.eql(u8, std.mem.trim(u8, res.stdout, " \r\n\t"), "200");
+}
+
+fn currentUidAlloc(gpa: Allocator, io: Io) ?[]u8 {
+    const res = std.process.run(gpa, io, .{
+        .argv = &.{ "/usr/bin/id", "-u" },
+        .stdout_limit = .limited(64),
+        .stderr_limit = .limited(1024),
+    }) catch return null;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+
+    const ok = switch (res.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (!ok) return null;
+
+    const trimmed = std.mem.trim(u8, res.stdout, " \r\n\t");
+    if (trimmed.len == 0) return null;
+    for (trimmed) |ch| {
+        if (!std.ascii.isDigit(ch)) return null;
+    }
+    return gpa.dupe(u8, trimmed) catch null;
+}
+
+fn runCommandOk(gpa: Allocator, io: Io, argv: []const []const u8) bool {
+    limits.assert(argv.len > 0);
+    const res = std.process.run(gpa, io, .{
+        .argv = argv,
+        .stdout_limit = .limited(4096),
+        .stderr_limit = .limited(4096),
+    }) catch return false;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    return switch (res.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+}
+
+test "formatLaunchdTargetAlloc builds macOS gui domain target" {
+    const gpa = std.testing.allocator;
+    const target = try formatLaunchdTargetAlloc(gpa, "501", default_api_service_label);
+    defer gpa.free(target);
+    try std.testing.expectEqualStrings("gui/501/com.rararulab.kobo-api", target);
+}
+
+test "restartAndVerify handles skipped, healthy, restart_failed, and healthz_failed" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    const skipped = try restartAndVerify(gpa, io, .{
+        .check_installed_cmd = "false",
+        .restart_cmd = "true",
+        .healthz_probe_cmd = "true",
+    });
+    try std.testing.expectEqual(RestartResult.skipped, skipped);
+
+    const healthy = try restartAndVerify(gpa, io, .{
+        .check_installed_cmd = "true",
+        .restart_cmd = "true",
+        .healthz_probe_cmd = "true",
+        .healthz_timeout_secs = 1,
+        .healthz_poll_ms = 20,
+    });
+    try std.testing.expectEqual(RestartResult.healthy, healthy);
+
+    const restart_fail = try restartAndVerify(gpa, io, .{
+        .check_installed_cmd = "true",
+        .restart_cmd = "false",
+        .healthz_probe_cmd = "true",
+    });
+    try std.testing.expectEqual(RestartResult.restart_failed, restart_fail);
+
+    const health_fail = try restartAndVerify(gpa, io, .{
+        .check_installed_cmd = "true",
+        .restart_cmd = "true",
+        .healthz_probe_cmd = "false",
+        .healthz_timeout_secs = 1,
+        .healthz_poll_ms = 50,
+    });
+    try std.testing.expectEqual(RestartResult.healthz_failed, health_fail);
+}
+
+test "waitForHealthz retries until probe succeeds within timeout" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const base = ".factory/test-daemon-ops";
+    Io.Dir.cwd().deleteTree(io, base) catch {};
+    defer Io.Dir.cwd().deleteTree(io, base) catch {};
+    try Io.Dir.cwd().createDirPath(io, base);
+
+    const probe_cmd =
+        "f=.factory/test-daemon-ops/probe.count; " ++
+        "n=$(cat \"$f\" 2>/dev/null || echo 0); n=$((n + 1)); " ++
+        "echo \"$n\" > \"$f\"; test \"$n\" -ge 3";
+
+    const res = try restartAndVerify(gpa, io, .{
+        .check_installed_cmd = "true",
+        .restart_cmd = "true",
+        .healthz_probe_cmd = probe_cmd,
+        .healthz_timeout_secs = 3,
+        .healthz_poll_ms = 10,
+    });
+    try std.testing.expectEqual(RestartResult.healthy, res);
+}

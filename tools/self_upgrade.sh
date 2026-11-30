@@ -1,5 +1,7 @@
 #!/bin/sh
 # Safe A/B Canary Self-Upgrade wrapper for Kobo (工房).
+# Automatically promotes kobo.next -> kobo.live, restarts macOS com.rararulab.kobo-api
+# if installed, verifies /healthz (HTTP 200 within 10s), and rolls back on failure.
 # Usage: ./tools/self_upgrade.sh [--state-dir .factory] [--candidate-ref factory/META-T1]
 set -eu
 

@@ -11,6 +11,7 @@ const store_mod = @import("store.zig");
 const runner = @import("runner.zig");
 const holdout_io = @import("holdout_io.zig");
 const driver = @import("driver.zig");
+const daemon_ops = @import("daemon_ops.zig");
 
 /// Imperative I/O Shell for Lifecycle Services:
 /// Nightly Audit, GitHub Actions CI Sync, A/B Binary Canary Self-Upgrade,
@@ -33,6 +34,7 @@ pub const UpgradeOptions = struct {
     built_binary_rel: []const u8 = "zig-out/bin/kobo",
     canary_cmd: []const u8 = "./holdout/verify.sh",
     candidate_sha: []const u8 = "",
+    api_daemon: daemon_ops.ApiDaemonConfig = .{},
 };
 
 pub const UpgradeOutcome = struct {
@@ -182,11 +184,69 @@ pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutc
     }
 
     limits.assert(m.step(.canary_ok) == .promote_atomic);
-    if (Io.Dir.cwd().access(io, live_path, .{})) |_| _ = copyExecutable(gpa, io, live_path, prev_path) else |_| {}
+    return promoteAndVerifyDaemon(gpa, io, opts, &m, owned.state.last_good_sha, live_path, prev_path, next_path);
+}
+
+fn promoteAndVerifyDaemon(
+    gpa: Allocator,
+    io: Io,
+    opts: UpgradeOptions,
+    m: *self_upgrade.SelfUpgradeMachine,
+    last_good_sha: []const u8,
+    live_path: []u8,
+    prev_path: []u8,
+    next_path: []const u8,
+) !UpgradeOutcome {
+    var had_prev_live = false;
+    if (Io.Dir.cwd().access(io, live_path, .{})) |_| {
+        had_prev_live = copyExecutable(gpa, io, live_path, prev_path);
+    } else |_| {}
     try Io.Dir.cwd().rename(next_path, Io.Dir.cwd(), live_path, io);
-    const good_sha = if (opts.candidate_sha.len > 0) opts.candidate_sha else owned.state.last_good_sha;
+
+    const restart_res = try daemon_ops.restartAndVerify(gpa, io, opts.api_daemon);
+    if (restart_res == .restart_failed or restart_res == .healthz_failed) {
+        rollbackLiveBinary(gpa, io, live_path, prev_path, next_path, had_prev_live);
+        _ = daemon_ops.kickstartOnly(gpa, io, opts.api_daemon) catch false;
+        _ = m.step(.restart_fail);
+        try saveUpgradeState(gpa, io, opts.state_dir, m.toState(last_good_sha, opts.candidate_sha));
+        return makeUpgradeOutcome(
+            gpa,
+            false,
+            true,
+            m.*,
+            live_path,
+            prev_path,
+            "API daemon restart/healthcheck failed after swap; rolled back kobo.live and restarted daemon",
+        );
+    }
+
+    const good_sha = if (opts.candidate_sha.len > 0) opts.candidate_sha else last_good_sha;
     try saveUpgradeState(gpa, io, opts.state_dir, m.toState(good_sha, opts.candidate_sha));
-    return makeUpgradeOutcome(gpa, true, false, m, live_path, prev_path, "Canary passed; atomically promoted kobo.next -> kobo.live");
+    const note = if (restart_res == .healthy)
+        "Canary passed; atomically promoted kobo.next -> kobo.live and verified com.rararulab.kobo-api /healthz"
+    else
+        "Canary passed; atomically promoted kobo.next -> kobo.live";
+    return makeUpgradeOutcome(gpa, true, false, m.*, live_path, prev_path, note);
+}
+
+fn rollbackLiveBinary(
+    gpa: Allocator,
+    io: Io,
+    live_path: []const u8,
+    prev_path: []const u8,
+    stage_path: []const u8,
+    had_prev_live: bool,
+) void {
+    limits.assert(live_path.len > 0);
+    limits.assert(prev_path.len > 0);
+    limits.assert(stage_path.len > 0);
+    if (had_prev_live and copyExecutable(gpa, io, prev_path, stage_path)) {
+        Io.Dir.cwd().rename(stage_path, Io.Dir.cwd(), live_path, io) catch {
+            Io.Dir.cwd().deleteFile(io, stage_path) catch {};
+        };
+        return;
+    }
+    Io.Dir.cwd().deleteFile(io, live_path) catch {};
 }
 
 pub fn spawnQualityProject(gpa: Allocator, io: Io, target_dir: []const u8, service_name: []const u8, stack: templates.Stack, state_dir: ?[]const u8, project_id: ?[]const u8) !templates.QualityPackConfig {
@@ -350,4 +410,85 @@ test "runtime lifecycle runs self-bootstrap and materializes Zig Quality Pack pa
         else => false,
     };
     try std.testing.expect(ok);
+}
+
+test "runSelfUpgrade restarts API daemon on promote and rolls back kobo.live on healthz failure" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const base = ".factory/test-self-upgrade-daemon";
+    Io.Dir.cwd().deleteTree(io, base) catch {};
+    defer Io.Dir.cwd().deleteTree(io, base) catch {};
+
+    const state_dir = base ++ "/state";
+    const bin_dir = state_dir ++ "/bin";
+    const repo_dir = base ++ "/repo";
+    try Io.Dir.cwd().createDirPath(io, bin_dir);
+    try Io.Dir.cwd().createDirPath(io, repo_dir);
+
+    // Seed an existing live v1 binary and prior good SHA state.
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = bin_dir ++ "/kobo.live", .data = "#!/bin/sh\necho v1\n" });
+    try saveUpgradeState(gpa, io, state_dir, .{ .last_good_sha = "sha-v1" });
+
+    // Case 1: Healthcheck succeeds -> promotes v2 and restarts daemon once.
+    const restart_ok_log = base ++ "/restarts-ok.log";
+    var ok_out = try runSelfUpgrade(gpa, io, .{
+        .repo_path = repo_dir,
+        .state_dir = state_dir,
+        .build_cmd = "printf '#!/bin/sh\\necho v2\\n' > candidate.bin",
+        .built_binary_rel = "candidate.bin",
+        .canary_cmd = "true",
+        .candidate_sha = "sha-v2",
+        .api_daemon = .{
+            .check_installed_cmd = "true",
+            .restart_cmd = "echo restart >> " ++ restart_ok_log,
+            .healthz_probe_cmd = "true",
+            .healthz_timeout_secs = 1,
+            .healthz_poll_ms = 10,
+        },
+    });
+    defer ok_out.deinit(gpa);
+
+    try std.testing.expect(ok_out.promoted);
+    try std.testing.expect(!ok_out.rolled_back);
+    const live_v2 = try readFileAlloc(gpa, io, bin_dir ++ "/kobo.live", 1024);
+    defer gpa.free(live_v2);
+    try std.testing.expect(std.mem.indexOf(u8, live_v2, "echo v2") != null);
+    const ok_restarts = try readFileAlloc(gpa, io, restart_ok_log, 1024);
+    defer gpa.free(ok_restarts);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, ok_restarts, "restart"));
+
+    // Case 2: Healthcheck fails on v3 -> rolls back kobo.live to v2 and restarts daemon twice.
+    const restart_rb_log = base ++ "/restarts-rb.log";
+    var rb_out = try runSelfUpgrade(gpa, io, .{
+        .repo_path = repo_dir,
+        .state_dir = state_dir,
+        .build_cmd = "printf '#!/bin/sh\\necho v3-broken\\n' > candidate.bin",
+        .built_binary_rel = "candidate.bin",
+        .canary_cmd = "true",
+        .candidate_sha = "sha-v3-broken",
+        .api_daemon = .{
+            .check_installed_cmd = "true",
+            .restart_cmd = "echo restart >> " ++ restart_rb_log,
+            .healthz_probe_cmd = "false",
+            .healthz_timeout_secs = 1,
+            .healthz_poll_ms = 50,
+        },
+    });
+    defer rb_out.deinit(gpa);
+
+    try std.testing.expect(!rb_out.promoted);
+    try std.testing.expect(rb_out.rolled_back);
+    try std.testing.expectEqual(@as(u32, 1), rb_out.consecutive_failures);
+    const live_restored = try readFileAlloc(gpa, io, bin_dir ++ "/kobo.live", 1024);
+    defer gpa.free(live_restored);
+    try std.testing.expect(std.mem.indexOf(u8, live_restored, "echo v2") != null);
+    const rb_restarts = try readFileAlloc(gpa, io, restart_rb_log, 1024);
+    defer gpa.free(rb_restarts);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, rb_restarts, "restart"));
+
+    var st = try loadUpgradeState(gpa, io, state_dir);
+    defer st.deinit();
+    try std.testing.expectEqualStrings("sha-v2", st.state.last_good_sha);
+    try std.testing.expectEqual(@as(u32, 1), st.state.upgrades_rolled_back);
+    try std.testing.expectEqual(@as(u32, 1), st.state.upgrades_succeeded);
 }
