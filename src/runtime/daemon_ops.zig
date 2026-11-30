@@ -144,6 +144,7 @@ fn isAllDigits(s: []const u8) bool {
 
 fn isValidPort(port: []const u8) bool {
     if (port.len == 0 or port.len > 5 or port[0] == '0') return false;
+    if (!isAllDigits(port)) return false;
     const parsed = std.fmt.parseInt(u16, port, 10) catch return false;
     return parsed > 0;
 }
@@ -372,28 +373,29 @@ test "isValidHttpUrl and tools/restart_kobo_api.sh enforce strict URL parity" {
         "http://123.example.com/healthz",
     };
     const invalid_urls = [_][]const u8{
-        "",                                      "http://",
-        "http:///healthz",                       "http://:8787/healthz",
-        "http://?evil",                          "http://#evil",
-        "http://@127.0.0.1/healthz",             "http://user@127.0.0.1/healthz",
-        "http://[",                              "http://[]",
-        "http://[::1",                           "http://[[::1]/healthz",
-        "http://[localhost]/healthz",            "http://[::1::2]/healthz",
-        "http://[12345::1]/healthz",             "http://[1:2]/healthz",
-        "http://[1:2:3:4:5:6:7::8]/healthz",     "http://[1:2:3:4:5:6:7:8:9]/healthz",
-        "http://[::999.0.0.1]/healthz",          "http://[::ffff:01.0.0.1]/healthz",
-        "http://[::ffff:127.0.0.1:80]/healthz",  "http://[fe80::1%en0]/healthz",
-        "http://[::1]:80]:80/healthz",           "http://[::1]extra/healthz",
-        "http://127.0.0.1:/healthz",             "http://127.0.0.1:0/healthz",
-        "http://127.0.0.1:080/healthz",          "http://127.0.0.1:70000/healthz",
-        "http://127.0.0.1:abc/healthz",          "http://999.999.999.999:8787/healthz",
-        "http://127.0.0.01:8787/healthz",        "http://127.0.1:8787/healthz",
-        "http://127.0.0.1./healthz",             "http://127.0.0.1!evil:8787/healthz",
-        "http://a;evil/healthz",                 "http://a..b/healthz",
-        "http://a-/healthz",                     "http://./healthz",
-        "http://../healthz",                     "file:///etc/passwd",
-        "http://127.0.0.1:8787/healthz bad",     "http://127.0.0.1:8787/\x7f",
-        "http://[::1%" ++ ("a" ** 260) ++ "]/h",
+        "",                                     "http://",
+        "http:///healthz",                      "http://:8787/healthz",
+        "http://?evil",                         "http://#evil",
+        "http://@127.0.0.1/healthz",            "http://user@127.0.0.1/healthz",
+        "http://[",                             "http://[]",
+        "http://[::1",                          "http://[[::1]/healthz",
+        "http://[localhost]/healthz",           "http://[::1::2]/healthz",
+        "http://[12345::1]/healthz",            "http://[1:2]/healthz",
+        "http://[1:2:3:4:5:6:7::8]/healthz",    "http://[1:2:3:4:5:6:7:8:9]/healthz",
+        "http://[::999.0.0.1]/healthz",         "http://[::ffff:01.0.0.1]/healthz",
+        "http://[::ffff:127.0.0.1:80]/healthz", "http://[fe80::1%en0]/healthz",
+        "http://[::1]:80]:80/healthz",          "http://[::1]extra/healthz",
+        "http://127.0.0.1:/healthz",            "http://127.0.0.1:0/healthz",
+        "http://127.0.0.1:080/healthz",         "http://127.0.0.1:70000/healthz",
+        "http://127.0.0.1:+8787/healthz",       "http://127.0.0.1:8_787/healthz",
+        "http://[::1]:+8787/healthz",           "http://127.0.0.1:abc/healthz",
+        "http://999.999.999.999:8787/healthz",  "http://127.0.0.01:8787/healthz",
+        "http://127.0.1:8787/healthz",          "http://127.0.0.1./healthz",
+        "http://127.0.0.1!evil:8787/healthz",   "http://a;evil/healthz",
+        "http://a..b/healthz",                  "http://a-/healthz",
+        "http://./healthz",                     "http://../healthz",
+        "file:///etc/passwd",                   "http://127.0.0.1:8787/healthz bad",
+        "http://127.0.0.1:8787/\x7f",           "http://[::1%" ++ ("a" ** 260) ++ "]/h",
     };
 
     for (valid_urls) |url| {
@@ -428,6 +430,8 @@ test "isValidHttpUrl and tools/restart_kobo_api.sh enforce strict URL parity" {
         "http://[::999.0.0.1]/healthz",
         "http://[::ffff:127.0.0.1:80]/healthz",
         "http://999.999.999.999:8787/healthz",
+        "http://127.0.0.1:+8787/healthz",
+        "http://127.0.0.1:8_787/healthz",
         "http://127.0.0.01:8787/healthz",
         "http://127.0.0.1./healthz",
         "http://[::1%" ++ ("a" ** 260) ++ "]/h",
