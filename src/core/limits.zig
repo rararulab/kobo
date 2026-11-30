@@ -51,7 +51,9 @@ comptime {
     if (max_telemetry_run_output_bytes == 0 or max_telemetry_run_output_bytes > max_telemetry_run_file_bytes) {
         @compileError("max_telemetry_run_output_bytes out of safe range");
     }
-    if (default_healthz_timeout_secs == 0 or default_healthz_timeout_secs > max_healthz_timeout_secs) {
+    if (default_healthz_timeout_secs == 0 or
+        default_healthz_timeout_secs > max_healthz_timeout_secs)
+    {
         @compileError("default_healthz_timeout_secs out of safe range");
     }
     if (default_healthz_poll_ms == 0 or max_healthz_probes == 0) {

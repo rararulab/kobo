@@ -26,7 +26,7 @@ while [ $# -gt 0 ]; do
 done
 
 case "$TIMEOUT_SECS" in
-  ''|0*|*[!0-9]*|???*)
+  ''|0*|*[!0123456789]*|???*)
     echo "[kobo-api] ERROR: --timeout must be an integer between 1 and 60 (got '${TIMEOUT_SECS}')" >&2
     exit 2
     ;;
@@ -40,7 +40,41 @@ if ! LC_ALL=C /bin/sh -c 'case "$1" in ""|*[![:graph:]]*|*/*) exit 1 ;; *) exit 
   echo "[kobo-api] ERROR: --service must be a valid non-empty ASCII launchd label (got '${SERVICE_LABEL}')" >&2
   exit 2
 fi
-if ! LC_ALL=C /bin/sh -c 'case "$1" in http://[!/:]*|https://[!/:]*) case "$1" in *[![:graph:]]*) exit 1 ;; *) exit 0 ;; esac ;; *) exit 1 ;; esac' _ "$HEALTHZ_URL"; then
+if ! LC_ALL=C /bin/sh -c '
+  url="$1"
+  case "$url" in
+    *[![:graph:]]*) exit 1 ;;
+    http://*) rest="${url#http://}" ;;
+    https://*) rest="${url#https://}" ;;
+    *) exit 1 ;;
+  esac
+  auth="${rest%%[/?#]*}"
+  case "$auth" in
+    ""|*@*) exit 1 ;;
+    \[*\])
+      inner="${auth#\[}"
+      inner="${inner%\]}"
+      case "$inner" in ""|*\]*) exit 1 ;; esac
+      ;;
+    \[*\]:*)
+      inner="${auth#\[}"
+      inner="${inner%%\]:*}"
+      port="${auth##*\]:}"
+      case "$inner" in ""|*\]*) exit 1 ;; esac
+      case "$port" in ""|0*|*[!0123456789]*|??????*) exit 1 ;; esac
+      [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || exit 1
+      ;;
+    \[*) exit 1 ;;
+    [0123456789A-Za-z]*:*)
+      port="${auth#*:}"
+      case "$port" in ""|0*|*[!0123456789]*|??????*) exit 1 ;; esac
+      [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || exit 1
+      ;;
+    [0123456789A-Za-z]*) ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+' _ "$HEALTHZ_URL"; then
   echo "[kobo-api] ERROR: --healthz-url must be a valid ASCII http(s) URL (got '${HEALTHZ_URL}')" >&2
   exit 2
 fi
@@ -57,7 +91,7 @@ fi
 
 UID_NUM="$(/usr/bin/id -u)"
 case "$UID_NUM" in
-  ''|*[!0-9]*)
+  ''|*[!0123456789]*)
     echo "[kobo-api] ERROR: /usr/bin/id -u returned invalid uid '${UID_NUM}'." >&2
     exit 1
     ;;
