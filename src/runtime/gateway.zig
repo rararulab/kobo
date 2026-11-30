@@ -120,6 +120,7 @@ fn appendGeminiArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *con
 
 fn appendCodexArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void {
     try argv.appendSlice(gpa, &.{ bin, "exec" });
+    if (prof.approval_mode == .yolo or prof.approval_mode == .auto_edit) try argv.append(gpa, "--full-auto");
     if (prof.model.len > 0) try argv.appendSlice(gpa, &.{ "-m", prof.model });
     try argv.append(gpa, prompt);
 }

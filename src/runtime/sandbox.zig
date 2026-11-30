@@ -287,10 +287,11 @@ pub fn buildMacosSeatbeltProfile(gpa: Allocator, sandbox_root: []const u8, allow
         \\  (subpath "/private/var/folders")
         \\  (subpath "/dev")
         \\  (subpath "{s}/.cache/zig")
-        \\  (subpath "{s}/.gemini"))
+        \\  (subpath "{s}/.gemini")
+        \\  (subpath "{s}/.codex"))
         \\{s}
         \\
-    , .{ hide_rule, sandbox_root, home_str, home_str, net_rule });
+    , .{ hide_rule, sandbox_root, home_str, home_str, home_str, net_rule });
 }
 
 pub fn renderK8sJobManifest(gpa: Allocator, ticket_id: []const u8, policy: SandboxPolicy) ![]u8 {

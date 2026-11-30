@@ -162,9 +162,10 @@ pub fn renderLaunchdPlist(
         \\  </dict>
         \\  <key>ProgramArguments</key>
         \\  <array>
+        \\    <string>/bin/sh</string>
+        \\    <string>{s}/tools/kobo_loop_wrapper.sh</string>
         \\    <string>{s}</string>
-        \\    <string>--state-dir</string><string>{s}</string>
-        \\    <string>loop</string><string>--once</string><string>--ci-sync</string><string>--issue-sync</string><string>--audit</string><string>--self-upgrade</string>
+        \\    <string>{s}</string>
         \\  </array>
         \\  <key>StartInterval</key><integer>{d}</integer>
         \\  <key>StandardOutPath</key><string>{s}/kobo-loop.out.log</string>
@@ -172,7 +173,7 @@ pub fn renderLaunchdPlist(
         \\</dict>
         \\</plist>
         \\
-    , .{ repo_abs, home, home, home, kobo_bin_abs, state_dir_abs, interval_secs, state_dir_abs, state_dir_abs });
+    , .{ repo_abs, home, home, home, repo_abs, state_dir_abs, kobo_bin_abs, interval_secs, state_dir_abs, state_dir_abs });
 }
 
 test "Sans-I/O SelfUpgradeMachine enforces freeze breaker and fail-closed state parsing" {

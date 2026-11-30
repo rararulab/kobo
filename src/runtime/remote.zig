@@ -29,7 +29,7 @@ pub const RemoteHostStatus = struct {
 };
 
 const probe_script =
-    \\zsh -lc 'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; echo "HOST=$(hostname)"; echo "ARCH=$(uname -m)"; echo "ZIG=$(zig version 2>/dev/null || echo missing)"; for b in codex agy claude docker; do if command -v "$b" >/dev/null 2>&1; then echo "BIN_${b}=yes"; else echo "BIN_${b}=no"; fi; done; if gh auth status >/dev/null 2>&1; then echo "GH_AUTH=yes"; else echo "GH_AUTH=no"; fi'
+    \\zsh -lc 'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; if [ -z "${GH_TOKEN:-}" ] && [ -f "$HOME/.zshrc" ]; then eval "$(grep -E "^[[:space:]]*export[[:space:]]+(GH_TOKEN|GITHUB_TOKEN)=" "$HOME/.zshrc" 2>/dev/null || true)"; fi; echo "HOST=$(hostname)"; echo "ARCH=$(uname -m)"; echo "ZIG=$(zig version 2>/dev/null || echo missing)"; for b in codex agy claude docker; do if command -v "$b" >/dev/null 2>&1; then echo "BIN_${b}=yes"; else echo "BIN_${b}=no"; fi; done; if gh auth status >/dev/null 2>&1; then echo "GH_AUTH=yes"; else echo "GH_AUTH=no"; fi'
 ;
 
 pub fn probeHost(gpa: Allocator, io: Io, host: []const u8) !RemoteHostStatus {

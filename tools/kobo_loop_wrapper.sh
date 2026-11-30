@@ -1,0 +1,25 @@
+#!/bin/sh
+# Kobo launchd/cron wrapper:
+# 1. Restores standard Homebrew & user-local PATH (for zig, gh, agy, codex, claude).
+# 2. Safely loads GH_TOKEN/GITHUB_TOKEN from ~/.zshrc or ~/.config/kobo/env without interactive shell plugins.
+# 3. Preferentially executes the A/B canary-promoted kobo.live binary (falling back to zig-out/bin/kobo).
+set -eu
+
+STATE_DIR="${1:-.factory}"
+FALLBACK_BIN="${2:-./zig-out/bin/kobo}"
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:${HOME}/.local/bin:${HOME}/.cargo/bin:${PATH}"
+
+if [ -z "${GH_TOKEN:-}" ] && [ -f "${HOME}/.zshrc" ]; then
+  eval "$(grep -E '^[[:space:]]*export[[:space:]]+(GH_TOKEN|GITHUB_TOKEN)=' "${HOME}/.zshrc" 2>/dev/null || true)"
+fi
+if [ -f "${HOME}/.config/kobo/env" ]; then
+  . "${HOME}/.config/kobo/env"
+fi
+
+BIN="${STATE_DIR}/bin/kobo.live"
+if [ ! -x "$BIN" ]; then
+  BIN="$FALLBACK_BIN"
+fi
+
+exec "$BIN" --state-dir "$STATE_DIR" loop --once --ci-sync --issue-sync --audit --self-upgrade
