@@ -9,6 +9,7 @@ const ops = @import("engine/ops.zig");
 const audit = @import("engine/audit.zig");
 const self_upgrade = @import("engine/self_upgrade.zig");
 const ci_watch = @import("engine/ci_watch.zig");
+const github = @import("engine/github.zig");
 
 // True TigerBeetle-style 100% Zero-I/O Full-Stack Deterministic Simulation Test (DST):
 // ZERO disk, ZERO temp directories, ZERO subprocesses, ZERO `std.Io`.
@@ -85,6 +86,8 @@ test "full-stack zero-I/O DST verifies core + engine invariants across 2,000 ran
     limits.assert(l.tickets.items.len <= limits.max_tickets);
     limits.assert(acceptance.countProtectedViolations("src/tools/lint.zig\n", .feature) == 1);
     limits.assert(ci_watch.decideCiRun("main", "failure").blocks_self_upgrade);
+    const gh_sync = try github.applyIssuesJson(&l, "SIM", "[{\"number\":99,\"title\":\"Fix DST edge\",\"body\":\"sim\",\"url\":\"https://example/99\"}]");
+    limits.assert(gh_sync.tickets_created == 1 and github.hasIngestedIssue(&l, "SIM", 99));
 
     try std.testing.expect(scheduler.countStage(&l, .live) >= 1);
     try std.testing.expect(aud.total_events > 0);

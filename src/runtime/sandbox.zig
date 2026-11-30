@@ -3,15 +3,17 @@ const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const runner = @import("runner.zig");
+const remote = @import("remote.zig");
 
-/// Pluggable Sandbox Driver Interface (docker / k8s / seatbelt / none).
-/// Subagents run inside an independent `git clone --no-hardlinks` workspace + OS/container boundary,
+/// Pluggable Sandbox Driver Interface (docker / k8s / seatbelt / ssh / none).
+/// Subagents run inside an independent `git clone --no-hardlinks` workspace + OS/container/SSH boundary,
 /// with zero write access to the host repo or host `.git` hooks.
 pub const SandboxBackend = enum {
     auto,
     docker,
     k8s,
     seatbelt,
+    ssh,
     none,
 };
 
@@ -20,6 +22,8 @@ pub const SandboxPolicy = struct {
     docker_image: []const u8 = "ubuntu:24.04",
     k8s_namespace: []const u8 = "meta-factory",
     k8s_image: []const u8 = "ghcr.io/opc/meta-factory-worker:latest",
+    ssh_host: []const u8 = "",
+    ssh_remote_dir: []const u8 = "~/code/rararulab/kobo",
     memory_limit: []const u8 = "4g",
     cpu_limit: []const u8 = "2",
     pids_limit: u32 = 256,
@@ -63,6 +67,7 @@ pub fn driverFor(backend: SandboxBackend) BackendDriver {
         .docker => .{ .execFn = execDocker },
         .seatbelt => .{ .execFn = execSeatbelt },
         .k8s => .{ .execFn = execK8s },
+        .ssh => .{ .execFn = execSsh },
         .none, .auto => .{ .execFn = execDirect },
     };
 }
@@ -219,6 +224,30 @@ fn execK8s(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = manifest_path, .data = manifest });
 
     return runner.runArgv(gpa, io, &.{ "kubectl", "apply", "-f", manifest_path }, req.handle.workspace_dir, req.state_dir, req.run_id, req.summary_cmd, req.extra_env);
+}
+
+fn execSsh(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
+    if (req.policy.ssh_host.len == 0) return error.MissingSshHost;
+    var cmd_buf: std.ArrayList(u8) = .empty;
+    defer cmd_buf.deinit(gpa);
+    for (req.argv, 0..) |arg, idx| {
+        if (idx > 0) try cmd_buf.append(gpa, ' ');
+        const q = try remote.shellSingleQuote(gpa, arg);
+        defer gpa.free(q);
+        try cmd_buf.appendSlice(gpa, q);
+    }
+    const remote_cmd = try remote.buildLoginShellCmd(gpa, req.policy.ssh_remote_dir, cmd_buf.items);
+    defer gpa.free(remote_cmd);
+    return runner.runArgv(
+        gpa,
+        io,
+        &.{ "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", req.policy.ssh_host, remote_cmd },
+        req.handle.workspace_dir,
+        req.state_dir,
+        req.run_id,
+        req.summary_cmd,
+        req.extra_env,
+    );
 }
 
 fn execDirect(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {

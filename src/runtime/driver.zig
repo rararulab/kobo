@@ -300,7 +300,8 @@ fn execReleaseStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []
                 if (sandbox_mod.fetchVerifiedCommitToHost(store.gpa, store.io, repo_path, &sb)) |f| store.gpa.free(f) else |_| {}
             } else |_| {}
         }
-        break :blk try runner.runShell(store.gpa, store.io, repo_path, deploy_cmd, state_dir, run_id);
+        const rel_env = [_]runner.EnvKV{.{ .key = "KOBO_TICKET_ID", .value = tid }};
+        break :blk try runner.runArgv(store.gpa, store.io, &.{ "/bin/sh", "-c", deploy_cmd }, repo_path, state_dir, run_id, deploy_cmd, &rel_env);
     };
     defer outcome.deinit(store.gpa);
 

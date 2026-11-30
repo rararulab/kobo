@@ -143,9 +143,11 @@ pub fn renderLaunchdPlist(
     kobo_bin_abs: []const u8,
     repo_abs: []const u8,
     state_dir_abs: []const u8,
+    home_dir: []const u8,
     interval_secs: u32,
 ) ![]u8 {
     limits.assert(interval_secs >= 30);
+    const home = if (home_dir.len > 0) home_dir else "/tmp";
     return std.fmt.allocPrint(gpa,
         \\<?xml version="1.0" encoding="UTF-8"?>
         \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -153,11 +155,16 @@ pub fn renderLaunchdPlist(
         \\<dict>
         \\  <key>Label</key><string>com.rararulab.kobo</string>
         \\  <key>WorkingDirectory</key><string>{s}</string>
+        \\  <key>EnvironmentVariables</key>
+        \\  <dict>
+        \\    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:{s}/.local/bin:{s}/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        \\    <key>HOME</key><string>{s}</string>
+        \\  </dict>
         \\  <key>ProgramArguments</key>
         \\  <array>
         \\    <string>{s}</string>
         \\    <string>--state-dir</string><string>{s}</string>
-        \\    <string>loop</string><string>--once</string><string>--ci-sync</string><string>--audit</string><string>--self-upgrade</string>
+        \\    <string>loop</string><string>--once</string><string>--ci-sync</string><string>--issue-sync</string><string>--audit</string><string>--self-upgrade</string>
         \\  </array>
         \\  <key>StartInterval</key><integer>{d}</integer>
         \\  <key>StandardOutPath</key><string>{s}/kobo-loop.out.log</string>
@@ -165,7 +172,7 @@ pub fn renderLaunchdPlist(
         \\</dict>
         \\</plist>
         \\
-    , .{ repo_abs, kobo_bin_abs, state_dir_abs, interval_secs, state_dir_abs, state_dir_abs });
+    , .{ repo_abs, home, home, home, kobo_bin_abs, state_dir_abs, interval_secs, state_dir_abs, state_dir_abs });
 }
 
 test "Sans-I/O SelfUpgradeMachine enforces freeze breaker and fail-closed state parsing" {

@@ -10,6 +10,8 @@ const store_mod = @import("../runtime/store.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
 const sandbox_mod = @import("../runtime/sandbox.zig");
 const holdout_io = @import("../runtime/holdout_io.zig");
+const github_io = @import("../runtime/github_io.zig");
+const remote_mod = @import("../runtime/remote.zig");
 const driver = @import("../runtime/driver.zig");
 const lifecycle = @import("../runtime/lifecycle.zig");
 const pool = @import("../runtime/pool.zig");
@@ -51,6 +53,9 @@ const command_table = std.StaticStringMap(CommandFn).initComptime(.{
     .{ "holdout", cmdHoldout },
     .{ "audit", cmdAudit },
     .{ "ci", cmdCi },
+    .{ "issue", cmdIssue },
+    .{ "pr", cmdPr },
+    .{ "remote", cmdRemote },
     .{ "gate", cmdGate },
     .{ "status", cmdStatus },
     .{ "gateway", cmdGateway },
@@ -139,6 +144,7 @@ fn cmdProject(ctx: *Context, argv: args_mod.ArgView) !void {
         .repo_path = argv.items[3],
         .verify_cmd = flags.strOr("--verify", "zig build check"),
         .holdout_cmd = flags.strOr("--holdout", "./holdout/verify.sh"),
+        .gitops_deploy_cmd = flags.strOr("--deploy", "./tools/pr_release.sh"),
         .cloud_target = flags.strOr("--cloud", "multi-cloud-gitops"),
         .budget_cents = flags.intOr(u64, "--budget", 5000),
     };
@@ -150,7 +156,7 @@ fn cmdProject(ctx: *Context, argv: args_mod.ArgView) !void {
 
 fn cmdSandbox(ctx: *Context, _: args_mod.ArgView) !void {
     const resolved = sandbox_mod.resolveBackend(ctx.gpa, ctx.io, .auto);
-    try ctx.out.print("Kobo Sandbox Status\n  Auto-resolved backend: {s}\n  Supported backends:    auto | docker | k8s | seatbelt | none\n", .{@tagName(resolved)});
+    try ctx.out.print("Kobo Sandbox Status\n  Auto-resolved backend: {s}\n  Supported backends:    auto | docker | k8s | seatbelt | ssh | none\n", .{@tagName(resolved)});
 }
 
 fn cmdAsk(ctx: *Context, argv: args_mod.ArgView) !void {
@@ -231,6 +237,10 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             main_ci_red = ci.main_ci_red;
             try ctx.out.print("  ci-sync: checked={d} failures={d} incidents_opened={d} main_red={s}\n", .{ ci.runs_checked, ci.failures_detected, ci.incidents_opened, if (ci.main_ci_red) "true" else "false" });
         }
+        if (argv.has("--issue-sync")) {
+            const iss = try github_io.syncGitHubIssues(ctx.store, argv.strOr("--project", "META"), argv.str("--repo"), argv.strOr("--label", "kobo:auto"), null);
+            try ctx.out.print("  issue-sync: scanned={d} created={d} dupes={d}\n", .{ iss.issues_scanned, iss.tickets_created, iss.duplicates_skipped });
+        }
         const sum = try pool.runParallelPool(ctx.store, .{ .project_filter = argv.str("--project"), .concurrency = argv.intOr(usize, "--concurrency", 3), .max_steps_per_ticket = argv.intOr(usize, "--max-steps", 15), .hooks = hooks }, ctx.out);
         try ctx.out.print("  pool: tickets={d} live={d} waiting_human={d}\n", .{ sum.tickets_processed, sum.tickets_live, sum.tickets_waiting_human });
 
@@ -275,7 +285,7 @@ fn cmdDaemon(ctx: *Context, argv: args_mod.ArgView) !void {
     defer ctx.gpa.free(bin_abs);
     const state_abs = if (std.fs.path.isAbsolute(ctx.state_dir)) try ctx.gpa.dupe(u8, ctx.state_dir) else try std.fmt.allocPrint(ctx.gpa, "{s}/{s}", .{ cwd_abs, ctx.state_dir });
     defer ctx.gpa.free(state_abs);
-    const plist = try self_upgrade.renderLaunchdPlist(ctx.gpa, bin_abs, cwd_abs, state_abs, argv.intOr(u32, "--interval", 300));
+    const plist = try self_upgrade.renderLaunchdPlist(ctx.gpa, bin_abs, cwd_abs, state_abs, ctx.getEnv("HOME") orelse "/tmp", argv.intOr(u32, "--interval", 300));
     defer ctx.gpa.free(plist);
     if (argv.str("--out")) |out_path| {
         try Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = out_path, .data = plist });
@@ -334,6 +344,71 @@ fn cmdCi(ctx: *Context, argv: args_mod.ArgView) !void {
         return ctx.out.print("GitHub CI sync: checked={d} failures={d} incidents_opened={d} main_red={s}\n", .{ sum.runs_checked, sum.failures_detected, sum.incidents_opened, if (sum.main_ci_red) "true" else "false" });
     }
     try ctx.out.writeAll("Usage: kobo ci sync [--project META] [--repo owner/name]\n");
+}
+
+fn cmdIssue(ctx: *Context, argv: args_mod.ArgView) !void {
+    if (argv.items.len >= 1 and std.mem.eql(u8, argv.items[0], "sync")) {
+        const flags = args_mod.ArgView.init(argv.items[1..]);
+        const sum = try github_io.syncGitHubIssues(ctx.store, flags.strOr("--project", "META"), flags.str("--repo"), flags.strOr("--label", "kobo:auto"), null);
+        return ctx.out.print("GitHub Issue sync: scanned={d} created={d} duplicates_skipped={d}\n", .{ sum.issues_scanned, sum.tickets_created, sum.duplicates_skipped });
+    }
+    try ctx.out.writeAll("Usage: kobo issue sync [--project META] [--repo owner/name] [--label kobo:auto]\n");
+}
+
+fn cmdPr(ctx: *Context, argv: args_mod.ArgView) !void {
+    if (argv.items.len >= 2 and std.mem.eql(u8, argv.items[0], "publish")) {
+        const flags = args_mod.ArgView.init(argv.items[2..]);
+        var res = try github_io.publishTicketPr(ctx.store, argv.items[1], .{
+            .repo_slug = flags.str("--repo"),
+            .base_branch = flags.strOr("--base", "main"),
+            .watch_ci = !flags.has("--no-watch"),
+            .auto_merge = !flags.has("--no-merge"),
+        });
+        defer res.deinit(ctx.gpa);
+        return ctx.out.print("PR publish ({s}): pushed={s} pr={s} ci_green={s} merged={s}\n  url:  {s}\n  sha:  {s}\n  note: {s}\n", .{
+            argv.items[1],
+            if (res.pushed) "true" else "false",
+            if (res.pr_ready) "true" else "false",
+            if (res.ci_green) "true" else "false",
+            if (res.merged) "true" else "false",
+            res.pr_url,
+            res.head_sha,
+            res.note,
+        });
+    }
+    try ctx.out.writeAll("Usage: kobo pr publish <ticket_id> [--repo owner/name] [--base main] [--no-watch] [--no-merge]\n");
+}
+
+fn cmdRemote(ctx: *Context, argv: args_mod.ArgView) !void {
+    if (argv.items.len >= 2 and std.mem.eql(u8, argv.items[0], "status")) {
+        var st = try remote_mod.probeHost(ctx.gpa, ctx.io, argv.items[1]);
+        defer st.deinit(ctx.gpa);
+        return ctx.out.print("Remote host {s}: reachable={s} host={s} arch={s} zig={s} gh_auth={s} codex={s} agy={s} claude={s} docker={s}\n", .{
+            st.host,
+            if (st.reachable) "true" else "false",
+            st.hostname,
+            st.arch,
+            st.zig_version,
+            if (st.gh_authed) "true" else "false",
+            if (st.codex_available) "true" else "false",
+            if (st.agy_available) "true" else "false",
+            if (st.claude_available) "true" else "false",
+            if (st.docker_available) "true" else "false",
+        });
+    }
+    if (argv.items.len >= 2 and std.mem.eql(u8, argv.items[0], "bootstrap")) {
+        const flags = args_mod.ArgView.init(argv.items[2..]);
+        var out = try remote_mod.bootstrapRemote(ctx.gpa, ctx.io, argv.items[1], flags.strOr("--repo-url", "https://github.com/rararulab/kobo.git"), flags.strOr("--dir", "~/code/rararulab/kobo"), ctx.state_dir);
+        defer out.deinit(ctx.gpa);
+        return ctx.out.print("Remote bootstrap ({s}): passed={s} exit={d}\n{s}\n", .{ argv.items[1], if (out.passed) "true" else "false", out.exit_code, out.stdout });
+    }
+    if (argv.items.len >= 3 and std.mem.eql(u8, argv.items[0], "exec")) {
+        const flags = args_mod.ArgView.init(argv.items[3..]);
+        var out = try remote_mod.execRemote(ctx.gpa, ctx.io, argv.items[1], flags.str("--dir"), argv.items[2], ctx.state_dir, "remote-exec");
+        defer out.deinit(ctx.gpa);
+        return ctx.out.print("Remote exec ({s}): passed={s} exit={d}\n{s}\n", .{ argv.items[1], if (out.passed) "true" else "false", out.exit_code, out.stdout });
+    }
+    try ctx.out.writeAll("Usage: kobo remote status <host> | bootstrap <host> [--dir ~/code/rararulab/kobo] [--repo-url ...] | exec <host> \"<cmd>\" [--dir <dir>]\n");
 }
 
 fn cmdGate(ctx: *Context, argv: args_mod.ArgView) !void {
@@ -402,7 +477,7 @@ fn cmdMcp(ctx: *Context, _: args_mod.ArgView) !void {
     try mcp.serveStdio(ctx.store);
 }
 
-const step_value_flags = [_][]const u8{ "--project", "--max-steps", "--concurrency", "--sandbox", "--impl-cmd", "--verify-cmd", "--review-cmd", "--holdout-cmd", "--research-cmd", "--release-cmd" };
+const step_value_flags = [_][]const u8{ "--project", "--max-steps", "--concurrency", "--sandbox", "--ssh-host", "--ssh-dir", "--impl-cmd", "--verify-cmd", "--review-cmd", "--holdout-cmd", "--research-cmd", "--release-cmd" };
 
 fn parseStepHooks(ctx: *const Context, flags: args_mod.ArgView, default_sandbox_auto: bool) driver.StepHooks {
     var backend: sandbox_mod.SandboxBackend = if (default_sandbox_auto) .auto else .none;
@@ -416,7 +491,12 @@ fn parseStepHooks(ctx: *const Context, flags: args_mod.ArgView, default_sandbox_
         .research_poc_cmd = flags.str("--research-cmd"),
         .release_cmd = flags.str("--release-cmd"),
         .use_worktree = flags.has("--worktree"),
-        .sandbox_policy = .{ .backend = backend, .home_dir = ctx.getEnv("HOME") orelse "/tmp" },
+        .sandbox_policy = .{
+            .backend = backend,
+            .ssh_host = flags.strOr("--ssh-host", ""),
+            .ssh_remote_dir = flags.strOr("--ssh-dir", "~/code/rararulab/kobo"),
+            .home_dir = ctx.getEnv("HOME") orelse "/tmp",
+        },
     };
 }
 
@@ -431,7 +511,9 @@ fn printUsage(out: *Io.Writer) !void {
         \\  spawn <id> <name> <dir> [--stack zig|rust|go|typescript]
         \\  project register <id> <name> <repo> [...]
         \\  ask <pid> "<req>" [--run] | ticket create ... | tick | run
-        \\  loop [--once] [--ci-sync] [--audit] [--self-upgrade]
+        \\  loop [--once] [--ci-sync] [--issue-sync] [--audit] [--self-upgrade]
+        \\  issue sync [--label kobo:auto] | pr publish <tid> [--no-merge]
+        \\  remote status|bootstrap|exec <host> [...]
         \\  self-upgrade [--run|--unfreeze] | daemon [--interval 300] [--out plist]
         \\  holdout list|add ... | audit | ci sync [--repo o/r] | ops ingest ... | gate list|resolve
         \\  gateway status|set-magpie|dispatch | serve [--host] [--port] | mcp
