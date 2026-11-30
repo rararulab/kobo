@@ -345,4 +345,7 @@ test "runtime github_io syncGitHubIssues persists ingested tickets with override
     const sum = try syncGitHubIssues(&store, "META", null, "kobo:auto", json);
     try std.testing.expectEqual(@as(u32, 1), sum.tickets_created);
     try std.testing.expect(store.ledger.findTicket("META-T1") != null);
+
+    // No-op lifecycle call returns cleanly without spawning `gh` or leaking memory.
+    updateIssueLifecycle(gpa, io, null, 7, "", "", "");
 }
