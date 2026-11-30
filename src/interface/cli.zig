@@ -13,6 +13,7 @@ const ops = @import("../engine/ops.zig");
 const bootstrap = @import("../engine/bootstrap.zig");
 const templates = @import("../engine/templates.zig");
 const acceptance = @import("../engine/acceptance.zig");
+const audit = @import("../engine/audit.zig");
 const http_server = @import("http_server.zig");
 const mcp = @import("mcp.zig");
 const args_mod = @import("args.zig");
@@ -41,6 +42,7 @@ const command_table = std.StaticStringMap(CommandFn).initComptime(.{
     .{ "research", cmdResearch },
     .{ "ops", cmdOps },
     .{ "holdout", cmdHoldout },
+    .{ "audit", cmdAudit },
     .{ "gate", cmdGate },
     .{ "status", cmdStatus },
     .{ "gateway", cmdGateway },
@@ -293,6 +295,19 @@ fn cmdHoldout(ctx: *Context, argv: args_mod.ArgView) !void {
     try ctx.out.writeAll("Usage: factory holdout list <project_id> | factory holdout add <project_id> <name> <script_cmd>\n");
 }
 
+fn cmdAudit(ctx: *Context, _: args_mod.ArgView) !void {
+    var rep = try audit.runNightlyAudit(ctx.ledger);
+    defer rep.deinit(ctx.gpa);
+    try ctx.out.print("Nightly Audit complete: scanned={d} graduation_candidates={d} report={s}\n", .{
+        rep.total_events, rep.graduation_candidates, rep.report_path,
+    });
+    for (rep.patterns) |p| {
+        if (p.count == 0) continue;
+        const tag = if (p.count >= audit.graduation_threshold) "GRADUATE" else "WATCH";
+        try ctx.out.print("  [{s}] {s} ({d}x) -> {s}\n", .{ tag, p.event_kind, p.count, p.remediation });
+    }
+}
+
 fn cmdGate(ctx: *Context, argv: args_mod.ArgView) !void {
     if (argv.items.len >= 1 and std.mem.eql(u8, argv.items[0], "list")) {
         for (ctx.ledger.gates.items) |g| {
@@ -436,6 +451,7 @@ fn printUsage(out: *Io.Writer) !void {
         \\  research <pid> <tid> ...    Run time-boxed PoC research & write ADR + Knowledge
         \\  ops ingest ...              Ingest prod alert (dedup + P0 auto-rollback + SRE ticket)
         \\  holdout list|add ...        Inspect or lock external isolated black-box holdout scenarios
+        \\  audit                       Run Magpie-style nightly postmortem & 3-strikes graduation audit
         \\  gate list | resolve ...     Inspect or approve/reject async Human Gates
         \\  status [--json]             Print factory ledger status
         \\  gateway status|set-magpie|dispatch  Manage Unified Multi-Agent Gateway

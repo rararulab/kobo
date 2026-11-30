@@ -78,5 +78,6 @@ test -f "$WORK_DIR/child-api/src/tools/lint.zig"
 test -f "$WORK_DIR/child-api/.agents/skills/zig-tiger-style/SKILL.md"
 "$BIN" --state-dir "$WORK_DIR/state" holdout list CHILD | grep -q "suite.sh"
 "$BIN" --state-dir "$WORK_DIR/state" holdout list META | grep -q "reg-INC-1.sh"
+"$BIN" --state-dir "$WORK_DIR/state" audit | grep -q "Nightly Audit complete"
 
 echo "[holdout] ALL BLACK-BOX HOLDOUT CHECKS PASSED!"

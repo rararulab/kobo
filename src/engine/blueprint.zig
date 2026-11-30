@@ -25,6 +25,8 @@ pub const StepHooks = struct {
     use_worktree: bool = false,
     sandbox_policy: sandbox_mod.SandboxPolicy = .{ .backend = .none },
     ledger_mutex: ?*Io.Mutex = null,
+    /// Optional mutex serializing heavy verify/holdout suites across parallel workers (Magpie lesson).
+    verify_mutex: ?*Io.Mutex = null,
 };
 
 pub const TickResult = struct {
@@ -49,6 +51,20 @@ const ScopedUnlock = struct {
 
     fn exit(self: ScopedUnlock) void {
         if (self.mutex) |m| m.lockUncancelable(self.io);
+    }
+};
+
+const ScopedLock = struct {
+    mutex: ?*Io.Mutex,
+    io: Io,
+
+    fn enter(mutex: ?*Io.Mutex, io: Io) ScopedLock {
+        if (mutex) |m| m.lockUncancelable(io);
+        return .{ .mutex = mutex, .io = io };
+    }
+
+    fn exit(self: ScopedLock) void {
+        if (self.mutex) |m| m.unlock(self.io);
     }
 };
 
@@ -282,6 +298,9 @@ fn stepImplementing(l: *ledger_mod.Ledger, ctx: *const StepContext, hooks: StepH
         t2.last_error = try l.fmtStr("Implementer failed (exit={d}): {s}", .{ outcome.exit_code, outcome.receipt_path });
     } else {
         t2.candidate_sha = try l.dupeStr(sha);
+        t2.verified_sha = try l.dupeStr("");
+        t2.reviewed_sha = try l.dupeStr("");
+        t2.holdout_sha = try l.dupeStr("");
         t2.next_step = try l.dupeStr("Run deterministic verification suite inside sandbox");
     }
     t2.updated_at = l.nowUnix();
@@ -297,6 +316,8 @@ fn stepVerifying(l: *ledger_mod.Ledger, ctx: *const StepContext, hooks: StepHook
     var outcome = blk: {
         const unlock = ScopedUnlock.enter(hooks.ledger_mutex, l.io);
         defer unlock.exit();
+        const vlock = ScopedLock.enter(hooks.verify_mutex, l.io);
+        defer vlock.exit();
         var env = try ExecEnv.prepare(l.gpa, l.io, ctx, hooks);
         defer env.deinit(l.gpa);
         break :blk try env.runShell(l.gpa, l.io, hooks, ctx.verify_cmd, ctx.state_dir, run_id);
@@ -311,6 +332,7 @@ fn stepVerifying(l: *ledger_mod.Ledger, ctx: *const StepContext, hooks: StepHook
     t2.evidence_url = try l.dupeStr(outcome.receipt_path);
     if (dec.reset_verify_retries) {
         t2.verify_retries = 0;
+        t2.verified_sha = try l.dupeStr(ctx.candidate_sha);
         t2.last_error = try l.dupeStr("");
     }
     if (dec.increment_verify_retries) {
@@ -373,6 +395,7 @@ fn stepReviewing(l: *ledger_mod.Ledger, ctx: *const StepContext, hooks: StepHook
 
     t2.stage = dec.next_stage;
     t2.evidence_url = try l.dupeStr(out.receipt_path);
+    if (out.passed) t2.reviewed_sha = try l.dupeStr(ctx.candidate_sha);
     if (!out.passed) t2.last_error = try l.fmtStr("Independent review rejected (exit={d})", .{out.exit_code});
     t2.next_step = try l.dupeStr(dec.note);
     t2.updated_at = l.nowUnix();
@@ -385,39 +408,49 @@ fn stepHoldout(l: *ledger_mod.Ledger, ctx: *const StepContext, hooks: StepHooks)
     const run_id = try std.fmt.allocPrint(l.gpa, "holdout-{s}-{d}", .{ ctx.ticket_id, ctx.seq });
     defer l.gpa.free(run_id);
 
-    const HoldoutPair = struct { repo: runner.RunOutcome, ext: ?acceptance.ExternalHoldoutRun };
+    const HoldoutPair = struct { repo: runner.RunOutcome, ext: ?acceptance.ExternalHoldoutRun, rg: ?acceptance.DiffAuditResult };
     const holdout_res: HoldoutPair = blk: {
         const unlock = ScopedUnlock.enter(hooks.ledger_mutex, l.io);
         defer unlock.exit();
+        const vlock = ScopedLock.enter(hooks.verify_mutex, l.io);
+        defer vlock.exit();
         var env = try ExecEnv.prepare(l.gpa, l.io, ctx, hooks);
         defer env.deinit(l.gpa);
 
         const repo_out = try env.runShell(l.gpa, l.io, hooks, ctx.holdout_cmd, ctx.state_dir, run_id);
-        if (!repo_out.passed) {
-            break :blk .{ .repo = repo_out, .ext = null };
-        }
+        if (!repo_out.passed) break :blk .{ .repo = repo_out, .ext = null, .rg = null };
+
         const ext = try acceptance.runExternalHoldouts(l.gpa, l.io, ctx.state_dir, ctx.project_id, ctx.ticket_id, env.cwd, run_id);
-        break :blk .{ .repo = repo_out, .ext = ext };
+        const need_rg = ext.passed and (ctx.kind == .bug or ctx.kind == .incident);
+        const rg = if (need_rg) try acceptance.verifyRedGreenOnBase(l.gpa, l.io, ctx.state_dir, ctx.project_id, ctx.ticket_id, env.cwd, run_id) else null;
+        break :blk .{ .repo = repo_out, .ext = ext, .rg = rg };
     };
     var repo_out = holdout_res.repo;
     defer repo_out.deinit(l.gpa);
     var ext_opt = holdout_res.ext;
     defer if (ext_opt) |*e| e.deinit(l.gpa);
+    var rg_opt = holdout_res.rg;
+    defer if (rg_opt) |*r| r.deinit(l.gpa);
 
-    const all_passed = repo_out.passed and (if (ext_opt) |e| e.passed else true);
+    const ext_ok = if (ext_opt) |e| e.passed else true;
+    const rg_ok = if (rg_opt) |r| r.passed else true;
+    const all_passed = repo_out.passed and ext_ok and rg_ok;
     const t2 = l.findTicket(ctx.ticket_id).?;
     const p2 = l.findProject(ctx.project_id).?;
     const dec = transition.onHoldout(all_passed, t2.verify_retries, p2.blueprint.max_verify_retries);
 
     t2.stage = dec.next_stage;
+    if (all_passed) t2.holdout_sha = try l.dupeStr(ctx.candidate_sha);
     const receipt = if (ext_opt) |e| (if (e.receipt_path.len > 0) e.receipt_path else repo_out.receipt_path) else repo_out.receipt_path;
     t2.evidence_url = try l.dupeStr(receipt);
     if (dec.increment_verify_retries) {
         t2.verify_retries += 1;
         t2.last_error = if (!repo_out.passed)
             try l.fmtStr("Holdout scenario failed (exit={d})", .{repo_out.exit_code})
+        else if (!ext_ok)
+            try l.dupeStr(ext_opt.?.summary)
         else
-            try l.dupeStr(ext_opt.?.summary);
+            try l.dupeStr(rg_opt.?.summary);
     }
     t2.next_step = try l.dupeStr(dec.note);
     t2.updated_at = l.nowUnix();
@@ -427,6 +460,16 @@ fn stepHoldout(l: *ledger_mod.Ledger, ctx: *const StepContext, hooks: StepHooks)
 }
 
 fn stepReleasing(l: *ledger_mod.Ledger, ctx: *const StepContext, hooks: StepHooks) !TickResult {
+    const t_pre = l.findTicket(ctx.ticket_id).?;
+    if (!transition.isShaPinnedForRelease(t_pre)) {
+        t_pre.stage = .implementing;
+        t_pre.last_error = try l.dupeStr("SHA drift blocked release: verified/reviewed/holdout SHA must match candidate_sha");
+        t_pre.updated_at = l.nowUnix();
+        try l.appendEvent("blueprint.sha_drift_blocked", "release-guard", ctx.project_id, t_pre.id, t_pre.candidate_sha);
+        try l.save();
+        return .{ .ticket_id = t_pre.id, .previous_stage = .releasing, .new_stage = .implementing, .note = "SHA drift detected; returned to implementation" };
+    }
+
     const run_id = try std.fmt.allocPrint(l.gpa, "release-{s}-{d}", .{ ctx.ticket_id, ctx.seq });
     defer l.gpa.free(run_id);
 

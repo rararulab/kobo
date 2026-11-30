@@ -12,6 +12,8 @@ echo "[style] 2. Check required governance documents, community skills & layered
 test -f AGENTS.md
 test -f SPEC.md
 test -f INVARIANTS.md
+test -f LESSONS.md
+test -f docs/subsystems/README.md
 test -f docs/ZIG_STANDARDS.md
 test -f .agents/skills/zig-0-16/SKILL.md
 test -f .agents/skills/zig-tiger-style/SKILL.md

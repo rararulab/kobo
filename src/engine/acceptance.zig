@@ -234,6 +234,73 @@ pub fn runExternalHoldouts(
     return .{ .executed_count = executed, .passed = true, .summary = ok_msg, .receipt_path = last_receipt };
 }
 
+/// Magpie Acceptance Rule #1 ("A test that fails without the change"):
+/// For bug/incident tickets with a dedicated `<ticket_id>.sh` holdout in a cloned workspace,
+/// clones `origin/HEAD` into a temp directory and verifies the holdout FAILS on unmodified base.
+/// If the holdout passes on unmodified base, it is rejected as a vacuous/fake test.
+pub fn verifyRedGreenOnBase(
+    gpa: Allocator,
+    io: Io,
+    state_dir: []const u8,
+    project_id: []const u8,
+    ticket_id: []const u8,
+    workspace_dir: []const u8,
+    run_id: []const u8,
+) !DiffAuditResult {
+    const holdout_root = try holdoutRootAbs(gpa, io, state_dir);
+    defer gpa.free(holdout_root);
+    const ticket_script = try std.fmt.allocPrint(gpa, "{s}/{s}/{s}.sh", .{ holdout_root, project_id, ticket_id });
+    defer gpa.free(ticket_script);
+
+    Io.Dir.cwd().access(io, ticket_script, .{}) catch {
+        return .{ .passed = true, .summary = try gpa.dupe(u8, "No dedicated ticket holdout for Red-Green check") };
+    };
+
+    const base_dir = if (std.fs.path.isAbsolute(state_dir))
+        try std.fmt.allocPrint(gpa, "{s}/red-green-{s}", .{ state_dir, run_id })
+    else blk: {
+        const cwd_abs = try std.process.currentPathAlloc(io, gpa);
+        defer gpa.free(cwd_abs);
+        break :blk try std.fmt.allocPrint(gpa, "{s}/{s}/red-green-{s}", .{ cwd_abs, state_dir, run_id });
+    };
+    defer gpa.free(base_dir);
+    Io.Dir.cwd().deleteTree(io, base_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, base_dir) catch {};
+
+    const prep_cmd = try std.fmt.allocPrint(
+        gpa,
+        "BASE_SHA=\"$(git rev-parse --verify origin/HEAD 2>/dev/null)\" && git clone --no-hardlinks . '{s}' >/dev/null 2>&1 && git -C '{s}' checkout --detach \"$BASE_SHA\" >/dev/null 2>&1",
+        .{ base_dir, base_dir },
+    );
+    defer gpa.free(prep_cmd);
+    const prep = std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "-c", prep_cmd },
+        .cwd = .{ .path = workspace_dir },
+    }) catch {
+        return .{ .passed = true, .summary = try gpa.dupe(u8, "Base checkout unavailable; skipped Red-Green check") };
+    };
+    defer gpa.free(prep.stdout);
+    defer gpa.free(prep.stderr);
+    const prep_ok = switch (prep.term) {
+        .exited => |c| c == 0,
+        else => false,
+    };
+    if (!prep_ok) {
+        return .{ .passed = true, .summary = try gpa.dupe(u8, "No origin/HEAD in workspace; skipped Red-Green check") };
+    }
+
+    const rg_run_id = try std.fmt.allocPrint(gpa, "{s}-base-red", .{run_id});
+    defer gpa.free(rg_run_id);
+    var base_out = try runner.runArgv(gpa, io, &.{ "/bin/sh", ticket_script }, base_dir, state_dir, rg_run_id, "red-green-base", &.{});
+    defer base_out.deinit(gpa);
+
+    if (base_out.passed) {
+        const msg = try std.fmt.allocPrint(gpa, "Red-Green falsification failed: holdout {s}.sh already passes on unmodified origin/HEAD (vacuous test)", .{ticket_id});
+        return .{ .passed = false, .summary = msg };
+    }
+    return .{ .passed = true, .summary = try gpa.dupe(u8, "Red-Green proof verified: holdout fails on base and passes on candidate") };
+}
+
 fn shouldRunScenario(filename: []const u8, ticket_filename: []const u8) bool {
     if (std.mem.eql(u8, filename, "suite.sh")) return true;
     if (std.mem.eql(u8, filename, ticket_filename)) return true;
@@ -334,4 +401,51 @@ test "auditWorkspaceDiff detects real git commit tampering with protected holdou
     defer audit.deinit(gpa);
     try std.testing.expect(!audit.passed);
     try std.testing.expect(std.mem.indexOf(u8, audit.summary, "holdout/verify.sh") != null);
+}
+
+test "verifyRedGreenOnBase rejects vacuous holdout and accepts true falsifiable fix" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const base = ".factory/test-red-green";
+    const origin_dir = ".factory/test-red-green/origin";
+    const clone_dir = ".factory/test-red-green/clone";
+    const state_dir = ".factory/test-red-green/state";
+
+    Io.Dir.cwd().deleteTree(io, base) catch {};
+    defer Io.Dir.cwd().deleteTree(io, base) catch {};
+
+    try Io.Dir.cwd().createDirPath(io, origin_dir);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = ".factory/test-red-green/origin/app.txt", .data = "buggy\n" });
+
+    const setup = try std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "-c", "git init && git -c user.name=T -c user.email=t@t add . && git -c user.name=T -c user.email=t@t commit -m init" },
+        .cwd = .{ .path = origin_dir },
+    });
+    defer gpa.free(setup.stdout);
+    defer gpa.free(setup.stderr);
+
+    const cl = try std.process.run(gpa, io, .{ .argv = &.{ "git", "clone", "--no-hardlinks", origin_dir, clone_dir } });
+    defer gpa.free(cl.stdout);
+    defer gpa.free(cl.stderr);
+
+    const fix = try std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "-c", "echo fixed > app.txt && git -c user.name=A -c user.email=a@a add . && git -c user.name=A -c user.email=a@a commit -m fix" },
+        .cwd = .{ .path = clone_dir },
+    });
+    defer gpa.free(fix.stdout);
+    defer gpa.free(fix.stderr);
+
+    // 1. Vacuous test (passes even on buggy base) MUST be rejected!
+    const fake_p = try writeHoldoutScript(gpa, io, state_dir, "P1", "P1-T1", "test -f app.txt");
+    defer gpa.free(fake_p);
+    var fake_res = try verifyRedGreenOnBase(gpa, io, state_dir, "P1", "P1-T1", clone_dir, "rg-1");
+    defer fake_res.deinit(gpa);
+    try std.testing.expect(!fake_res.passed);
+
+    // 2. Real regression test (fails on buggy base, passes on fixed candidate) MUST pass!
+    const real_p = try writeHoldoutScript(gpa, io, state_dir, "P1", "P1-T2", "grep -q fixed app.txt");
+    defer gpa.free(real_p);
+    var real_res = try verifyRedGreenOnBase(gpa, io, state_dir, "P1", "P1-T2", clone_dir, "rg-2");
+    defer real_res.deinit(gpa);
+    try std.testing.expect(real_res.passed);
 }

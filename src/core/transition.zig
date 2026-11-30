@@ -34,6 +34,19 @@ pub fn isBudgetExhausted(ticket: *const model.Ticket, project: *const model.Proj
     return ticket.spent_cents >= ticket.budget_cents or project.spent_cents >= project.budget_cents;
 }
 
+/// Magpie `--match-head-commit` guarantee: exact candidate SHA must match across every completed gate.
+pub fn isShaMatch(expected: []const u8, actual: []const u8) bool {
+    if (expected.len == 0 or actual.len == 0) return false;
+    return std.mem.eql(u8, expected, actual);
+}
+
+pub fn isShaPinnedForRelease(ticket: *const model.Ticket) bool {
+    if (ticket.candidate_sha.len == 0) return false;
+    return isShaMatch(ticket.candidate_sha, ticket.verified_sha) and
+        isShaMatch(ticket.candidate_sha, ticket.reviewed_sha) and
+        isShaMatch(ticket.candidate_sha, ticket.holdout_sha);
+}
+
 pub fn onQueued(kind: model.TicketKind) TransitionDecision {
     const next: model.Stage = if (kind == .research) .researching else .implementing;
     limits.assert(isLegalTransition(.queued, next));
@@ -180,4 +193,9 @@ test "pure state machine transitions enforce circuit breakers without I/O" {
     const auth_trip = onImplement(false, true, false, 0, 2);
     try std.testing.expectEqual(model.Stage.waiting_human, auth_trip.next_stage);
     try std.testing.expectEqual(model.GateCategory.external_auth_domain, auth_trip.open_gate.?);
+
+    var t: model.Ticket = .{ .id = "T1", .project_id = "P1", .title = "Fix", .brief = "Fix", .candidate_sha = "sha-2", .verified_sha = "sha-2", .reviewed_sha = "sha-1", .holdout_sha = "sha-2" };
+    try std.testing.expect(!isShaPinnedForRelease(&t));
+    t.reviewed_sha = "sha-2";
+    try std.testing.expect(isShaPinnedForRelease(&t));
 }

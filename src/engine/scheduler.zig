@@ -10,6 +10,8 @@ pub const PoolOptions = struct {
     project_filter: ?[]const u8 = null,
     concurrency: usize = 3,
     max_steps_per_ticket: usize = 12,
+    /// Magpie lesson ("One full suite runs on a machine at a time"): serialize heavy verify/holdout steps while keeping implementation parallel.
+    serialize_verify: bool = true,
     hooks: blueprint.StepHooks = .{},
 };
 
@@ -26,6 +28,7 @@ const SharedPoolState = struct {
     io: Io,
     ledger: *ledger_mod.Ledger,
     mutex: Io.Mutex = .init,
+    verify_mutex: Io.Mutex = .init,
     in_flight: std.StringHashMapUnmanaged(void) = .empty,
     options: PoolOptions,
     tickets_processed: usize = 0,
@@ -94,6 +97,7 @@ pub fn runParallelPool(l: *ledger_mod.Ledger, opts: PoolOptions, out: *Io.Writer
 fn workerLoop(shared: *SharedPoolState, worker_id: usize) void {
     var hooks = shared.options.hooks;
     hooks.ledger_mutex = &shared.mutex;
+    if (shared.options.serialize_verify) hooks.verify_mutex = &shared.verify_mutex;
 
     for (0..limits.max_tickets) |_| {
         const ticket_id = (shared.claimNextTicket() catch return) orelse break;

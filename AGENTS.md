@@ -6,9 +6,11 @@ You are an autonomous engineering agent operating inside **Meta-Factory (`factor
 
 1. [SPEC.md](SPEC.md) — Living architecture specification and lifecycle contracts.
 2. [INVARIANTS.md](INVARIANTS.md) — Mechanical invariants that must never be violated.
-3. [docs/ZIG_STANDARDS.md](docs/ZIG_STANDARDS.md) — **matklad / TigerStyle Zig rules** enforced mechanically on every change.
-4. [.agents/skills/zig-0-16/SKILL.md](.agents/skills/zig-0-16/SKILL.md) — Community Zig 0.16.0 stdlib & migration idioms (`zigcc/skills`).
-5. [.agents/skills/zig-tiger-style/SKILL.md](.agents/skills/zig-tiger-style/SKILL.md) — Community TigerBeetle TigerStyle engineering discipline (`zigcc/skills`).
+3. [LESSONS.md](LESSONS.md) — Nightly postmortem lessons & 3-strikes graduation log (Magpie-inspired).
+4. [docs/subsystems/README.md](docs/subsystems/README.md) — Subsystem design contracts & semantic review protocol.
+5. [docs/ZIG_STANDARDS.md](docs/ZIG_STANDARDS.md) — **matklad / TigerStyle Zig rules** enforced mechanically on every change.
+6. [.agents/skills/zig-0-16/SKILL.md](.agents/skills/zig-0-16/SKILL.md) — Community Zig 0.16.0 stdlib & migration idioms (`zigcc/skills`).
+7. [.agents/skills/zig-tiger-style/SKILL.md](.agents/skills/zig-tiger-style/SKILL.md) — Community TigerBeetle TigerStyle engineering discipline (`zigcc/skills`).
 
 ## Non-Negotiable Engineering Rules
 

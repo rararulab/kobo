@@ -73,7 +73,7 @@ pub fn spawnQualityProject(gpa: Allocator, io: Io, spec: SpawnSpec) !QualityPack
 
 fn writeCommonPavedRoad(gpa: Allocator, io: Io, spec: SpawnSpec, cfg: QualityPackConfig) !void {
     try Io.Dir.cwd().createDirPath(io, spec.target_dir);
-    for ([_][]const u8{ "gitops", "infra", "holdout", "docs/adr", ".github/workflows" }) |sub| {
+    for ([_][]const u8{ "gitops", "infra", "holdout", "docs/adr", "docs/subsystems", ".github/workflows" }) |sub| {
         try mkSubDir(gpa, io, spec.target_dir, sub);
     }
 
@@ -96,11 +96,23 @@ fn writeCommonPavedRoad(gpa: Allocator, io: Io, spec: SpawnSpec, cfg: QualityPac
 
     try writeFmt(gpa, io, spec.target_dir, "AGENTS.md",
         \\# Agent Operating Instructions ({s})
-        \\- Read `SPEC.md` and `INVARIANTS.md` before any edit.
+        \\- Read `SPEC.md`, `INVARIANTS.md`, `LESSONS.md`, and `docs/subsystems/README.md` before any edit.
         \\- Follow all workspace skills in `.agents/skills/` and keep modules small and layered.
         \\- Run `{s}` before concluding any ticket; never weaken lint or holdout checks.
         \\
     , .{ spec.service_name, cfg.verify_cmd });
+
+    try writeFmt(gpa, io, spec.target_dir, "LESSONS.md",
+        \\# Lessons From Merged Work ({s})
+        \\- Record recurring agent regressions here; any lesson seen 3x graduates into a mechanical check in `{s}`.
+        \\
+    , .{ spec.service_name, cfg.verify_cmd });
+
+    try writeFmt(gpa, io, spec.target_dir, "docs/subsystems/README.md",
+        \\# Subsystem Design References ({s})
+        \\- Keep each subsystem's responsibilities, state transitions, and failure contracts documented here.
+        \\
+    , .{spec.service_name});
 
     try writeCommonInfra(gpa, io, spec, cfg);
 }
