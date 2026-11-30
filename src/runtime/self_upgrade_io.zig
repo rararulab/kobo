@@ -49,8 +49,9 @@ pub fn loadUpgradeState(gpa: Allocator, io: Io, state_dir: []const u8) !OwnedUpg
     errdefer arena.deinit();
     const path = try std.fmt.allocPrint(gpa, "{s}/self_upgrade.state.json", .{state_dir});
     defer gpa.free(path);
-    const raw = readFileAlloc(gpa, io, path, 64 * 1024) catch {
-        return .{ .state = .{}, .arena = arena };
+    const raw = readFileAlloc(gpa, io, path, 64 * 1024) catch |err| switch (err) {
+        error.FileNotFound => return .{ .state = .{}, .arena = arena },
+        else => return err,
     };
     defer gpa.free(raw);
     return .{
@@ -313,4 +314,10 @@ test "self_upgrade_io promotes canary, preserves kobo.prev, rolls back on failur
     try std.testing.expect(!loaded.state.frozen);
     try std.testing.expectEqual(@as(u32, 0), loaded.state.consecutive_failures);
     try std.testing.expectEqualStrings("sha-v2", loaded.state.last_good_sha);
+
+    // Fail-closed invariant: corrupt upgrade state JSON freezes self-upgrade instead of resetting.
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = state_dir ++ "/self_upgrade.state.json", .data = "{corrupt" });
+    var corrupt = try loadUpgradeState(gpa, io, state_dir);
+    defer corrupt.deinit();
+    try std.testing.expect(corrupt.state.frozen);
 }

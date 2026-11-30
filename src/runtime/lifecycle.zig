@@ -4,17 +4,14 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const audit_mod = @import("../engine/audit.zig");
 const ci_watch = @import("../engine/ci_watch.zig");
-const self_upgrade = @import("../engine/self_upgrade.zig");
-const templates = @import("../engine/templates.zig");
-const blueprint = @import("../engine/blueprint.zig");
 const store_mod = @import("store.zig");
-const runner = @import("runner.zig");
-const holdout_io = @import("holdout_io.zig");
-const driver = @import("driver.zig");
+const self_upgrade_io = @import("self_upgrade_io.zig");
+const bootstrap_io = @import("bootstrap_io.zig");
 
 /// Imperative I/O Shell for Lifecycle Services:
-/// Nightly Audit, GitHub Actions CI Sync, A/B Binary Canary Self-Upgrade,
-/// Paved-Road Quality Pack Materialization, and Self-Bootstrap verification.
+/// Nightly Audit and GitHub Actions CI Sync, plus re-exports for focused
+/// `self_upgrade_io` (A/B Binary Canary Self-Upgrade) and `bootstrap_io`
+/// (Paved-Road Quality Pack Materialization & Self-Bootstrap) modules.
 pub const AuditReport = struct {
     total_events: u32,
     graduation_candidates: u32,
@@ -25,9 +22,6 @@ pub const AuditReport = struct {
         gpa.free(self.report_path);
     }
 };
-
-const self_upgrade_io = @import("self_upgrade_io.zig");
-const bootstrap_io = @import("bootstrap_io.zig");
 
 pub const UpgradeOptions = self_upgrade_io.UpgradeOptions;
 pub const UpgradeOutcome = self_upgrade_io.UpgradeOutcome;
@@ -59,6 +53,7 @@ pub fn runNightlyAudit(store: *store_mod.Store) !AuditReport {
 }
 
 pub fn syncGitHubCi(store: *store_mod.Store, project_id: []const u8, repo_slug: ?[]const u8, override_json: ?[]const u8) !ci_watch.CiSyncSummary {
+    limits.assert(project_id.len > 0);
     const raw_json = if (override_json) |raw| try store.gpa.dupe(u8, raw) else try fetchGhRuns(store.gpa, store.io, repo_slug);
     defer store.gpa.free(raw_json);
     const sum = try ci_watch.applyCiRunsJson(&store.ledger, project_id, raw_json);
