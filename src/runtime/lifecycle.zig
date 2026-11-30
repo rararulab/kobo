@@ -248,13 +248,13 @@ fn promoteAndVerifyDaemon(
     const restart_res = daemon_ops.restartAndVerify(gpa, io, opts.api_daemon) catch .restart_failed;
     if (restart_res == .restart_failed or restart_res == .healthz_failed) {
         const restored = rollbackLiveBinary(gpa, io, live_path, prev_path, next_path, had_prev_live);
-        const rollback_restarted = if (restored)
+        const rollback_restarted = if (had_prev_live and restored)
             (daemon_ops.kickstartOnly(gpa, io, opts.api_daemon) catch false)
         else
             false;
         _ = m.step(.restart_fail);
         try saveUpgradeState(gpa, io, opts.state_dir, m.toState(last_good_sha, opts.candidate_sha));
-        const rb_note = formatRollbackNote(restored, rollback_restarted);
+        const rb_note = formatRollbackNote(had_prev_live, restored, rollback_restarted);
         return makeUpgradeOutcome(gpa, false, true, m.*, live_path, prev_path, rb_note);
     }
 
@@ -267,7 +267,13 @@ fn promoteAndVerifyDaemon(
     return makeUpgradeOutcome(gpa, true, false, m.*, live_path, prev_path, note);
 }
 
-fn formatRollbackNote(restored: bool, restarted: bool) []const u8 {
+fn formatRollbackNote(had_prev_live: bool, restored: bool, restarted: bool) []const u8 {
+    if (!had_prev_live) {
+        if (restored) {
+            return "API daemon restart/healthcheck failed after initial swap; removed kobo.live";
+        }
+        return "API daemon restart/healthcheck failed after initial swap; failed to remove kobo.live";
+    }
     if (!restored) {
         return "API daemon restart/healthcheck failed after swap; failed to restore kobo.live from kobo.prev";
     }
