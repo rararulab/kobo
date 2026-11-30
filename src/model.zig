@@ -1,0 +1,244 @@
+const std = @import("std");
+
+pub const TicketKind = enum {
+    feature,
+    bug,
+    research,
+    incident,
+    maintenance,
+    bootstrap,
+};
+
+pub const Stage = enum {
+    queued,
+    researching,
+    implementing,
+    verifying,
+    reviewing,
+    holdout,
+    releasing,
+    live,
+    waiting_human,
+    failed,
+    cancelled,
+
+    pub fn isTerminal(self: Stage) bool {
+        return switch (self) {
+            .live, .failed, .cancelled => true,
+            else => false,
+        };
+    }
+
+    pub fn isRunnable(self: Stage) bool {
+        return switch (self) {
+            .queued, .researching, .implementing, .verifying, .reviewing, .holdout, .releasing => true,
+            else => false,
+        };
+    }
+};
+
+pub const RunnerKind = enum {
+    agy,
+    magpie,
+    codex,
+    claude,
+    gemini,
+    shell,
+};
+
+pub const GateCategory = enum {
+    billing_budget,
+    external_auth_domain,
+    destructive_op,
+    compliance_security,
+    strategic_decision,
+};
+
+pub const GateStatus = enum {
+    pending,
+    approved,
+    rejected,
+};
+
+pub const Severity = enum {
+    p0,
+    p1,
+    p2,
+};
+
+pub const ReleaseStatus = enum {
+    queued,
+    released,
+    rejected,
+    rolled_back,
+    rollback_failed,
+};
+
+pub const IncidentStatus = enum {
+    open,
+    mitigated,
+    resolved,
+};
+
+pub const BlueprintConfig = struct {
+    max_verify_retries: u32 = 2,
+    max_research_rounds: u32 = 2,
+    default_ticket_budget_cents: u64 = 500,
+    implementer_runner: RunnerKind = .magpie,
+    reviewer_runner: RunnerKind = .codex,
+    researcher_runner: RunnerKind = .magpie,
+};
+
+pub const Project = struct {
+    id: []const u8,
+    name: []const u8,
+    repo_path: []const u8,
+    cloud_target: []const u8 = "multi-cloud-gitops",
+    budget_cents: u64 = 5000,
+    spent_cents: u64 = 0,
+    active_sha: []const u8 = "",
+    previous_good_sha: []const u8 = "",
+    verify_cmd: []const u8 = "zig build test",
+    holdout_cmd: []const u8 = "./holdout/verify.sh",
+    gitops_deploy_cmd: []const u8 = "",
+    gitops_rollback_cmd: []const u8 = "",
+    blueprint: BlueprintConfig = .{},
+    created_at: i64 = 0,
+};
+
+pub const Ticket = struct {
+    id: []const u8,
+    project_id: []const u8,
+    title: []const u8,
+    brief: []const u8,
+    kind: TicketKind = .feature,
+    stage: Stage = .queued,
+    owner: []const u8 = "orchestrator",
+    priority: u8 = 2,
+    verify_retries: u32 = 0,
+    research_rounds: u32 = 0,
+    budget_cents: u64 = 500,
+    spent_cents: u64 = 0,
+    candidate_sha: []const u8 = "",
+    last_error: []const u8 = "",
+    next_step: []const u8 = "",
+    evidence_url: []const u8 = "",
+    created_at: i64 = 0,
+    updated_at: i64 = 0,
+};
+
+pub const ResearchRecord = struct {
+    id: []const u8,
+    project_id: []const u8,
+    ticket_id: []const u8,
+    question: []const u8,
+    hypothesis: []const u8,
+    poc_command: []const u8,
+    poc_passed: bool,
+    decision: []const u8,
+    adr_path: []const u8,
+    created_at: i64 = 0,
+};
+
+pub const KnowledgeEntry = struct {
+    id: []const u8,
+    project_id: []const u8,
+    title: []const u8,
+    summary: []const u8,
+    source: []const u8,
+    created_at: i64 = 0,
+};
+
+pub const ReleaseReceipt = struct {
+    release_id: []const u8,
+    project_id: []const u8,
+    ticket_id: []const u8,
+    candidate_sha: []const u8,
+    active_sha: []const u8,
+    status: ReleaseStatus,
+    note: []const u8,
+    created_at: i64 = 0,
+};
+
+pub const Incident = struct {
+    id: []const u8,
+    project_id: []const u8,
+    fingerprint: []const u8,
+    release_sha: []const u8,
+    severity: Severity,
+    status: IncidentStatus,
+    summary: []const u8,
+    occurrences: u32 = 1,
+    ticket_id: []const u8 = "",
+    rollback_release_id: []const u8 = "",
+    created_at: i64 = 0,
+    updated_at: i64 = 0,
+};
+
+pub const HumanGate = struct {
+    id: []const u8,
+    project_id: []const u8,
+    ticket_id: []const u8,
+    category: GateCategory,
+    status: GateStatus = .pending,
+    prompt: []const u8,
+    resolution_note: []const u8 = "",
+    created_at: i64 = 0,
+    resolved_at: i64 = 0,
+};
+
+pub const LedgerEvent = struct {
+    seq: u64,
+    timestamp: i64,
+    kind: []const u8,
+    actor: []const u8,
+    project_id: []const u8,
+    entity_id: []const u8,
+    message: []const u8,
+};
+
+pub const LedgerSnapshot = struct {
+    version: u32 = 1,
+    next_seq: u64 = 1,
+    next_ticket_num: u64 = 1,
+    next_research_num: u64 = 1,
+    next_knowledge_num: u64 = 1,
+    next_release_num: u64 = 1,
+    next_incident_num: u64 = 1,
+    next_gate_num: u64 = 1,
+    projects: []const Project = &.{},
+    tickets: []const Ticket = &.{},
+    research: []const ResearchRecord = &.{},
+    knowledge: []const KnowledgeEntry = &.{},
+    releases: []const ReleaseReceipt = &.{},
+    incidents: []const Incident = &.{},
+    gates: []const HumanGate = &.{},
+};
+
+pub fn stageFromString(s: []const u8) ?Stage {
+    return std.meta.stringToEnum(Stage, s);
+}
+
+pub fn ticketKindFromString(s: []const u8) ?TicketKind {
+    return std.meta.stringToEnum(TicketKind, s);
+}
+
+pub fn runnerKindFromString(s: []const u8) ?RunnerKind {
+    return std.meta.stringToEnum(RunnerKind, s);
+}
+
+pub fn gateCategoryFromString(s: []const u8) ?GateCategory {
+    return std.meta.stringToEnum(GateCategory, s);
+}
+
+pub fn severityFromString(s: []const u8) ?Severity {
+    return std.meta.stringToEnum(Severity, s);
+}
+
+test "stage helpers" {
+    try std.testing.expect(Stage.live.isTerminal());
+    try std.testing.expect(!Stage.implementing.isTerminal());
+    try std.testing.expect(Stage.verifying.isRunnable());
+    try std.testing.expect(!Stage.waiting_human.isRunnable());
+    try std.testing.expectEqual(Stage.researching, stageFromString("researching").?);
+}
