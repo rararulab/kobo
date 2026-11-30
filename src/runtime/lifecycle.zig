@@ -10,6 +10,7 @@ const blueprint = @import("../engine/blueprint.zig");
 const store_mod = @import("store.zig");
 const runner = @import("runner.zig");
 const holdout_io = @import("holdout_io.zig");
+const github_io = @import("github_io.zig");
 const driver = @import("driver.zig");
 
 /// Imperative I/O Shell for Lifecycle Services:
@@ -18,6 +19,7 @@ const driver = @import("driver.zig");
 pub const AuditReport = struct {
     total_events: u32,
     graduation_candidates: u32,
+    proposals_filed: u32 = 0,
     patterns: [6]audit_mod.PatternCount,
     report_path: []u8,
 
@@ -61,6 +63,14 @@ pub const OwnedUpgradeState = struct {
 };
 
 pub fn runNightlyAudit(store: *store_mod.Store) !AuditReport {
+    return runNightlyAuditInternal(store, false, null);
+}
+
+pub fn runNightlyAuditWithProposals(store: *store_mod.Store, repo_slug: ?[]const u8) !AuditReport {
+    return runNightlyAuditInternal(store, true, repo_slug);
+}
+
+fn runNightlyAuditInternal(store: *store_mod.Store, publish_proposals: bool, repo_slug: ?[]const u8) !AuditReport {
     var machine: audit_mod.AuditMachine = .{};
     const events_path = try std.fmt.allocPrint(store.gpa, "{s}/ledger.events.jsonl", .{store.state_dir});
     defer store.gpa.free(events_path);
@@ -80,9 +90,15 @@ pub fn runNightlyAudit(store: *store_mod.Store) !AuditReport {
     defer store.gpa.free(md);
     try Io.Dir.cwd().writeFile(store.io, .{ .sub_path = path, .data = md });
 
+    const filed = if (publish_proposals) github_io.publishAuditProposals(store.gpa, store.io, repo_slug, &machine) else 0;
     try store.ledger.appendEvent("audit.nightly_completed", "audit-engine", "META", "AUDIT", path);
+    if (filed > 0) {
+        const msg = try std.fmt.allocPrint(store.gpa, "Filed {d} deduplicated kobo:proposal friction issue(s)", .{filed});
+        defer store.gpa.free(msg);
+        try store.ledger.appendEvent("audit.proposals_filed", "audit-engine", "META", "AUDIT", msg);
+    }
     try store.save();
-    return .{ .total_events = machine.total_events, .graduation_candidates = machine.graduationCandidates(), .patterns = machine.patterns, .report_path = path };
+    return .{ .total_events = machine.total_events, .graduation_candidates = machine.graduationCandidates(), .proposals_filed = filed, .patterns = machine.patterns, .report_path = path };
 }
 
 pub fn syncGitHubCi(store: *store_mod.Store, project_id: []const u8, repo_slug: ?[]const u8, override_json: ?[]const u8) !ci_watch.CiSyncSummary {

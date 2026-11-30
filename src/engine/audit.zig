@@ -1,7 +1,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const limits = @import("../core/limits.zig");
 
-/// 100% Sans-I/O Nightly Postmortem & 3-Strikes Graduation Machine.
+/// 100% Sans-I/O Nightly Postmortem, 3-Strikes Graduation & Friction Proposal Engine.
 /// ZERO `std.Io`, ZERO `std.fs`, ZERO file paths.
 pub const graduation_threshold: u32 = 3;
 
@@ -10,6 +11,20 @@ pub const PatternCount = struct {
     label: []const u8,
     remediation: []const u8,
     count: u32 = 0,
+};
+
+pub const ProposalCandidate = struct {
+    event_kind: []const u8,
+    fingerprint: []u8,
+    title: []u8,
+    body: []u8,
+    seen: u32,
+
+    pub fn deinit(self: *ProposalCandidate, gpa: Allocator) void {
+        gpa.free(self.fingerprint);
+        gpa.free(self.title);
+        gpa.free(self.body);
+    }
 };
 
 pub const AuditMachine = struct {
@@ -49,6 +64,50 @@ pub const AuditMachine = struct {
         return n;
     }
 
+    pub fn extractProposalsAlloc(
+        self: *const AuditMachine,
+        gpa: Allocator,
+        existing_proposals_blob: []const u8,
+    ) !std.ArrayList(ProposalCandidate) {
+        var out: std.ArrayList(ProposalCandidate) = .empty;
+        errdefer {
+            for (out.items) |*item| item.deinit(gpa);
+            out.deinit(gpa);
+        }
+
+        for (self.patterns) |p| {
+            if (p.count < graduation_threshold) continue;
+            const fp = try std.fmt.allocPrint(gpa, "[kobo-friction:{s}]", .{p.event_kind});
+            errdefer gpa.free(fp);
+            if (std.mem.indexOf(u8, existing_proposals_blob, fp) != null) {
+                gpa.free(fp);
+                continue;
+            }
+            const title = try std.fmt.allocPrint(gpa, "[Proposal] Graduate 3-strikes guard for `{s}` ({d}x)", .{ p.event_kind, p.count });
+            errdefer gpa.free(title);
+            const body = try std.fmt.allocPrint(
+                gpa,
+                "<!-- {s} -->\n## Automated Friction Signal (Magpie 3-Strikes Graduation)\n\n" ++
+                    "- **Pattern**: `{s}` ({s})\n" ++
+                    "- **Occurrences observed**: {d} (threshold: {d})\n" ++
+                    "- **Total ledger events scanned**: {d}\n\n" ++
+                    "## Recommended Mechanical Guard\n{s}\n\n" ++
+                    "## Founder Action\n" ++
+                    "To approve and let Kobo autonomously implement this mechanical guard, replace label `kobo:proposal` with `kobo:auto`.\n",
+                .{ fp, p.event_kind, p.label, p.count, graduation_threshold, self.total_events, p.remediation },
+            );
+            limits.assert(body.len > 0);
+            try out.append(gpa, .{
+                .event_kind = p.event_kind,
+                .fingerprint = fp,
+                .title = title,
+                .body = body,
+                .seen = p.count,
+            });
+        }
+        return out;
+    }
+
     pub fn renderMarkdownAlloc(self: *const AuditMachine, gpa: Allocator) ![]u8 {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(gpa);
@@ -71,12 +130,30 @@ pub const AuditMachine = struct {
     }
 };
 
-test "Sans-I/O AuditMachine tallies events, flags 3-strikes graduation, and renders markdown" {
+test "Sans-I/O AuditMachine tallies events, extracts deduplicated 3-strikes proposals, and renders markdown" {
     const gpa = std.testing.allocator;
     var m: AuditMachine = .{};
-    m.ingestJsonl("{\"kind\":\"blueprint.verify_failed\"}\n{\"kind\":\"blueprint.verify_failed\"}\n{\"kind\":\"blueprint.verify_failed\"}\n{\"kind\":\"blueprint.tamper_blocked\"}\n");
-    try std.testing.expectEqual(@as(u32, 4), m.total_events);
-    try std.testing.expectEqual(@as(u32, 1), m.graduationCandidates());
+    m.ingestJsonl(
+        "{\"kind\":\"blueprint.verify_failed\"}\n" ++
+            "{\"kind\":\"blueprint.verify_failed\"}\n" ++
+            "{\"kind\":\"blueprint.verify_failed\"}\n" ++
+            "{\"kind\":\"blueprint.holdout_failed\"}\n" ++
+            "{\"kind\":\"blueprint.holdout_failed\"}\n" ++
+            "{\"kind\":\"blueprint.holdout_failed\"}\n" ++
+            "{\"kind\":\"blueprint.tamper_blocked\"}\n",
+    );
+    try std.testing.expectEqual(@as(u32, 7), m.total_events);
+    try std.testing.expectEqual(@as(u32, 2), m.graduationCandidates());
+
+    var proposals = try m.extractProposalsAlloc(gpa, "already open <!-- [kobo-friction:blueprint.verify_failed] -->");
+    defer {
+        for (proposals.items) |*p| p.deinit(gpa);
+        proposals.deinit(gpa);
+    }
+    try std.testing.expectEqual(@as(usize, 1), proposals.items.len);
+    try std.testing.expectEqualStrings("blueprint.holdout_failed", proposals.items[0].event_kind);
+    try std.testing.expect(std.mem.indexOf(u8, proposals.items[0].body, "kobo:auto") != null);
+
     const md = try m.renderMarkdownAlloc(gpa);
     defer gpa.free(md);
     try std.testing.expect(std.mem.indexOf(u8, md, "**GRADUATE**") != null);

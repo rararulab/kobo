@@ -2,6 +2,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const gh_engine = @import("../engine/github.zig");
+const audit_mod = @import("../engine/audit.zig");
 const store_mod = @import("store.zig");
 
 /// Imperative I/O Shell for GitHub Issue Sync & PR Release Automation (`gh` + `git`).
@@ -153,6 +154,40 @@ fn mergePrPinned(gpa: Allocator, io: Io, cwd: []const u8, plan: *const gh_engine
     }) catch return false;
     if (repo_slug) |s| if (s.len > 0) argv.appendSlice(gpa, &.{ "-R", s }) catch return false;
     return runInDirOk(gpa, io, cwd, argv.items);
+}
+
+pub fn publishAuditProposals(
+    gpa: Allocator,
+    io: Io,
+    repo_slug: ?[]const u8,
+    machine: *const audit_mod.AuditMachine,
+) u32 {
+    if (machine.graduationCandidates() == 0) return 0;
+    const existing = fetchOpenIssuesJson(gpa, io, repo_slug, "kobo:proposal") catch return 0;
+    defer gpa.free(existing);
+
+    var candidates = machine.extractProposalsAlloc(gpa, existing) catch return 0;
+    defer {
+        for (candidates.items) |*c| c.deinit(gpa);
+        candidates.deinit(gpa);
+    }
+
+    var filed: u32 = 0;
+    for (candidates.items) |cand| {
+        if (createProposalIssue(gpa, io, repo_slug, cand.title, cand.body)) filed += 1;
+    }
+    return filed;
+}
+
+fn createProposalIssue(gpa: Allocator, io: Io, repo_slug: ?[]const u8, title: []const u8, body: []const u8) bool {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    argv.appendSlice(gpa, &.{ "gh", "issue", "create", "--label", "kobo:proposal", "--title", title, "--body", body }) catch return false;
+    if (repo_slug) |s| if (s.len > 0) argv.appendSlice(gpa, &.{ "-R", s }) catch return false;
+    const res = std.process.run(gpa, io, .{ .argv = argv.items }) catch return false;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    return exitOk(res.term);
 }
 
 fn runInDirOk(gpa: Allocator, io: Io, cwd: []const u8, argv: []const []const u8) bool {

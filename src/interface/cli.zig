@@ -247,9 +247,12 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         try ctx.out.print("  pool: tickets={d} live={d} waiting_human={d}\n", .{ sum.tickets_processed, sum.tickets_live, sum.tickets_waiting_human });
 
         if (argv.has("--audit")) {
-            var rep = try lifecycle.runNightlyAudit(ctx.store);
+            var rep = if (argv.has("--issue-sync") or argv.has("--propose"))
+                try lifecycle.runNightlyAuditWithProposals(ctx.store, argv.str("--repo"))
+            else
+                try lifecycle.runNightlyAudit(ctx.store);
             defer rep.deinit(ctx.gpa);
-            try ctx.out.print("  audit: events={d} graduation_candidates={d} report={s}\n", .{ rep.total_events, rep.graduation_candidates, rep.report_path });
+            try ctx.out.print("  audit: events={d} graduation_candidates={d} proposals_filed={d} report={s}\n", .{ rep.total_events, rep.graduation_candidates, rep.proposals_filed, rep.report_path });
         }
         if (argv.has("--self-upgrade") and !main_ci_red) {
             var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir });
