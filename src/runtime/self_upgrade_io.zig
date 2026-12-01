@@ -207,7 +207,10 @@ fn rollbackLiveBinary(
         Io.Dir.cwd().deleteFile(io, live_path) catch return false;
         return true;
     }
-    if (!copyExecutable(gpa, io, prev_path, stage_path)) return false;
+    if (!copyExecutable(gpa, io, prev_path, stage_path)) {
+        Io.Dir.cwd().deleteFile(io, stage_path) catch {};
+        return false;
+    }
     Io.Dir.cwd().rename(stage_path, Io.Dir.cwd(), live_path, io) catch {
         Io.Dir.cwd().deleteFile(io, stage_path) catch {};
         return false;

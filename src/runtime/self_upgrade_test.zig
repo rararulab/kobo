@@ -358,6 +358,29 @@ test "self_upgrade_io skips uninstalled launchd service and reports rollback fai
     try std.testing.expect(!state_after_invalid.state.frozen);
     try std.testing.expectEqual(@as(u32, 0), state_after_invalid.state.consecutive_failures);
     try std.testing.expectEqual(state_before_invalid.state.upgrades_rolled_back, state_after_invalid.state.upgrades_rolled_back);
+
+    // 4. Fresh state dir: invalid config or frozen state must not create bin/ before aborting.
+    const fresh_state = base ++ "/fresh-abort-state";
+    const fresh_bin = fresh_state ++ "/bin";
+    var fresh_invalid = try self_upgrade_io.runSelfUpgrade(gpa, io, .{
+        .repo_path = repo_dir,
+        .state_dir = fresh_state,
+        .api_daemon = .{ .enabled = true, .healthz_url = "file:///etc/passwd" },
+    });
+    defer fresh_invalid.deinit(gpa);
+    try std.testing.expect(!fresh_invalid.promoted);
+    try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, fresh_bin, .{}));
+
+    try self_upgrade_io.saveUpgradeState(gpa, io, fresh_state, .{ .frozen = true, .consecutive_failures = 2 });
+    var fresh_frozen = try self_upgrade_io.runSelfUpgrade(gpa, io, .{
+        .repo_path = repo_dir,
+        .state_dir = fresh_state,
+        .api_daemon = .{ .enabled = false },
+    });
+    defer fresh_frozen.deinit(gpa);
+    try std.testing.expect(!fresh_frozen.promoted);
+    try std.testing.expect(fresh_frozen.frozen);
+    try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, fresh_bin, .{}));
 }
 
 test "tools/self_upgrade.sh fails closed on invalid env vars and arguments" {
