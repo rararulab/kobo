@@ -324,6 +324,29 @@ test "self_upgrade_io skips uninstalled launchd service and reports rollback fai
     try std.testing.expect(!failed.rolled_back);
     try std.testing.expectEqual(daemon_io.RestartStatus.restart_failed, failed.api_daemon_status);
     try std.testing.expect(std.mem.indexOf(u8, failed.note, "failed to roll back") != null);
+
+    // 3. Invalid API daemon config fails closed before building, swapping kobo.live, or restarting.
+    const marker = base ++ "/invalid-cfg-marker";
+    const bad_cfg_cmd = try std.fmt.allocPrint(gpa, "touch {s}", .{marker});
+    defer gpa.free(bad_cfg_cmd);
+    try self_upgrade_io.unfreezeUpgradeState(gpa, io, state_dir);
+    var invalid_cfg = try self_upgrade_io.runSelfUpgrade(gpa, io, .{
+        .repo_path = repo_dir,
+        .state_dir = state_dir,
+        .build_cmd = bad_cfg_cmd,
+        .built_binary_rel = "candidate.bin",
+        .canary_cmd = "true",
+        .candidate_sha = "sha-v4",
+        .api_daemon = .{
+            .enabled = true,
+            .healthz_url = "file:///etc/passwd",
+            .restart_cmd_override = bad_cfg_cmd,
+        },
+    });
+    defer invalid_cfg.deinit(gpa);
+    try std.testing.expect(!invalid_cfg.promoted);
+    try std.testing.expectEqual(daemon_io.RestartStatus.healthcheck_failed, invalid_cfg.api_daemon_status);
+    try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, marker, .{}));
 }
 
 test "tools/self_upgrade.sh fails closed on invalid env vars and arguments" {

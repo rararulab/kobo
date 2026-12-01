@@ -169,14 +169,25 @@ pub fn isValidHealthzUrl(url: []const u8) bool {
     return isValidHost(authority);
 }
 
+pub fn validateConfig(cfg: ApiDaemonConfig) ?RestartStatus {
+    if (!cfg.enabled) return null;
+    if (cfg.restart_cmd_override) |cmd| {
+        if (cmd.len == 0) return .restart_failed;
+    } else {
+        if (!isValidServiceLabel(cfg.service_label)) return .restart_failed;
+    }
+    if (!isValidHealthzUrl(cfg.healthz_url)) return .healthcheck_failed;
+    if (cfg.poll_interval_ms == 0) return .healthcheck_failed;
+    return null;
+}
+
 pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) RestartStatus {
     if (!cfg.enabled) return .not_installed;
-    limits.assert(cfg.service_label.len > 0);
+    if (validateConfig(cfg)) |bad_status| return bad_status;
     limits.assert(cfg.healthz_url.len > 0);
     limits.assert(cfg.poll_interval_ms > 0);
 
     if (cfg.restart_cmd_override) |cmd| {
-        if (!isValidHealthzUrl(cfg.healthz_url)) return .healthcheck_failed;
         if (!runShellCmd(gpa, io, cmd)) return .restart_failed;
         if (waitForHealthz(gpa, io, cfg.healthz_url, cfg.healthz_timeout_ms, cfg.poll_interval_ms)) {
             return .restarted_healthy;
@@ -184,13 +195,11 @@ pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) RestartSta
         return .healthcheck_failed;
     }
 
-    if (!isValidServiceLabel(cfg.service_label)) return .restart_failed;
     if (builtin.os.tag != .macos) return .not_installed;
     var target_buf: [launchd_target_buf_len]u8 = undefined;
     const target = resolveInstalledLaunchdTarget(gpa, io, cfg.service_label, &target_buf) orelse {
         return .not_installed;
     };
-    if (!isValidHealthzUrl(cfg.healthz_url)) return .healthcheck_failed;
     if (!kickstartLaunchdTarget(gpa, io, target)) return .restart_failed;
     if (waitForHealthz(gpa, io, cfg.healthz_url, cfg.healthz_timeout_ms, cfg.poll_interval_ms)) {
         return .restarted_healthy;
@@ -201,7 +210,7 @@ pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) RestartSta
 /// Best-effort restart used immediately after rolling back `kobo.live` to `kobo.prev`.
 pub fn restartBestEffort(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
     if (!cfg.enabled) return false;
-    limits.assert(cfg.service_label.len > 0);
+    if (validateConfig(cfg) != null) return false;
     if (cfg.restart_cmd_override) |cmd| return runShellCmd(gpa, io, cmd);
     if (builtin.os.tag != .macos) return false;
 
@@ -547,13 +556,27 @@ test "daemon_io fails closed on invalid service label or healthz URL before rest
     Io.Dir.cwd().deleteFile(io, marker) catch {};
     defer Io.Dir.cwd().deleteFile(io, marker) catch {};
 
-    const bad_url = restartAndVerify(gpa, io, .{
+    const bad_url_cfg: ApiDaemonConfig = .{
         .enabled = true,
         .healthz_url = "file:///etc/passwd",
         .healthz_timeout_ms = 100,
         .poll_interval_ms = 25,
         .restart_cmd_override = "touch " ++ marker,
-    });
-    try std.testing.expectEqual(RestartStatus.healthcheck_failed, bad_url);
+    };
+    try std.testing.expectEqual(RestartStatus.healthcheck_failed, restartAndVerify(gpa, io, bad_url_cfg));
+    try std.testing.expect(!restartBestEffort(gpa, io, bad_url_cfg));
     try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, marker, .{}));
+
+    const bad_url_uninstalled: ApiDaemonConfig = .{
+        .enabled = true,
+        .service_label = "com.rararulab.kobo-nonexistent-test",
+        .healthz_url = "file:///etc/passwd",
+        .healthz_timeout_ms = 100,
+        .poll_interval_ms = 25,
+    };
+    try std.testing.expectEqual(RestartStatus.healthcheck_failed, restartAndVerify(gpa, io, bad_url_uninstalled));
+    try std.testing.expectEqual(RestartStatus.restart_failed, restartAndVerify(gpa, io, .{
+        .enabled = true,
+        .restart_cmd_override = "",
+    }));
 }

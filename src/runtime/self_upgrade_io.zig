@@ -121,30 +121,20 @@ pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutc
     if (m.step(.begin) == .emit_freeze_alert) {
         return makeUpgradeOutcome(gpa, false, false, m, .not_installed, live_path, prev_path, "Self-evolution frozen; run 'kobo self-upgrade --unfreeze' after review");
     }
+    if (daemon_io.validateConfig(opts.api_daemon)) |bad_status| {
+        _ = m.step(.build_fail);
+        return recordUpgradeFailure(gpa, io, &m, .{ .opts = opts, .last_good_sha = owned.state.last_good_sha, .live_path = live_path, .prev_path = prev_path, .next_path = next_path, .api_daemon_status = bad_status, .note = "Invalid API daemon config; aborted upgrade and preserved kobo.live" });
+    }
 
     if (!try stageCandidateBinary(gpa, io, opts, next_path)) {
         _ = m.step(.build_fail);
-        return recordUpgradeFailure(gpa, io, &m, .{
-            .opts = opts,
-            .last_good_sha = owned.state.last_good_sha,
-            .live_path = live_path,
-            .prev_path = prev_path,
-            .next_path = next_path,
-            .note = "Candidate build/stage failed; live binary untouched",
-        });
+        return recordUpgradeFailure(gpa, io, &m, .{ .opts = opts, .last_good_sha = owned.state.last_good_sha, .live_path = live_path, .prev_path = prev_path, .next_path = next_path, .note = "Candidate build/stage failed; live binary untouched" });
     }
     limits.assert(m.step(.build_ok) == .run_canary);
 
     if (!try runCanaryCheck(gpa, io, opts, next_path)) {
         _ = m.step(.canary_fail);
-        return recordUpgradeFailure(gpa, io, &m, .{
-            .opts = opts,
-            .last_good_sha = owned.state.last_good_sha,
-            .live_path = live_path,
-            .prev_path = prev_path,
-            .next_path = next_path,
-            .note = "Canary holdout failed on kobo.next; preserved kobo.live/kobo.prev",
-        });
+        return recordUpgradeFailure(gpa, io, &m, .{ .opts = opts, .last_good_sha = owned.state.last_good_sha, .live_path = live_path, .prev_path = prev_path, .next_path = next_path, .note = "Canary holdout failed on kobo.next; preserved kobo.live/kobo.prev" });
     }
 
     return promoteAndVerifyLive(gpa, io, opts, &m, owned.state.last_good_sha, live_path, prev_path, next_path);
@@ -160,6 +150,7 @@ fn promoteAndVerifyLive(
     prev_path: []u8,
     next_path: []const u8,
 ) !UpgradeOutcome {
+    limits.assert(daemon_io.validateConfig(opts.api_daemon) == null);
     const had_prev_live = pathExists(io, live_path);
     if (had_prev_live and !snapshotExecutableAtomic(gpa, io, live_path, prev_path)) {
         _ = m.step(.canary_fail);
