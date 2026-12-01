@@ -95,6 +95,7 @@ const FailParams = struct {
     live_path: []u8,
     prev_path: []u8,
     next_path: []const u8,
+    rolled_back: bool = true,
     api_daemon_status: daemon_io.RestartStatus = .not_installed,
     note: []const u8,
 };
@@ -194,6 +195,7 @@ fn promoteAndVerifyLive(
                 .live_path = live_path,
                 .prev_path = prev_path,
                 .next_path = next_path,
+                .rolled_back = restored,
                 .api_daemon_status = status,
                 .note = daemon_io.formatRollbackNote(status, restored, restarted),
             });
@@ -253,7 +255,7 @@ fn recordUpgradeFailure(
     Io.Dir.cwd().deleteFile(io, p.next_path) catch {};
     const st = m.toState(p.last_good_sha, p.opts.candidate_sha);
     try saveUpgradeState(gpa, io, p.opts.state_dir, st);
-    return makeUpgradeOutcome(gpa, false, true, m.*, p.api_daemon_status, p.live_path, p.prev_path, p.note);
+    return makeUpgradeOutcome(gpa, false, p.rolled_back, m.*, p.api_daemon_status, p.live_path, p.prev_path, p.note);
 }
 
 fn makeUpgradeOutcome(

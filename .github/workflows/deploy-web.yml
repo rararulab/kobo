@@ -145,13 +145,19 @@ jobs:
           fi
           ROLLBACK_MSG="Automated rollback: live smoke probe failed for ${GITHUB_SHA}"
           echo "[rollback] Reverting Cloudflare Worker deployment..."
-          wrangler rollback --yes --message "$ROLLBACK_MSG" \
-            || wrangler rollback --yes \
-            || wrangler rollback --message "$ROLLBACK_MSG"
-          {
-            echo "## Cloudflare Workers Deployment Rolled Back"
-            echo ""
-            echo "Post-deploy smoke probes failed for commit \`${GITHUB_SHA}\`."
-            echo "Executed automatic \`wrangler rollback --yes\` to restore the previous production Worker version."
-          } >> "$GITHUB_STEP_SUMMARY"
+          if wrangler rollback --yes --message "$ROLLBACK_MSG" || wrangler rollback --yes; then
+            {
+              echo "## Cloudflare Workers Deployment Rolled Back"
+              echo ""
+              echo "Post-deploy smoke probes failed for commit \`${GITHUB_SHA}\`."
+              echo "Executed automatic \`wrangler rollback --yes\` to restore the previous production Worker version."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "## Cloudflare Workers Rollback Failed"
+              echo ""
+              echo "Post-deploy smoke probes failed for commit \`${GITHUB_SHA}\`, and automatic \`wrangler rollback --yes\` also failed. Manual intervention required."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Automatic wrangler rollback --yes failed after smoke probe failure."
+          fi
           exit 1

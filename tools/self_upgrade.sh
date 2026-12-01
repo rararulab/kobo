@@ -1,6 +1,6 @@
 #!/bin/sh
 # Safe A/B Canary Self-Upgrade wrapper for Kobo (工房).
-# Usage: ./tools/self_upgrade.sh [--state-dir .factory] [--candidate-ref factory/META-T1] [--no-api-restart]
+# Usage: ./tools/self_upgrade.sh [--state-dir .factory] [--candidate-ref factory/META-T1] [--api-service com.rararulab.kobo-api] [--healthz-url http://127.0.0.1:8787/healthz] [--no-api-restart]
 #
 # Performs canary build + holdout verification + atomic swap of `kobo.live`.
 # On macOS, if launchd service `com.rararulab.kobo-api` is installed, `kobo self-upgrade --run`
@@ -14,12 +14,19 @@ API_SERVICE="${KOBO_API_SERVICE:-com.rararulab.kobo-api}"
 HEALTHZ_URL="${KOBO_API_HEALTHZ_URL:-http://127.0.0.1:8787/healthz}"
 NO_API_RESTART=0
 
+require_arg() {
+  if [ "$1" -lt 2 ]; then
+    echo "[self-upgrade] Missing value for option: $2" >&2
+    exit 2
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --state-dir) STATE_DIR="$2"; shift 2 ;;
-    --candidate-ref) CANDIDATE_REF="$2"; shift 2 ;;
-    --api-service) API_SERVICE="$2"; shift 2 ;;
-    --healthz-url) HEALTHZ_URL="$2"; shift 2 ;;
+    --state-dir) require_arg "$#" "$1"; STATE_DIR="$2"; shift 2 ;;
+    --candidate-ref) require_arg "$#" "$1"; CANDIDATE_REF="$2"; shift 2 ;;
+    --api-service) require_arg "$#" "$1"; API_SERVICE="$2"; shift 2 ;;
+    --healthz-url) require_arg "$#" "$1"; HEALTHZ_URL="$2"; shift 2 ;;
     --no-api-restart) NO_API_RESTART=1; shift 1 ;;
     *) shift ;;
   esac

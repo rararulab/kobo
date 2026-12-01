@@ -268,3 +268,60 @@ test "self_upgrade_io initial install healthcheck failure removes kobo.live with
     defer gpa.free(restart_log);
     try std.testing.expectEqual(@as(u32, 1), countLines(restart_log));
 }
+
+test "self_upgrade_io skips uninstalled launchd service and reports rollback failure truthfully" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const base = ".factory/test-self-upgrade-edge";
+    Io.Dir.cwd().deleteTree(io, base) catch {};
+    defer Io.Dir.cwd().deleteTree(io, base) catch {};
+
+    const state_dir = base ++ "/state";
+    const bin_dir = state_dir ++ "/bin";
+    const repo_dir = base ++ "/repo";
+    try Io.Dir.cwd().createDirPath(io, bin_dir);
+    try Io.Dir.cwd().createDirPath(io, repo_dir);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = bin_dir ++ "/kobo.live", .data = "#!/bin/sh\necho v1\n" });
+
+    // 1. Uninstalled launchd service label returns `.not_installed` and still promotes cleanly.
+    var promoted = try self_upgrade_io.runSelfUpgrade(gpa, io, .{
+        .repo_path = repo_dir,
+        .state_dir = state_dir,
+        .build_cmd = "printf '#!/bin/sh\\necho v2\\n' > candidate.bin",
+        .built_binary_rel = "candidate.bin",
+        .canary_cmd = "true",
+        .candidate_sha = "sha-v2",
+        .api_daemon = .{
+            .enabled = true,
+            .service_label = "com.rararulab.kobo-nonexistent-test",
+            .healthz_timeout_ms = 200,
+            .poll_interval_ms = 25,
+        },
+    });
+    defer promoted.deinit(gpa);
+    try std.testing.expect(promoted.promoted);
+    try std.testing.expectEqual(daemon_io.RestartStatus.not_installed, promoted.api_daemon_status);
+
+    // 2. If kobo.prev vanishes before rollback, outcome reports rolled_back=false truthfully.
+    const corrupt_prev_cmd = try std.fmt.allocPrint(gpa, "rm -f {s}/kobo.prev && false", .{bin_dir});
+    defer gpa.free(corrupt_prev_cmd);
+    var failed = try self_upgrade_io.runSelfUpgrade(gpa, io, .{
+        .repo_path = repo_dir,
+        .state_dir = state_dir,
+        .build_cmd = "printf '#!/bin/sh\\necho v3\\n' > candidate.bin",
+        .built_binary_rel = "candidate.bin",
+        .canary_cmd = "true",
+        .candidate_sha = "sha-v3",
+        .api_daemon = .{
+            .enabled = true,
+            .healthz_timeout_ms = 100,
+            .poll_interval_ms = 25,
+            .restart_cmd_override = corrupt_prev_cmd,
+        },
+    });
+    defer failed.deinit(gpa);
+    try std.testing.expect(!failed.promoted);
+    try std.testing.expect(!failed.rolled_back);
+    try std.testing.expectEqual(daemon_io.RestartStatus.restart_failed, failed.api_daemon_status);
+    try std.testing.expect(std.mem.indexOf(u8, failed.note, "failed to roll back") != null);
+}

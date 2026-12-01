@@ -86,6 +86,7 @@ pub fn isAsciiDigits(raw: []const u8) bool {
 
 pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) RestartStatus {
     if (!cfg.enabled) return .not_installed;
+    limits.assert(cfg.service_label.len > 0);
     limits.assert(cfg.healthz_url.len > 0);
     limits.assert(cfg.poll_interval_ms > 0);
 
@@ -112,6 +113,7 @@ pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) RestartSta
 /// Best-effort restart used immediately after rolling back `kobo.live` to `kobo.prev`.
 pub fn restartBestEffort(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
     if (!cfg.enabled) return false;
+    limits.assert(cfg.service_label.len > 0);
     if (cfg.restart_cmd_override) |cmd| return runShellCmd(gpa, io, cmd);
     if (builtin.os.tag != .macos) return false;
 
