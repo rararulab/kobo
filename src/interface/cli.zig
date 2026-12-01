@@ -7,6 +7,7 @@ const audit_mod = @import("../engine/audit.zig");
 const self_upgrade = @import("../engine/self_upgrade.zig");
 const templates = @import("../engine/templates.zig");
 const store_mod = @import("../runtime/store.zig");
+const runner = @import("../runtime/runner.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
 const sandbox_mod = @import("../runtime/sandbox.zig");
 const holdout_io = @import("../runtime/holdout_io.zig");
@@ -255,7 +256,9 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             try ctx.out.print("  audit: events={d} graduation_candidates={d} proposals_filed={d} report={s}\n", .{ rep.total_events, rep.graduation_candidates, rep.proposals_filed, rep.report_path });
         }
         if (argv.has("--self-upgrade") and !main_ci_red) {
-            var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir });
+            const head_sha = try resolveHeadSha(ctx.gpa, ctx.io);
+            defer ctx.gpa.free(head_sha);
+            var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir, .candidate_sha = head_sha });
             defer up.deinit(ctx.gpa);
             try ctx.out.print("  self-upgrade: promoted={s} rolled_back={s} frozen={s} ({s})\n", .{ if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", up.note });
             if (up.frozen) break;
@@ -269,7 +272,13 @@ fn cmdSelfUpgrade(ctx: *Context, argv: args_mod.ArgView) !void {
         return ctx.out.writeAll("Unfroze Kobo self-evolution state (consecutive_failures reset to 0).\n");
     }
     if (argv.has("--run")) {
-        var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir, .canary_cmd = argv.strOr("--canary-cmd", "./holdout/verify.sh") });
+        const head_sha = try resolveHeadSha(ctx.gpa, ctx.io);
+        defer ctx.gpa.free(head_sha);
+        var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{
+            .state_dir = ctx.state_dir,
+            .canary_cmd = argv.strOr("--canary-cmd", "./holdout/verify.sh"),
+            .candidate_sha = head_sha,
+        });
         defer up.deinit(ctx.gpa);
         return ctx.out.print("Self-upgrade: promoted={s} rolled_back={s} frozen={s}\n  live: {s}\n  prev: {s}\n  note: {s}\n", .{
             if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", up.live_binary_path, up.prev_binary_path, up.note,
@@ -443,11 +452,17 @@ fn cmdGate(ctx: *Context, argv: args_mod.ArgView) !void {
     }
     if (argv.items.len >= 4 and std.mem.eql(u8, argv.items[0], "resolve")) {
         const flags = args_mod.ArgView.init(argv.items[4..]);
-        const g = try ctx.store.ledger.resolveHumanGate(argv.items[1], std.mem.eql(u8, argv.items[2], "approve"), argv.items[3], flags.intOr(u64, "--budget", 0));
-        try ctx.store.save();
+        const g = try driver.resolveHumanGate(
+            ctx.store,
+            argv.items[1],
+            std.mem.eql(u8, argv.items[2], "approve"),
+            argv.items[3],
+            flags.intOr(u64, "--budget", 0),
+            flags.str("--repo"),
+        );
         return ctx.out.print("Resolved {s} -> {s}\n", .{ g.id, @tagName(g.status) });
     }
-    try ctx.out.writeAll("Usage: kobo gate list | kobo gate resolve <gate_id> <approve|reject> <note> [--budget <cents>]\n");
+    try ctx.out.writeAll("Usage: kobo gate list | kobo gate resolve <gate_id> <approve|reject> <note> [--budget <cents>] [--repo owner/name]\n");
 }
 
 fn cmdStatus(ctx: *Context, argv: args_mod.ArgView) !void {
@@ -502,7 +517,16 @@ fn cmdMcp(ctx: *Context, _: args_mod.ArgView) !void {
     try mcp.serveStdio(ctx.store);
 }
 
-const step_value_flags = [_][]const u8{ "--project", "--max-steps", "--concurrency", "--sandbox", "--ssh-host", "--ssh-dir", "--impl-cmd", "--verify-cmd", "--review-cmd", "--holdout-cmd", "--research-cmd", "--release-cmd" };
+const step_value_flags = [_][]const u8{ "--project", "--repo", "--max-steps", "--concurrency", "--sandbox", "--ssh-host", "--ssh-dir", "--impl-cmd", "--verify-cmd", "--review-cmd", "--holdout-cmd", "--research-cmd", "--release-cmd" };
+
+fn resolveHeadSha(gpa: Allocator, io: Io) ![]u8 {
+    const sha = try runner.gitHeadSha(gpa, io, ".");
+    if (std.mem.eql(u8, sha, self_upgrade.unknown_head_sha)) {
+        gpa.free(sha);
+        return gpa.dupe(u8, "");
+    }
+    return sha;
+}
 
 fn parseStepHooks(ctx: *const Context, flags: args_mod.ArgView, default_sandbox_auto: bool) driver.StepHooks {
     var backend: sandbox_mod.SandboxBackend = if (default_sandbox_auto) .auto else .none;
@@ -516,6 +540,7 @@ fn parseStepHooks(ctx: *const Context, flags: args_mod.ArgView, default_sandbox_
         .research_poc_cmd = flags.str("--research-cmd"),
         .release_cmd = flags.str("--release-cmd"),
         .use_worktree = flags.has("--worktree"),
+        .repo_slug = flags.str("--repo"),
         .sandbox_policy = .{
             .backend = backend,
             .ssh_host = flags.strOr("--ssh-host", ""),

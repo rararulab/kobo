@@ -90,6 +90,24 @@ test "full-stack zero-I/O DST verifies core + engine invariants across 2,000 ran
     limits.assert(!ci_watch.decideCiRunEvent("feat/pr", "failure", "pull_request").should_alert);
     const gh_sync = try github.applyIssuesJson(&l, "SIM", "[{\"number\":99,\"title\":\"Fix DST edge\",\"body\":\"sim\",\"url\":\"https://example/99\"}]");
     limits.assert(gh_sync.tickets_created == 1 and github.hasIngestedIssue(&l, "SIM", 99));
+    const gh_ticket = l.tickets.items[l.tickets.items.len - 1];
+    const gh_path = [_]model.Stage{ .queued, .implementing, .verifying, .waiting_human, .implementing, .holdout, .releasing, .implementing, .releasing, .live };
+    var active_label: []const u8 = github.labelForStage(gh_path[0]);
+    for (1..gh_path.len) |idx| {
+        const prev = gh_path[idx - 1];
+        const next = gh_path[idx];
+        if (try github.planStageFeedback(gpa, &gh_ticket, prev, next, "dst")) |act_val| {
+            var act = act_val;
+            defer act.deinit(gpa);
+            limits.assert(act.issue_num == 99);
+            if (act.remove_label) |rem| limits.assert(std.mem.eql(u8, rem, active_label));
+            active_label = act.add_label;
+        }
+        limits.assert(std.mem.eql(u8, active_label, github.labelForStage(next)));
+    }
+    limits.assert(std.mem.eql(u8, active_label, github.label_done));
+    limits.assert(self_upgrade.shouldSkipUpgrade(.{ .last_good_sha = "sim-sha-ok" }, "sim-sha-ok"));
+    limits.assert(!self_upgrade.shouldSkipUpgrade(.{ .frozen = true, .last_good_sha = "sim-sha-ok" }, "sim-sha-ok"));
 
     try std.testing.expect(scheduler.countStage(&l, .live) >= 1);
     try std.testing.expect(aud.total_events > 0);

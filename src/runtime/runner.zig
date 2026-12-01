@@ -274,8 +274,12 @@ pub fn gitHeadSha(gpa: Allocator, io: Io, repo_path: []const u8) ![]u8 {
     defer gpa.free(res.stdout);
     defer gpa.free(res.stderr);
 
+    const ok = switch (res.term) {
+        .exited => |c| c == 0,
+        else => false,
+    };
     const trimmed = std.mem.trim(u8, res.stdout, " \r\n\t");
-    if (trimmed.len == 0 or std.mem.startsWith(u8, trimmed, "fatal:")) {
+    if (!ok or trimmed.len == 0 or std.mem.startsWith(u8, trimmed, "fatal:")) {
         return gpa.dupe(u8, "0000000000000000000000000000000000000000");
     }
     return gpa.dupe(u8, trimmed);
@@ -303,4 +307,14 @@ test "shell runner executes with extra env and persists receipt" {
 
     try std.testing.expect(out.passed);
     try std.testing.expect(std.mem.indexOf(u8, out.stdout, "magpie-wired") != null);
+
+    // An empty unborn git repo exits non-zero on `git rev-parse HEAD` and must return the zero sentinel.
+    const empty_repo = ".factory/test-runner/unborn";
+    try Io.Dir.cwd().createDirPath(io, empty_repo);
+    const init_res = try std.process.run(gpa, io, .{ .argv = &.{ "git", "init" }, .cwd = .{ .path = empty_repo } });
+    defer gpa.free(init_res.stdout);
+    defer gpa.free(init_res.stderr);
+    const unborn_sha = try gitHeadSha(gpa, io, empty_repo);
+    defer gpa.free(unborn_sha);
+    try std.testing.expectEqualStrings("0000000000000000000000000000000000000000", unborn_sha);
 }

@@ -1,6 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const limits = @import("../core/limits.zig");
 const gh_engine = @import("../engine/github.zig");
 const audit_mod = @import("../engine/audit.zig");
 const store_mod = @import("store.zig");
@@ -84,6 +85,11 @@ pub fn publishTicketPr(
     };
     defer store.gpa.free(pr_url);
     try store.ledger.appendEvent("github.pr_opened", "github-io", proj.id, ticket.id, pr_url);
+    if (gh_engine.planPrOpenFeedback(store.gpa, ticket, pr_url) catch null) |act_val| {
+        var act = act_val;
+        defer act.deinit(store.gpa);
+        updateIssueLifecycleInDir(store.gpa, store.io, proj.repo_path, opts.repo_slug, act.issue_num, act.add_label, act.remove_label, act.comment_body);
+    }
 
     var ci_green = true;
     if (opts.watch_ci) {
@@ -100,6 +106,11 @@ pub fn publishTicketPr(
         if (merged) {
             _ = runInDirOk(store.gpa, store.io, proj.repo_path, &.{ "git", "pull", "--ff-only", "origin", plan.base_branch });
             try store.ledger.appendEvent("github.pr_merged", "github-io", proj.id, ticket.id, plan.head_sha);
+            if (gh_engine.planStageFeedback(store.gpa, ticket, .releasing, .live, "PR squash-merged with --match-head-commit") catch null) |done_val| {
+                var done_act = done_val;
+                defer done_act.deinit(store.gpa);
+                updateIssueLifecycleInDir(store.gpa, store.io, proj.repo_path, opts.repo_slug, done_act.issue_num, done_act.add_label, done_act.remove_label, done_act.comment_body);
+            }
         }
     }
     try store.save();
@@ -179,15 +190,152 @@ pub fn publishAuditProposals(
     return filed;
 }
 
+/// Best-effort GitHub Issue label transition and progress comment via `gh`.
+/// Non-fatal when offline, unauthenticated, or when a label does not exist on the repo.
+pub fn updateIssueLifecycle(
+    gpa: Allocator,
+    io: Io,
+    repo_slug: ?[]const u8,
+    issue_num: u64,
+    add_label: ?[]const u8,
+    remove_label: ?[]const u8,
+    comment_body: ?[]const u8,
+) void {
+    updateIssueLifecycleInDir(gpa, io, null, repo_slug, issue_num, add_label, remove_label, comment_body);
+}
+
+fn trimNonEmpty(opt: ?[]const u8) ?[]const u8 {
+    const raw = opt orelse return null;
+    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+    return if (trimmed.len > 0) trimmed else null;
+}
+
+fn effectiveRemoveLabel(add_label: ?[]const u8, remove_label: ?[]const u8) ?[]const u8 {
+    const clean_rem = trimNonEmpty(remove_label) orelse return null;
+    if (trimNonEmpty(add_label)) |clean_add| {
+        if (std.mem.eql(u8, clean_add, clean_rem)) return null;
+    }
+    return clean_rem;
+}
+
+pub fn updateIssueLifecycleInDir(
+    gpa: Allocator,
+    io: Io,
+    cwd: ?[]const u8,
+    repo_slug: ?[]const u8,
+    issue_num: u64,
+    add_label: ?[]const u8,
+    remove_label: ?[]const u8,
+    comment_body: ?[]const u8,
+) void {
+    limits.assert(issue_num > 0);
+    var num_buf: [32]u8 = undefined;
+    const num_str = std.fmt.bufPrint(&num_buf, "{d}", .{issue_num}) catch return;
+
+    const clean_repo = trimNonEmpty(repo_slug);
+    const clean_add = trimNonEmpty(add_label);
+    const effective_rem = effectiveRemoveLabel(clean_add, remove_label);
+    if (clean_add != null or effective_rem != null) {
+        const edited = editIssueLabels(gpa, io, cwd, clean_repo, num_str, clean_add, effective_rem);
+        if (!edited and clean_add != null and effective_rem != null) {
+            // Fallback: still apply add_label if remove_label was absent on the issue/repo.
+            _ = editIssueLabels(gpa, io, cwd, clean_repo, num_str, clean_add, null);
+        }
+    }
+
+    if (trimNonEmpty(comment_body)) |clean_body| {
+        _ = commentOnIssue(gpa, io, cwd, clean_repo, num_str, clean_body);
+    }
+}
+
+fn buildIssueEditArgv(
+    gpa: Allocator,
+    repo_slug: ?[]const u8,
+    issue_num_str: []const u8,
+    add_label: ?[]const u8,
+    remove_label: ?[]const u8,
+) !std.ArrayList([]const u8) {
+    limits.assert(issue_num_str.len > 0);
+    var argv: std.ArrayList([]const u8) = .empty;
+    errdefer argv.deinit(gpa);
+    try argv.appendSlice(gpa, &.{ "gh", "issue", "edit", issue_num_str });
+    const clean_add = trimNonEmpty(add_label);
+    if (clean_add) |lbl| {
+        try argv.appendSlice(gpa, &.{ "--add-label", lbl });
+    }
+    if (effectiveRemoveLabel(clean_add, remove_label)) |lbl| {
+        try argv.appendSlice(gpa, &.{ "--remove-label", lbl });
+    }
+    if (trimNonEmpty(repo_slug)) |slug| {
+        try argv.appendSlice(gpa, &.{ "-R", slug });
+    }
+    return argv;
+}
+
+fn buildIssueCommentArgv(
+    gpa: Allocator,
+    repo_slug: ?[]const u8,
+    issue_num_str: []const u8,
+    comment_body: []const u8,
+) !std.ArrayList([]const u8) {
+    limits.assert(issue_num_str.len > 0);
+    limits.assert(comment_body.len > 0);
+    var argv: std.ArrayList([]const u8) = .empty;
+    errdefer argv.deinit(gpa);
+    try argv.appendSlice(gpa, &.{ "gh", "issue", "comment", issue_num_str, "--body", comment_body });
+    if (trimNonEmpty(repo_slug)) |slug| {
+        try argv.appendSlice(gpa, &.{ "-R", slug });
+    }
+    return argv;
+}
+
+fn editIssueLabels(
+    gpa: Allocator,
+    io: Io,
+    cwd: ?[]const u8,
+    repo_slug: ?[]const u8,
+    issue_num_str: []const u8,
+    add_label: ?[]const u8,
+    remove_label: ?[]const u8,
+) bool {
+    var argv = buildIssueEditArgv(gpa, repo_slug, issue_num_str, add_label, remove_label) catch return false;
+    defer argv.deinit(gpa);
+    return runGhOkInDir(gpa, io, cwd, argv.items);
+}
+
+fn commentOnIssue(
+    gpa: Allocator,
+    io: Io,
+    cwd: ?[]const u8,
+    repo_slug: ?[]const u8,
+    issue_num_str: []const u8,
+    comment_body: []const u8,
+) bool {
+    var argv = buildIssueCommentArgv(gpa, repo_slug, issue_num_str, comment_body) catch return false;
+    defer argv.deinit(gpa);
+    return runGhOkInDir(gpa, io, cwd, argv.items);
+}
+
+fn runGhOkInDir(gpa: Allocator, io: Io, cwd: ?[]const u8, argv: []const []const u8) bool {
+    if (trimNonEmpty(cwd)) |dir| {
+        return runInDirOk(gpa, io, dir, argv);
+    }
+    return runGhOk(gpa, io, argv);
+}
+
+fn runGhOk(gpa: Allocator, io: Io, argv: []const []const u8) bool {
+    const res = std.process.run(gpa, io, .{ .argv = argv }) catch return false;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    return exitOk(res.term);
+}
+
 fn createProposalIssue(gpa: Allocator, io: Io, repo_slug: ?[]const u8, title: []const u8, body: []const u8) bool {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     argv.appendSlice(gpa, &.{ "gh", "issue", "create", "--label", "kobo:proposal", "--title", title, "--body", body }) catch return false;
     if (repo_slug) |s| if (s.len > 0) argv.appendSlice(gpa, &.{ "-R", s }) catch return false;
-    const res = std.process.run(gpa, io, .{ .argv = argv.items }) catch return false;
-    defer gpa.free(res.stdout);
-    defer gpa.free(res.stderr);
-    return exitOk(res.term);
+    return runGhOk(gpa, io, argv.items);
 }
 
 fn runInDirOk(gpa: Allocator, io: Io, cwd: []const u8, argv: []const []const u8) bool {
@@ -239,4 +387,36 @@ test "runtime github_io syncGitHubIssues persists ingested tickets with override
     const sum = try syncGitHubIssues(&store, "META", null, "kobo:auto", json);
     try std.testing.expectEqual(@as(u32, 1), sum.tickets_created);
     try std.testing.expect(store.ledger.findTicket("META-T1") != null);
+
+    var edit_argv = try buildIssueEditArgv(gpa, "rararulab/kobo", "4", "kobo:in-progress", "kobo:auto");
+    defer edit_argv.deinit(gpa);
+    try std.testing.expectEqualStrings("edit", edit_argv.items[2]);
+    try std.testing.expectEqualStrings("--add-label", edit_argv.items[4]);
+    try std.testing.expectEqualStrings("kobo:in-progress", edit_argv.items[5]);
+    try std.testing.expectEqualStrings("--remove-label", edit_argv.items[6]);
+    try std.testing.expectEqualStrings("kobo:auto", edit_argv.items[7]);
+    try std.testing.expectEqualStrings("-R", edit_argv.items[8]);
+    try std.testing.expectEqualStrings("rararulab/kobo", edit_argv.items[9]);
+
+    var comment_argv = try buildIssueCommentArgv(gpa, "rararulab/kobo", "4", "Started work");
+    defer comment_argv.deinit(gpa);
+    try std.testing.expectEqualStrings("comment", comment_argv.items[2]);
+    try std.testing.expectEqualStrings("--body", comment_argv.items[4]);
+    try std.testing.expectEqualStrings("Started work", comment_argv.items[5]);
+
+    try std.testing.expect(effectiveRemoveLabel("kobo:blocked", "kobo:blocked") == null);
+    try std.testing.expect(effectiveRemoveLabel("kobo:blocked", "") == null);
+    try std.testing.expect(effectiveRemoveLabel("kobo:blocked", "   ") == null);
+    try std.testing.expect(effectiveRemoveLabel(" kobo:blocked ", "kobo:blocked") == null);
+    try std.testing.expectEqualStrings("kobo:auto", effectiveRemoveLabel("kobo:in-progress", " kobo:auto ").?);
+
+    var blank_flags = try buildIssueEditArgv(gpa, "  ", "4", "  ", "  ");
+    defer blank_flags.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 4), blank_flags.items.len);
+
+    var same_label_argv = try buildIssueEditArgv(gpa, null, "4", "kobo:blocked", " kobo:blocked ");
+    defer same_label_argv.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 6), same_label_argv.items.len);
+    try std.testing.expectEqualStrings("--add-label", same_label_argv.items[4]);
+    try std.testing.expectEqualStrings("kobo:blocked", same_label_argv.items[5]);
 }

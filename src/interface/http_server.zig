@@ -297,17 +297,25 @@ fn handleOpsAlert(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteR
 }
 
 fn handleGateResolve(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
-    const ResolveReq = struct { gate_id: []const u8, approve: bool, note: []const u8 = "Resolved via API", extra_budget_cents: u64 = 0 };
+    const ResolveReq = struct {
+        gate_id: []const u8,
+        approve: bool,
+        note: []const u8 = "Resolved via API",
+        extra_budget_cents: u64 = 0,
+        repo_slug: ?[]const u8 = null,
+    };
     var parsed = std.json.parseFromSlice(ResolveReq, gpa, body, .{ .ignore_unknown_fields = true }) catch {
         return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid gate json\"}\n");
     };
     defer parsed.deinit();
 
     const r = parsed.value;
-    const g = s.ledger.resolveHumanGate(r.gate_id, r.approve, r.note, r.extra_budget_cents) catch {
-        return jsonResponse(gpa, .not_found, "{\"error\":\"gate not found or already resolved\"}\n");
+    const g = driver.resolveHumanGate(s, r.gate_id, r.approve, r.note, r.extra_budget_cents, r.repo_slug) catch |err| switch (err) {
+        error.GateNotFound, error.GateAlreadyResolved => {
+            return jsonResponse(gpa, .not_found, "{\"error\":\"gate not found or already resolved\"}\n");
+        },
+        else => return err,
     };
-    try s.save();
     const resp = try std.fmt.allocPrint(gpa, "{{\"gate_id\":\"{s}\",\"status\":\"{s}\"}}\n", .{ g.id, @tagName(g.status) });
     return .{ .status = .ok, .content_type = "application/json", .body = resp };
 }

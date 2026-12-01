@@ -141,6 +141,7 @@ fn toolTickTicket(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap
     const res = try driver.tickTicket(s, reqStr(a, "ticket_id") orelse return error.MissingTicketId, .{
         .implement_cmd = reqStr(a, "implement_cmd"),
         .verify_cmd = reqStr(a, "verify_cmd"),
+        .repo_slug = reqStr(a, "repo_slug"),
     });
     return std.fmt.allocPrint(gpa, "{{\"ticket_id\":\"{s}\",\"previous_stage\":\"{s}\",\"new_stage\":\"{s}\",\"note\":\"{s}\"}}", .{
         res.ticket_id, @tagName(res.previous_stage), @tagName(res.new_stage), res.note,
@@ -191,13 +192,14 @@ fn toolIngestAlert(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMa
 
 fn toolOpenHumanGate(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
     const a = args orelse return error.InvalidArguments;
-    const g = try s.ledger.openHumanGate(
+    const g = try driver.openHumanGate(
+        s,
         reqStr(a, "project_id") orelse return error.MissingProjectId,
         reqStr(a, "ticket_id") orelse return error.MissingTicketId,
         model.gateCategoryFromString(reqStr(a, "category") orelse "strategic_decision") orelse .strategic_decision,
         reqStr(a, "prompt") orelse return error.MissingPrompt,
+        reqStr(a, "repo_slug"),
     );
-    try s.save();
     return std.fmt.allocPrint(gpa, "{{\"gate_id\":\"{s}\",\"status\":\"{s}\"}}", .{ g.id, @tagName(g.status) });
 }
 
@@ -216,11 +218,11 @@ fn writeToolsList(w: *Io.Writer, id: std.json.Value) !void {
         \\{"name":"factory_gateway_status","description":"Return Unified Agent Gateway profiles and routing groups","inputSchema":{"type":"object","properties":{}}},
         \\{"name":"factory_intake","description":"Auto-decompose natural-language requirement into atomic tickets","inputSchema":{"type":"object","required":["project_id","requirement"],"properties":{"project_id":{"type":"string"},"requirement":{"type":"string"}}}},
         \\{"name":"factory_create_ticket","description":"Create a ticket in a managed project","inputSchema":{"type":"object","required":["project_id","title"],"properties":{"project_id":{"type":"string"},"title":{"type":"string"}}}},
-        \\{"name":"factory_tick_ticket","description":"Advance a ticket one deterministic blueprint step","inputSchema":{"type":"object","required":["ticket_id"],"properties":{"ticket_id":{"type":"string"}}}},
+        \\{"name":"factory_tick_ticket","description":"Advance a ticket one deterministic blueprint step","inputSchema":{"type":"object","required":["ticket_id"],"properties":{"ticket_id":{"type":"string"},"repo_slug":{"type":"string"}}}},
         \\{"name":"factory_record_research","description":"Execute PoC command and write ADR + Knowledge","inputSchema":{"type":"object","required":["project_id","ticket_id","question","poc_cmd"],"properties":{"project_id":{"type":"string"},"ticket_id":{"type":"string"},"question":{"type":"string"},"poc_cmd":{"type":"string"}}}},
         \\{"name":"factory_record_knowledge","description":"Persist reusable team knowledge","inputSchema":{"type":"object","required":["project_id","title","summary"],"properties":{"project_id":{"type":"string"},"title":{"type":"string"},"summary":{"type":"string"}}}},
         \\{"name":"factory_ingest_alert","description":"Ingest prod alert with dedup and P0 rollback","inputSchema":{"type":"object","required":["project_id","fingerprint","release_sha","severity","summary"],"properties":{"project_id":{"type":"string"},"fingerprint":{"type":"string"},"release_sha":{"type":"string"},"severity":{"type":"string"},"summary":{"type":"string"}}}},
-        \\{"name":"factory_open_human_gate","description":"Escalate ticket to non-blocking Human Gate","inputSchema":{"type":"object","required":["project_id","ticket_id","category","prompt"],"properties":{"project_id":{"type":"string"},"ticket_id":{"type":"string"},"category":{"type":"string"},"prompt":{"type":"string"}}}}
+        \\{"name":"factory_open_human_gate","description":"Escalate ticket to non-blocking Human Gate","inputSchema":{"type":"object","required":["project_id","ticket_id","category","prompt"],"properties":{"project_id":{"type":"string"},"ticket_id":{"type":"string"},"category":{"type":"string"},"prompt":{"type":"string"},"repo_slug":{"type":"string"}}}}
         \\]}}
     );
 }

@@ -1,17 +1,19 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const model = @import("../core/model.zig");
 const blueprint = @import("../engine/blueprint.zig");
+const gh_engine = @import("../engine/github.zig");
 const research_mod = @import("../engine/research.zig");
 const planner_mod = @import("../engine/planner.zig");
 const ops_mod = @import("../engine/ops.zig");
-const gh_engine = @import("../engine/github.zig");
 const store_mod = @import("store.zig");
 const runner = @import("runner.zig");
 const worktree_mod = @import("worktree.zig");
 const sandbox_mod = @import("sandbox.zig");
 const gateway_mod = @import("gateway.zig");
+const github_io = @import("github_io.zig");
 const holdout_io = @import("holdout_io.zig");
 
 /// Imperative Runtime Driver: executes `StepAction`s emitted by Sans-I/O `src/engine/`
@@ -30,6 +32,8 @@ pub const StepHooks = struct {
     sandbox_policy: sandbox_mod.SandboxPolicy = .{ .backend = .none },
     ledger_mutex: ?*Io.Mutex = null,
     verify_mutex: ?*Io.Mutex = null,
+    repo_slug: ?[]const u8 = null,
+    notify_github: bool = !builtin.is_test,
 };
 
 pub const IntakeResult = struct {
@@ -108,6 +112,7 @@ pub fn tickTicket(store: *store_mod.Store, ticket_id: []const u8, hooks: StepHoo
 
     if (action == .completed) {
         try store.save();
+        maybeSyncGitHubIssueLifecycle(store, ticket_id, action.completed, hooks);
         return action.completed;
     }
 
@@ -119,15 +124,54 @@ pub fn tickTicket(store: *store_mod.Store, ticket_id: []const u8, hooks: StepHoo
     const pid = try store.gpa.dupe(u8, p.id);
     defer store.gpa.free(pid);
 
-    return switch (action) {
-        .run_research => |r| execResearchStep(store, r, hooks),
-        .run_implement => |imp| execImplementStep(store, pid, repo_path, state_dir, imp.ticket_id, imp.title, imp.prompt, imp.seq, hooks),
-        .run_verify => |v| execVerifyStep(store, repo_path, state_dir, v.ticket_id, hooks.verify_cmd orelse v.verify_cmd, v.seq, hooks),
-        .run_review => |rev| execReviewStep(store, repo_path, state_dir, rev.ticket_id, rev.kind, rev.prompt, rev.seq, hooks),
-        .run_holdout => |h| execHoldoutStep(store, pid, repo_path, state_dir, h.ticket_id, h.kind, hooks.holdout_cmd orelse h.holdout_cmd, h.seq, hooks),
-        .run_release => |rel| execReleaseStep(store, repo_path, state_dir, rel.ticket_id, hooks.release_cmd orelse rel.deploy_cmd, rel.seq, hooks),
+    const res = switch (action) {
+        .run_research => |r| try execResearchStep(store, r, hooks),
+        .run_implement => |imp| try execImplementStep(store, pid, repo_path, state_dir, imp.ticket_id, imp.title, imp.prompt, imp.seq, hooks),
+        .run_verify => |v| try execVerifyStep(store, repo_path, state_dir, v.ticket_id, hooks.verify_cmd orelse v.verify_cmd, v.seq, hooks),
+        .run_review => |rev| try execReviewStep(store, repo_path, state_dir, rev.ticket_id, rev.kind, rev.prompt, rev.seq, hooks),
+        .run_holdout => |h| try execHoldoutStep(store, pid, repo_path, state_dir, h.ticket_id, h.kind, hooks.holdout_cmd orelse h.holdout_cmd, h.seq, hooks),
+        .run_release => |rel| try execReleaseStep(store, repo_path, state_dir, rel.ticket_id, hooks.release_cmd orelse rel.deploy_cmd, rel.seq, hooks),
         .completed => unreachable,
     };
+    maybeSyncGitHubIssueLifecycle(store, ticket_id, res, hooks);
+    return res;
+}
+
+fn maybeSyncGitHubIssueLifecycle(
+    store: *store_mod.Store,
+    ticket_id: []const u8,
+    res: blueprint.TickResult,
+    hooks: StepHooks,
+) void {
+    if (!hooks.notify_github) return;
+    const ticket = store.ledger.findTicket(ticket_id) orelse return;
+    var feedback = (gh_engine.planStageFeedback(
+        store.gpa,
+        ticket,
+        res.previous_stage,
+        res.new_stage,
+        res.note,
+    ) catch return) orelse return;
+    defer feedback.deinit(store.gpa);
+
+    const repo_path_owned: ?[]u8 = if (store.ledger.findProjectConst(ticket.project_id)) |proj|
+        store.gpa.dupe(u8, proj.repo_path) catch null
+    else
+        null;
+    defer if (repo_path_owned) |rp| store.gpa.free(rp);
+
+    const unlock = ScopedUnlock.enter(hooks.ledger_mutex, store.io);
+    defer unlock.exit();
+    github_io.updateIssueLifecycleInDir(
+        store.gpa,
+        store.io,
+        repo_path_owned,
+        hooks.repo_slug,
+        feedback.issue_num,
+        feedback.add_label,
+        feedback.remove_label,
+        feedback.comment_body,
+    );
 }
 
 fn execResearchStep(store: *store_mod.Store, r: anytype, hooks: StepHooks) !blueprint.TickResult {
@@ -194,7 +238,7 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
         if (store.ledger.findTicket(tid)) |t| {
             if (store.ledger.findProjectConst(t.project_id)) |p| {
                 if (blueprint.isSoftBudgetExceeded(t, p) and !p.blueprint.hard_budget_cap) {
-                    notifyBudgetAdvisoryBestEffort(store.gpa, store.io, repo_path, t, p);
+                    notifyBudgetAdvisoryBestEffort(store, repo_path, t, p, hooks);
                 }
             }
         }
@@ -202,25 +246,19 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
     return res;
 }
 
-fn notifyBudgetAdvisoryBestEffort(gpa: Allocator, io: Io, repo_path: []const u8, t: *const model.Ticket, p: *const model.Project) void {
-    const issue_num = gh_engine.extractIssueNumber(t.title) orelse gh_engine.extractIssueNumber(t.brief);
+fn notifyBudgetAdvisoryBestEffort(store: *store_mod.Store, repo_path: []const u8, t: *const model.Ticket, p: *const model.Project, hooks: StepHooks) void {
+    if (!hooks.notify_github) return;
+    const issue_num = gh_engine.ticketIssueNumber(t) orelse return;
     const body = std.fmt.allocPrint(
-        gpa,
+        store.gpa,
         "Heads-up from **Kobo**: `{s}` reached its soft budget threshold (`{d}/{d}c`, project `{d}/{d}c`). Continuing autonomously without blocking.",
         .{ t.id, t.spent_cents, t.budget_cents, p.spent_cents, p.budget_cents },
     ) catch return;
-    defer gpa.free(body);
+    defer store.gpa.free(body);
 
-    if (issue_num) |num| {
-        const num_str = std.fmt.allocPrint(gpa, "{d}", .{num}) catch return;
-        defer gpa.free(num_str);
-        const res = std.process.run(gpa, io, .{
-            .argv = &.{ "gh", "issue", "comment", num_str, "--body", body },
-            .cwd = .{ .path = repo_path },
-        }) catch return;
-        gpa.free(res.stdout);
-        gpa.free(res.stderr);
-    }
+    const unlock = ScopedUnlock.enter(hooks.ledger_mutex, store.io);
+    defer unlock.exit();
+    github_io.updateIssueLifecycleInDir(store.gpa, store.io, repo_path, hooks.repo_slug, issue_num, null, null, body);
 }
 
 fn execVerifyStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []const u8, tid: []const u8, verify_cmd: []const u8, seq: u64, hooks: StepHooks) !blueprint.TickResult {
@@ -444,6 +482,59 @@ pub fn resolveIncident(store: *store_mod.Store, incident_id: []const u8, regress
     try store.ledger.appendEvent("acceptance.regression_locked", "sre-agent", pid, incident_id, reg_path);
     try store.save();
     return store.ledger.findIncident(incident_id).?;
+}
+
+pub fn openHumanGate(
+    store: *store_mod.Store,
+    project_id: []const u8,
+    ticket_id: []const u8,
+    category: model.GateCategory,
+    prompt: []const u8,
+    repo_slug: ?[]const u8,
+) !*model.HumanGate {
+    store.syncClock();
+    const prev_stage: ?model.Stage = if (store.ledger.findTicket(ticket_id)) |t| t.stage else null;
+    const gate = try store.ledger.openHumanGate(project_id, ticket_id, category, prompt);
+    try store.save();
+    if (prev_stage) |prev| {
+        if (store.ledger.findTicket(gate.ticket_id)) |t| {
+            maybeSyncGitHubIssueLifecycle(
+                store,
+                t.id,
+                .{ .ticket_id = t.id, .previous_stage = prev, .new_stage = t.stage, .note = prompt },
+                .{ .repo_slug = repo_slug },
+            );
+        }
+    }
+    return gate;
+}
+
+pub fn resolveHumanGate(
+    store: *store_mod.Store,
+    gate_id: []const u8,
+    approve: bool,
+    note: []const u8,
+    extra_budget_cents: u64,
+    repo_slug: ?[]const u8,
+) !*model.HumanGate {
+    store.syncClock();
+    const prev_stage: ?model.Stage = if (store.ledger.findGate(gate_id)) |g|
+        (if (store.ledger.findTicket(g.ticket_id)) |t| t.stage else null)
+    else
+        null;
+    const gate = try store.ledger.resolveHumanGate(gate_id, approve, note, extra_budget_cents);
+    try store.save();
+    if (prev_stage) |prev| {
+        if (store.ledger.findTicket(gate.ticket_id)) |t| {
+            maybeSyncGitHubIssueLifecycle(
+                store,
+                t.id,
+                .{ .ticket_id = t.id, .previous_stage = prev, .new_stage = t.stage, .note = note },
+                .{ .repo_slug = repo_slug },
+            );
+        }
+    }
+    return gate;
 }
 
 fn runPlannerOrOverride(store: *store_mod.Store, proj: *const model.Project, requirement: []const u8, override_json: ?[]const u8) !struct { raw: []u8, receipt: []u8, winner: []const u8 } {
