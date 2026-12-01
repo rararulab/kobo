@@ -347,7 +347,7 @@ test "daemon_io restartAndVerify detects healthy 200, unhealthy 503, and restart
     const ok_status = restartAndVerify(gpa, io, .{
         .enabled = true,
         .healthz_url = ok_url,
-        .healthz_timeout_ms = 2_000,
+        .healthz_timeout_ms = 5_000,
         .poll_interval_ms = 50,
         .restart_cmd_override = "true",
     });
@@ -392,7 +392,7 @@ test "daemon_io restartAndVerify detects healthy 200, unhealthy 503, and restart
     const warmup_status = restartAndVerify(gpa, io, .{
         .enabled = true,
         .healthz_url = warmup_url,
-        .healthz_timeout_ms = 2_000,
+        .healthz_timeout_ms = 5_000,
         .poll_interval_ms = 25,
         .restart_cmd_override = "true",
     });

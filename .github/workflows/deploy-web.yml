@@ -148,19 +148,27 @@ jobs:
           fi
           ROLLBACK_MSG="Automated rollback: live smoke probe failed for ${GITHUB_SHA}"
           echo "[rollback] Reverting Cloudflare Worker deployment..."
-          if wrangler rollback --yes --message "$ROLLBACK_MSG" || wrangler rollback --yes; then
+          # Wrangler v4 skips interactive confirmation when --message is supplied and rejects --yes;
+          # probe --help so we pass --yes only when supported and never execute a double rollback.
+          rollback_help="$(wrangler rollback --help 2>&1 || true)"
+          if [[ "$rollback_help" == *"--yes"* ]]; then
+            rollback_cmd=(wrangler rollback --yes --message "$ROLLBACK_MSG")
+          else
+            rollback_cmd=(wrangler rollback --message "$ROLLBACK_MSG")
+          fi
+          if "${rollback_cmd[@]}"; then
             {
               echo "## Cloudflare Workers Deployment Rolled Back"
               echo ""
               echo "Post-deploy smoke probes failed for commit \`${GITHUB_SHA}\`."
-              echo "Executed automatic \`wrangler rollback --yes\` to restore the previous production Worker version."
+              echo "Executed automatic \`${rollback_cmd[*]}\` to restore the previous production Worker version."
             } >> "$GITHUB_STEP_SUMMARY"
           else
             {
               echo "## Cloudflare Workers Rollback Failed"
               echo ""
-              echo "Post-deploy smoke probes failed for commit \`${GITHUB_SHA}\`, and automatic \`wrangler rollback --yes\` also failed. Manual intervention required."
+              echo "Post-deploy smoke probes failed for commit \`${GITHUB_SHA}\`, and automatic \`${rollback_cmd[*]}\` also failed. Manual intervention required."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::Automatic wrangler rollback --yes failed after smoke probe failure."
+            echo "::error::Automatic wrangler rollback failed after smoke probe failure."
           fi
           exit 1

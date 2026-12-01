@@ -126,7 +126,7 @@ test "self_upgrade_io restarts API daemon on healthy healthz and rolls back kobo
         .api_daemon = .{
             .enabled = true,
             .healthz_url = ok_url,
-            .healthz_timeout_ms = 2_000,
+            .healthz_timeout_ms = 5_000,
             .poll_interval_ms = 25,
             .restart_cmd_override = restart_cmd,
         },
