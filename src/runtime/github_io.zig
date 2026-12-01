@@ -57,7 +57,7 @@ fn fetchOpenIssuesJson(gpa: Allocator, io: Io, repo_slug: ?[]const u8, label: []
         "--limit", "20",    "--json", "number,title,body,url",
     });
     if (label.len > 0) try argv.appendSlice(gpa, &.{ "--label", label });
-    if (repo_slug) |slug| if (slug.len > 0) try argv.appendSlice(gpa, &.{ "-R", slug });
+    if (trimNonEmpty(repo_slug)) |slug| try argv.appendSlice(gpa, &.{ "-R", slug });
 
     const res = try std.process.run(gpa, io, .{ .argv = argv.items });
     defer gpa.free(res.stderr);
@@ -138,13 +138,11 @@ fn ensurePrExists(gpa: Allocator, io: Io, cwd: []const u8, plan: *const gh_engin
     defer lookup_argv.deinit(gpa);
 
     if (runInDirCapture(gpa, io, cwd, lookup_argv.items)) |existing| {
+        defer gpa.free(existing);
         const trimmed = std.mem.trim(u8, existing, " \r\n\t");
         if (trimmed.len > 0) {
-            const out = try gpa.dupe(u8, trimmed);
-            gpa.free(existing);
-            return out;
+            return gpa.dupe(u8, trimmed);
         }
-        gpa.free(existing);
     } else |_| {}
 
     var create_argv: std.ArrayList([]const u8) = .empty;
@@ -165,7 +163,7 @@ fn watchPrChecks(gpa: Allocator, io: Io, cwd: []const u8, branch: []const u8, re
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     argv.appendSlice(gpa, &.{ "gh", "pr", "checks", branch, "--watch", "--interval", "15" }) catch return false;
-    if (repo_slug) |s| if (s.len > 0) argv.appendSlice(gpa, &.{ "-R", s }) catch return false;
+    if (trimNonEmpty(repo_slug)) |s| argv.appendSlice(gpa, &.{ "-R", s }) catch return false;
     return runInDirOk(gpa, io, cwd, argv.items);
 }
 
@@ -176,7 +174,7 @@ fn mergePrPinned(gpa: Allocator, io: Io, cwd: []const u8, plan: *const gh_engine
         "gh",       "pr",                  "merge",       plan.branch,
         "--squash", "--match-head-commit", plan.head_sha, "--delete-branch",
     }) catch return false;
-    if (repo_slug) |s| if (s.len > 0) argv.appendSlice(gpa, &.{ "-R", s }) catch return false;
+    if (trimNonEmpty(repo_slug)) |s| argv.appendSlice(gpa, &.{ "-R", s }) catch return false;
     return runInDirOk(gpa, io, cwd, argv.items);
 }
 
@@ -402,7 +400,7 @@ fn createProposalIssue(gpa: Allocator, io: Io, repo_slug: ?[]const u8, title: []
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     argv.appendSlice(gpa, &.{ "gh", "issue", "create", "--label", "kobo:proposal", "--title", title, "--body", body }) catch return false;
-    if (repo_slug) |s| if (s.len > 0) argv.appendSlice(gpa, &.{ "-R", s }) catch return false;
+    if (trimNonEmpty(repo_slug)) |s| argv.appendSlice(gpa, &.{ "-R", s }) catch return false;
     return runGhOk(gpa, io, argv.items);
 }
 
