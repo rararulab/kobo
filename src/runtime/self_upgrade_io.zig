@@ -312,7 +312,10 @@ fn copyExecutable(gpa: Allocator, io: Io, src: []const u8, dst: []const u8) bool
     limits.assert(dst.len > 0);
     limits.assert(!std.mem.eql(u8, src, dst));
     // Unlink any stale destination first so macOS arm64 never overwrites an existing binary inode in-place.
-    Io.Dir.cwd().deleteFile(io, dst) catch {};
+    Io.Dir.cwd().deleteFile(io, dst) catch |err| switch (err) {
+        error.FileNotFound => {},
+        else => return false,
+    };
     if (!runProcOk(gpa, io, &.{ "/bin/cp", "-f", "--", src, dst })) {
         Io.Dir.cwd().deleteFile(io, dst) catch {};
         return false;

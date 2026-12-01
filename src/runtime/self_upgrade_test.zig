@@ -381,6 +381,27 @@ test "self_upgrade_io skips uninstalled launchd service and reports rollback fai
     try std.testing.expect(!fresh_frozen.promoted);
     try std.testing.expect(fresh_frozen.frozen);
     try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, fresh_bin, .{}));
+
+    // 5. If kobo.next cannot be unlinked (e.g. a directory sits at kobo.next), staging fails closed
+    //    without copying the candidate binary inside the directory or touching kobo.live.
+    const dir_obstacle_state = base ++ "/dir-obstacle-state";
+    const dir_obstacle_next = dir_obstacle_state ++ "/bin/kobo.next";
+    try Io.Dir.cwd().createDirPath(io, dir_obstacle_next);
+    var dir_obstacle = try self_upgrade_io.runSelfUpgrade(gpa, io, .{
+        .repo_path = repo_dir,
+        .state_dir = dir_obstacle_state,
+        .build_cmd = "printf '#!/bin/sh\\necho v5\\n' > candidate.bin",
+        .built_binary_rel = "candidate.bin",
+        .canary_cmd = "true",
+        .candidate_sha = "sha-v5",
+        .api_daemon = .{ .enabled = false },
+    });
+    defer dir_obstacle.deinit(gpa);
+    try std.testing.expect(!dir_obstacle.promoted);
+    try std.testing.expectError(
+        error.FileNotFound,
+        Io.Dir.cwd().access(io, dir_obstacle_next ++ "/candidate.bin", .{}),
+    );
 }
 
 test "tools/self_upgrade.sh fails closed on invalid env vars and arguments" {
