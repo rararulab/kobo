@@ -23,8 +23,11 @@ pub const AuditReport = struct {
 };
 
 const self_upgrade_io = @import("self_upgrade_io.zig");
+const daemon_io = @import("daemon_io.zig");
 const bootstrap_io = @import("bootstrap_io.zig");
 
+pub const ApiDaemonConfig = daemon_io.ApiDaemonConfig;
+pub const RestartStatus = daemon_io.RestartStatus;
 pub const UpgradeOptions = self_upgrade_io.UpgradeOptions;
 pub const UpgradeOutcome = self_upgrade_io.UpgradeOutcome;
 pub const OwnedUpgradeState = self_upgrade_io.OwnedUpgradeState;

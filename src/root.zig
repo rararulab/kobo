@@ -32,6 +32,7 @@ pub const runtime = struct {
     pub const telemetry = @import("runtime/telemetry.zig");
     pub const driver = @import("runtime/driver.zig");
     pub const bootstrap_io = @import("runtime/bootstrap_io.zig");
+    pub const daemon_io = @import("runtime/daemon_io.zig");
     pub const self_upgrade_io = @import("runtime/self_upgrade_io.zig");
     pub const lifecycle = @import("runtime/lifecycle.zig");
     pub const pool = @import("runtime/pool.zig");
@@ -70,7 +71,9 @@ test {
     _ = runtime.telemetry;
     _ = runtime.driver;
     _ = runtime.bootstrap_io;
+    _ = runtime.daemon_io;
     _ = runtime.self_upgrade_io;
+    _ = @import("runtime/self_upgrade_test.zig");
     _ = runtime.lifecycle;
     _ = runtime.pool;
     _ = interface.args;

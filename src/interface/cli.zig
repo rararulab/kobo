@@ -269,10 +269,18 @@ fn cmdSelfUpgrade(ctx: *Context, argv: args_mod.ArgView) !void {
         return ctx.out.writeAll("Unfroze Kobo self-evolution state (consecutive_failures reset to 0).\n");
     }
     if (argv.has("--run")) {
-        var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir, .canary_cmd = argv.strOr("--canary-cmd", "./holdout/verify.sh") });
+        var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{
+            .state_dir = ctx.state_dir,
+            .canary_cmd = argv.strOr("--canary-cmd", "./holdout/verify.sh"),
+            .api_daemon = .{
+                .enabled = !argv.has("--no-api-restart"),
+                .service_label = argv.strOr("--api-service", "com.rararulab.kobo-api"),
+                .healthz_url = argv.strOr("--healthz-url", "http://127.0.0.1:8787/healthz"),
+            },
+        });
         defer up.deinit(ctx.gpa);
-        return ctx.out.print("Self-upgrade: promoted={s} rolled_back={s} frozen={s}\n  live: {s}\n  prev: {s}\n  note: {s}\n", .{
-            if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", up.live_binary_path, up.prev_binary_path, up.note,
+        return ctx.out.print("Self-upgrade: promoted={s} rolled_back={s} frozen={s} api_daemon={s}\n  live: {s}\n  prev: {s}\n  note: {s}\n", .{
+            if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", @tagName(up.api_daemon_status), up.live_binary_path, up.prev_binary_path, up.note,
         });
     }
     var owned = try lifecycle.loadUpgradeState(ctx.gpa, ctx.io, ctx.state_dir);

@@ -17,6 +17,7 @@ pub const max_telemetry_runs: u32 = 25;
 pub const max_telemetry_run_scan: u32 = 512;
 pub const max_telemetry_run_output_bytes: u32 = 4096;
 pub const max_telemetry_run_file_bytes: u32 = 4 * 1024 * 1024;
+pub const max_healthz_poll_attempts: u32 = 128;
 pub const max_budget_cents: u64 = 100_000_000; // $1,000,000 hard sanity ceiling
 
 /// Always-on assertion (never stripped in ReleaseSafe / ReleaseFast).
@@ -47,6 +48,7 @@ comptime {
     if (max_telemetry_run_output_bytes == 0 or max_telemetry_run_output_bytes > max_telemetry_run_file_bytes) {
         @compileError("max_telemetry_run_output_bytes out of safe range");
     }
+    if (max_healthz_poll_attempts == 0) @compileError("max_healthz_poll_attempts must be positive");
 }
 
 test "limits comptime bounds and always-on assert" {

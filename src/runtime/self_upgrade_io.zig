@@ -3,12 +3,12 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const self_upgrade = @import("../engine/self_upgrade.zig");
+const daemon_io = @import("daemon_io.zig");
 const runner = @import("runner.zig");
 
 /// Imperative I/O Shell for A/B Binary Canary Self-Upgrade (`kobo.next -> kobo.live`,
-/// preserving `kobo.prev` and persisting fail-closed `self_upgrade.state.json`).
-/// Split from `src/runtime/lifecycle.zig` so self-upgrade evolution does not collide
-/// with unrelated audit/bootstrap changes against the 600-line `arch-lint` gate.
+/// preserving `kobo.prev`, restarting `com.rararulab.kobo-api` on macOS with `/healthz` rollback,
+/// and persisting fail-closed `self_upgrade.state.json`).
 pub const UpgradeOptions = struct {
     repo_path: []const u8 = ".",
     state_dir: []const u8 = ".factory",
@@ -16,6 +16,7 @@ pub const UpgradeOptions = struct {
     built_binary_rel: []const u8 = "zig-out/bin/kobo",
     canary_cmd: []const u8 = "./holdout/verify.sh",
     candidate_sha: []const u8 = "",
+    api_daemon: daemon_io.ApiDaemonConfig = .{},
 };
 
 pub const UpgradeOutcome = struct {
@@ -23,6 +24,7 @@ pub const UpgradeOutcome = struct {
     rolled_back: bool,
     frozen: bool,
     consecutive_failures: u32,
+    api_daemon_status: daemon_io.RestartStatus = .not_installed,
     live_binary_path: []u8,
     prev_binary_path: []u8,
     note: []u8,
@@ -93,6 +95,7 @@ const FailParams = struct {
     live_path: []u8,
     prev_path: []u8,
     next_path: []const u8,
+    api_daemon_status: daemon_io.RestartStatus = .not_installed,
     note: []const u8,
 };
 
@@ -115,7 +118,7 @@ pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutc
     defer gpa.free(next_path);
 
     if (m.step(.begin) == .emit_freeze_alert) {
-        return makeUpgradeOutcome(gpa, false, false, m, live_path, prev_path, "Self-evolution frozen; run 'kobo self-upgrade --unfreeze' after review");
+        return makeUpgradeOutcome(gpa, false, false, m, .not_installed, live_path, prev_path, "Self-evolution frozen; run 'kobo self-upgrade --unfreeze' after review");
     }
 
     if (!try stageCandidateBinary(gpa, io, opts, next_path)) {
@@ -143,27 +146,81 @@ pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutc
         });
     }
 
-    limits.assert(m.step(.canary_ok) == .promote_atomic);
-    return promoteBinaryAtomic(gpa, io, opts, &m, owned.state.last_good_sha, live_path, prev_path, next_path);
+    return promoteAndVerifyLive(gpa, io, opts, &m, owned.state.last_good_sha, live_path, prev_path, next_path);
 }
 
-fn promoteBinaryAtomic(
+fn promoteAndVerifyLive(
     gpa: Allocator,
     io: Io,
     opts: UpgradeOptions,
-    m: *const self_upgrade.SelfUpgradeMachine,
+    m: *self_upgrade.SelfUpgradeMachine,
     last_good_sha: []const u8,
     live_path: []u8,
     prev_path: []u8,
     next_path: []const u8,
 ) !UpgradeOutcome {
-    if (Io.Dir.cwd().access(io, live_path, .{})) |_| {
-        _ = copyExecutable(gpa, io, live_path, prev_path);
-    } else |_| {}
+    const had_prev_live = pathExists(io, live_path);
+    if (had_prev_live and !copyExecutable(gpa, io, live_path, prev_path)) {
+        _ = m.step(.canary_fail);
+        return recordUpgradeFailure(gpa, io, m, .{
+            .opts = opts,
+            .last_good_sha = last_good_sha,
+            .live_path = live_path,
+            .prev_path = prev_path,
+            .next_path = next_path,
+            .note = "Failed to snapshot kobo.live -> kobo.prev; aborted swap",
+        });
+    }
     try Io.Dir.cwd().rename(next_path, Io.Dir.cwd(), live_path, io);
-    const good_sha = if (opts.candidate_sha.len > 0) opts.candidate_sha else last_good_sha;
-    try saveUpgradeState(gpa, io, opts.state_dir, m.toState(good_sha, opts.candidate_sha));
-    return makeUpgradeOutcome(gpa, true, false, m.*, live_path, prev_path, "Canary passed; atomically promoted kobo.next -> kobo.live");
+
+    const status = daemon_io.restartAndVerify(gpa, io, opts.api_daemon);
+    switch (status) {
+        .not_installed, .restarted_healthy => {
+            limits.assert(m.step(.canary_ok) == .promote_atomic);
+            const good_sha = if (opts.candidate_sha.len > 0) opts.candidate_sha else last_good_sha;
+            try saveUpgradeState(gpa, io, opts.state_dir, m.toState(good_sha, opts.candidate_sha));
+            return makeUpgradeOutcome(gpa, true, false, m.*, status, live_path, prev_path, daemon_io.formatPromoteNote(status));
+        },
+        .restart_failed, .healthcheck_failed => {
+            const restored = rollbackLiveBinary(gpa, io, had_prev_live, prev_path, live_path, next_path);
+            const restarted = daemon_io.restartBestEffort(gpa, io, opts.api_daemon);
+            _ = m.step(.healthcheck_fail);
+            return recordUpgradeFailure(gpa, io, m, .{
+                .opts = opts,
+                .last_good_sha = last_good_sha,
+                .live_path = live_path,
+                .prev_path = prev_path,
+                .next_path = next_path,
+                .api_daemon_status = status,
+                .note = daemon_io.formatRollbackNote(status, restored, restarted),
+            });
+        },
+    }
+}
+
+fn rollbackLiveBinary(
+    gpa: Allocator,
+    io: Io,
+    had_prev_live: bool,
+    prev_path: []const u8,
+    live_path: []const u8,
+    stage_path: []const u8,
+) bool {
+    if (!had_prev_live) {
+        Io.Dir.cwd().deleteFile(io, live_path) catch return false;
+        return true;
+    }
+    if (!copyExecutable(gpa, io, prev_path, stage_path)) return false;
+    Io.Dir.cwd().rename(stage_path, Io.Dir.cwd(), live_path, io) catch {
+        Io.Dir.cwd().deleteFile(io, stage_path) catch {};
+        return false;
+    };
+    return true;
+}
+
+fn pathExists(io: Io, path: []const u8) bool {
+    Io.Dir.cwd().access(io, path, .{}) catch return false;
+    return true;
 }
 
 fn stageCandidateBinary(gpa: Allocator, io: Io, opts: UpgradeOptions, next_path: []const u8) !bool {
@@ -193,7 +250,7 @@ fn recordUpgradeFailure(
     Io.Dir.cwd().deleteFile(io, p.next_path) catch {};
     const st = m.toState(p.last_good_sha, p.opts.candidate_sha);
     try saveUpgradeState(gpa, io, p.opts.state_dir, st);
-    return makeUpgradeOutcome(gpa, false, true, m.*, p.live_path, p.prev_path, p.note);
+    return makeUpgradeOutcome(gpa, false, true, m.*, p.api_daemon_status, p.live_path, p.prev_path, p.note);
 }
 
 fn makeUpgradeOutcome(
@@ -201,6 +258,7 @@ fn makeUpgradeOutcome(
     promoted: bool,
     rolled_back: bool,
     m: self_upgrade.SelfUpgradeMachine,
+    api_daemon_status: daemon_io.RestartStatus,
     live: []u8,
     prev: []u8,
     note: []const u8,
@@ -210,6 +268,7 @@ fn makeUpgradeOutcome(
         .rolled_back = rolled_back,
         .frozen = m.frozen,
         .consecutive_failures = m.consecutive_failures,
+        .api_daemon_status = api_daemon_status,
         .live_binary_path = live,
         .prev_binary_path = prev,
         .note = try gpa.dupe(u8, note),
@@ -257,67 +316,4 @@ fn readFileAlloc(gpa: Allocator, io: Io, path: []const u8, max_bytes: usize) ![]
     errdefer gpa.free(buf);
     const n = try file.readPositionalAll(io, buf, 0);
     return buf[0..n];
-}
-
-test "self_upgrade_io promotes canary, preserves kobo.prev, rolls back on failure, and unfreezes" {
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-    const base = ".factory/test-self-upgrade-io";
-    Io.Dir.cwd().deleteTree(io, base) catch {};
-    defer Io.Dir.cwd().deleteTree(io, base) catch {};
-
-    const state_dir = base ++ "/state";
-    const bin_dir = state_dir ++ "/bin";
-    const repo_dir = base ++ "/repo";
-    try Io.Dir.cwd().createDirPath(io, bin_dir);
-    try Io.Dir.cwd().createDirPath(io, repo_dir);
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = bin_dir ++ "/kobo.live", .data = "#!/bin/sh\necho v1\n" });
-    try saveUpgradeState(gpa, io, state_dir, .{ .last_good_sha = "sha-v1" });
-
-    var promoted = try runSelfUpgrade(gpa, io, .{
-        .repo_path = repo_dir,
-        .state_dir = state_dir,
-        .build_cmd = "printf '#!/bin/sh\\necho v2\\n' > candidate.bin",
-        .built_binary_rel = "candidate.bin",
-        .canary_cmd = "true",
-        .candidate_sha = "sha-v2",
-    });
-    defer promoted.deinit(gpa);
-    try std.testing.expect(promoted.promoted);
-    try std.testing.expect(!promoted.rolled_back);
-
-    const live_data = try readFileAlloc(gpa, io, bin_dir ++ "/kobo.live", 1024);
-    defer gpa.free(live_data);
-    try std.testing.expect(std.mem.indexOf(u8, live_data, "echo v2") != null);
-
-    const prev_data = try readFileAlloc(gpa, io, bin_dir ++ "/kobo.prev", 1024);
-    defer gpa.free(prev_data);
-    try std.testing.expect(std.mem.indexOf(u8, prev_data, "echo v1") != null);
-
-    var failed = try runSelfUpgrade(gpa, io, .{
-        .repo_path = repo_dir,
-        .state_dir = state_dir,
-        .build_cmd = "printf '#!/bin/sh\\necho v3\\n' > candidate.bin",
-        .built_binary_rel = "candidate.bin",
-        .canary_cmd = "false",
-        .candidate_sha = "sha-v3",
-    });
-    defer failed.deinit(gpa);
-    try std.testing.expect(!failed.promoted);
-    try std.testing.expect(failed.rolled_back);
-    try std.testing.expectEqual(@as(u32, 1), failed.consecutive_failures);
-
-    try saveUpgradeState(gpa, io, state_dir, .{ .frozen = true, .consecutive_failures = 3, .last_good_sha = "sha-v2" });
-    try unfreezeUpgradeState(gpa, io, state_dir);
-    var loaded = try loadUpgradeState(gpa, io, state_dir);
-    defer loaded.deinit();
-    try std.testing.expect(!loaded.state.frozen);
-    try std.testing.expectEqual(@as(u32, 0), loaded.state.consecutive_failures);
-    try std.testing.expectEqualStrings("sha-v2", loaded.state.last_good_sha);
-
-    // Fail-closed invariant: corrupt upgrade state JSON freezes self-upgrade instead of resetting.
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = state_dir ++ "/self_upgrade.state.json", .data = "{corrupt" });
-    var corrupt = try loadUpgradeState(gpa, io, state_dir);
-    defer corrupt.deinit();
-    try std.testing.expect(corrupt.state.frozen);
 }

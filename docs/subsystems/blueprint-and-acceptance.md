@@ -5,7 +5,7 @@
 - Stage orchestration: `src/engine/blueprint.zig` (`tickTicket`, `stepImplementing`, `stepVerifying`, `stepReviewing`, `stepHoldout`, `stepReleasing`)
 - Anti-tamper guard & external holdout runner: `src/engine/acceptance.zig` (`auditWorkspaceDiff`, `runExternalHoldouts`, `verifyRedGreenOnBase`)
 - Nightly audit & 3-strikes graduation: `src/engine/audit.zig` (`runNightlyAudit`)
-- Safe A/B binary canary self-upgrade: `src/engine/self_upgrade.zig` (`runSelfUpgrade`, `renderLaunchdPlist`), `tools/self_upgrade.sh`
+- Safe A/B binary canary self-upgrade & macOS API daemon restart: `src/engine/self_upgrade.zig` (`SelfUpgradeMachine`, `renderLaunchdPlist`), `src/runtime/self_upgrade_io.zig` (`runSelfUpgrade`), `src/runtime/daemon_io.zig` (`restartAndVerify`, `restartBestEffort`), `tools/self_upgrade.sh`
 
 ## Contracts & Invariants
 1. **No Gate Skipping**: `queued -> implementing -> verifying -> reviewing -> holdout -> releasing -> live` is enforced by paired `limits.assert(transition.isLegalTransition(...))`.

@@ -22,6 +22,7 @@ pub const UpgradeEvent = enum {
     build_fail,
     canary_ok,
     canary_fail,
+    healthcheck_fail,
     unfreeze,
 };
 
@@ -103,7 +104,7 @@ pub const SelfUpgradeMachine = struct {
                 self.phase = .promoted;
                 return .promote_atomic;
             },
-            .canary_fail => {
+            .canary_fail, .healthcheck_fail => {
                 limits.assert(self.phase == .canary_testing);
                 return self.onFailure();
             },
@@ -196,4 +197,18 @@ test "Sans-I/O SelfUpgradeMachine enforces freeze breaker and fail-closed state 
     defer arena.deinit();
     const corrupt = parseStateFailClosed(arena.allocator(), "{not-json");
     try std.testing.expect(corrupt.frozen);
+
+    var hc: SelfUpgradeMachine = .{};
+    try std.testing.expectEqual(UpgradeEffect.run_build, hc.step(.begin));
+    try std.testing.expectEqual(UpgradeEffect.run_canary, hc.step(.build_ok));
+    try std.testing.expectEqual(UpgradeEffect.discard_candidate, hc.step(.healthcheck_fail));
+    try std.testing.expectEqual(@as(u32, 0), hc.upgrades_succeeded);
+    try std.testing.expectEqual(@as(u32, 1), hc.upgrades_rolled_back);
+    try std.testing.expectEqual(@as(u32, 1), hc.consecutive_failures);
+    try std.testing.expect(!hc.frozen);
+
+    try std.testing.expectEqual(UpgradeEffect.run_build, hc.step(.begin));
+    try std.testing.expectEqual(UpgradeEffect.run_canary, hc.step(.build_ok));
+    try std.testing.expectEqual(UpgradeEffect.emit_freeze_alert, hc.step(.healthcheck_fail));
+    try std.testing.expect(hc.frozen);
 }

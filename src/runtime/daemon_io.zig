@@ -1,0 +1,330 @@
+const std = @import("std");
+const builtin = @import("builtin");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const limits = @import("../core/limits.zig");
+
+/// Imperative I/O Shell for macOS launchd API daemon lifecycle during self-upgrade.
+/// Detects whether `com.rararulab.kobo-api` is installed, restarts it via
+/// `launchctl kickstart -k gui/<uid>/com.rararulab.kobo-api`, and verifies `/healthz`.
+pub const default_api_service_label: []const u8 = "com.rararulab.kobo-api";
+pub const default_api_healthz_url: []const u8 = "http://127.0.0.1:8787/healthz";
+pub const default_healthz_timeout_ms: u32 = 10_000;
+pub const default_healthz_poll_interval_ms: u32 = 250;
+
+pub const RestartStatus = enum {
+    not_installed,
+    restarted_healthy,
+    restart_failed,
+    healthcheck_failed,
+};
+
+pub const ApiDaemonConfig = struct {
+    enabled: bool = true,
+    service_label: []const u8 = default_api_service_label,
+    healthz_url: []const u8 = default_api_healthz_url,
+    healthz_timeout_ms: u32 = default_healthz_timeout_ms,
+    poll_interval_ms: u32 = default_healthz_poll_interval_ms,
+    restart_cmd_override: ?[]const u8 = null,
+};
+
+pub fn formatLaunchdTarget(buf: []u8, uid: []const u8, label: []const u8) ![]const u8 {
+    limits.assert(uid.len > 0);
+    limits.assert(label.len > 0);
+    return std.fmt.bufPrint(buf, "gui/{s}/{s}", .{ uid, label });
+}
+
+pub fn formatPromoteNote(status: RestartStatus) []const u8 {
+    limits.assert(status == .not_installed or status == .restarted_healthy);
+    return if (status == .restarted_healthy)
+        "Canary passed; promoted kobo.live and restarted com.rararulab.kobo-api (healthz 200)"
+    else
+        "Canary passed; atomically promoted kobo.next -> kobo.live";
+}
+
+pub fn formatRollbackNote(status: RestartStatus, restored: bool, restarted: bool) []const u8 {
+    limits.assert(status == .restart_failed or status == .healthcheck_failed);
+    if (status == .restart_failed) {
+        return if (restored and restarted)
+            "API daemon restart failed; rolled back kobo.live and restarted com.rararulab.kobo-api"
+        else
+            "API daemon restart failed; rolled back kobo.live (manual daemon check advised)";
+    }
+    return if (restored and restarted)
+        "API daemon /healthz failed within 10s; rolled back kobo.live and restarted com.rararulab.kobo-api"
+    else
+        "API daemon /healthz failed within 10s; rolled back kobo.live (manual daemon check advised)";
+}
+
+pub fn isHttp200Code(raw: []const u8) bool {
+    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+    return std.mem.eql(u8, trimmed, "200");
+}
+
+pub fn isAsciiDigits(raw: []const u8) bool {
+    if (raw.len == 0) return false;
+    for (raw) |ch| {
+        if (ch < '0' or ch > '9') return false;
+    }
+    return true;
+}
+
+pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) RestartStatus {
+    if (!cfg.enabled) return .not_installed;
+    limits.assert(cfg.healthz_url.len > 0);
+    limits.assert(cfg.poll_interval_ms > 0);
+
+    if (cfg.restart_cmd_override) |cmd| {
+        if (!runShellCmd(gpa, io, cmd)) return .restart_failed;
+        if (waitForHealthz(gpa, io, cfg.healthz_url, cfg.healthz_timeout_ms, cfg.poll_interval_ms)) {
+            return .restarted_healthy;
+        }
+        return .healthcheck_failed;
+    }
+
+    if (builtin.os.tag != .macos) return .not_installed;
+    var target_buf: [256]u8 = undefined;
+    const target = resolveInstalledLaunchdTarget(gpa, io, cfg.service_label, &target_buf) orelse {
+        return .not_installed;
+    };
+    if (!kickstartLaunchdTarget(gpa, io, target)) return .restart_failed;
+    if (waitForHealthz(gpa, io, cfg.healthz_url, cfg.healthz_timeout_ms, cfg.poll_interval_ms)) {
+        return .restarted_healthy;
+    }
+    return .healthcheck_failed;
+}
+
+/// Best-effort restart used immediately after rolling back `kobo.live` to `kobo.prev`.
+pub fn restartBestEffort(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
+    if (!cfg.enabled) return false;
+    if (cfg.restart_cmd_override) |cmd| return runShellCmd(gpa, io, cmd);
+    if (builtin.os.tag != .macos) return false;
+
+    var target_buf: [256]u8 = undefined;
+    const target = resolveInstalledLaunchdTarget(gpa, io, cfg.service_label, &target_buf) orelse {
+        return false;
+    };
+    return kickstartLaunchdTarget(gpa, io, target);
+}
+
+pub fn waitForHealthz(
+    gpa: Allocator,
+    io: Io,
+    url: []const u8,
+    timeout_ms: u32,
+    poll_interval_ms: u32,
+) bool {
+    limits.assert(url.len > 0);
+    limits.assert(poll_interval_ms > 0);
+
+    const start_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+    const deadline_ns = start_ns + @as(i96, timeout_ms) * std.time.ns_per_ms;
+
+    for (0..limits.max_healthz_poll_attempts) |_| {
+        if (probeHealthzOnce(gpa, io, url)) return true;
+        const now_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+        if (now_ns >= deadline_ns) break;
+        const rem_ms = @divTrunc(deadline_ns - now_ns, std.time.ns_per_ms);
+        const sleep_ms: i64 = @max(
+            @as(i64, 1),
+            @min(@as(i64, poll_interval_ms), @as(i64, @intCast(rem_ms))),
+        );
+        Io.sleep(io, .fromMilliseconds(sleep_ms), .awake) catch return false;
+    }
+    return false;
+}
+
+fn probeHealthzOnce(gpa: Allocator, io: Io, url: []const u8) bool {
+    const res = std.process.run(gpa, io, .{
+        .argv = &.{
+            "curl",
+            "-sS",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "--connect-timeout",
+            "1",
+            "--max-time",
+            "2",
+            url,
+        },
+    }) catch return false;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    const ok = switch (res.term) {
+        .exited => |c| c == 0,
+        else => false,
+    };
+    return ok and isHttp200Code(res.stdout);
+}
+
+fn resolveInstalledLaunchdTarget(
+    gpa: Allocator,
+    io: Io,
+    label: []const u8,
+    buf: []u8,
+) ?[]const u8 {
+    limits.assert(label.len > 0);
+    const uid = resolveCurrentUid(gpa, io) orelse return null;
+    defer gpa.free(uid);
+    const target = formatLaunchdTarget(buf, uid, label) catch return null;
+    if (!runArgvOk(gpa, io, &.{ "/bin/launchctl", "print", target })) return null;
+    return target;
+}
+
+fn kickstartLaunchdTarget(gpa: Allocator, io: Io, target: []const u8) bool {
+    limits.assert(target.len > 0);
+    return runArgvOk(gpa, io, &.{ "/bin/launchctl", "kickstart", "-k", target });
+}
+
+fn resolveCurrentUid(gpa: Allocator, io: Io) ?[]u8 {
+    const res = std.process.run(gpa, io, .{ .argv = &.{ "/usr/bin/id", "-u" } }) catch return null;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    const ok = switch (res.term) {
+        .exited => |c| c == 0,
+        else => false,
+    };
+    if (!ok) return null;
+    const trimmed = std.mem.trim(u8, res.stdout, " \t\r\n");
+    if (!isAsciiDigits(trimmed)) return null;
+    return gpa.dupe(u8, trimmed) catch null;
+}
+
+fn runShellCmd(gpa: Allocator, io: Io, cmd: []const u8) bool {
+    limits.assert(cmd.len > 0);
+    return runArgvOk(gpa, io, &.{ "/bin/sh", "-c", cmd });
+}
+
+fn runArgvOk(gpa: Allocator, io: Io, argv: []const []const u8) bool {
+    limits.assert(argv.len > 0);
+    const res = std.process.run(gpa, io, .{ .argv = argv }) catch return false;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    return switch (res.term) {
+        .exited => |c| c == 0,
+        else => false,
+    };
+}
+
+/// Test helper: serves repeated HTTP responses on an ephemeral localhost port until stopped.
+/// Uses an atomic stop flag plus a loopback wakeup connection so `stop()` never deadlocks.
+pub const MockHealthServer = struct {
+    server: Io.net.Server,
+    thread: std.Thread,
+    port: u16,
+    stop_flag: std.atomic.Value(bool),
+    status: std.http.Status,
+    body: []const u8,
+
+    pub fn init(self: *MockHealthServer, io: Io, status: std.http.Status, body: []const u8) !void {
+        const addr = try Io.net.IpAddress.parse("127.0.0.1", 0);
+        var server = try addr.listen(io, .{ .reuse_address = true });
+        errdefer server.deinit(io);
+        self.* = .{
+            .server = server,
+            .thread = undefined,
+            .port = server.socket.address.getPort(),
+            .stop_flag = .init(false),
+            .status = status,
+            .body = body,
+        };
+        self.thread = try std.Thread.spawn(.{}, serveMockLoop, .{ self, io });
+    }
+
+    pub fn stop(self: *MockHealthServer, io: Io) void {
+        self.stop_flag.store(true, .release);
+        if (Io.net.IpAddress.parse("127.0.0.1", self.port)) |addr| {
+            if (addr.connect(io, .{ .mode = .stream })) |wake| {
+                wake.close(io);
+            } else |_| {}
+        } else |_| {}
+        self.thread.join();
+        self.server.deinit(io);
+    }
+};
+
+fn serveMockLoop(self: *MockHealthServer, io: Io) void {
+    for (0..limits.max_healthz_poll_attempts) |_| {
+        if (self.stop_flag.load(.acquire)) break;
+        const stream = self.server.accept(io) catch break;
+        defer stream.close(io);
+        if (self.stop_flag.load(.acquire)) break;
+        var in_buf: [2048]u8 = undefined;
+        var out_buf: [2048]u8 = undefined;
+        var reader = stream.reader(io, &in_buf);
+        var writer = stream.writer(io, &out_buf);
+        var srv = std.http.Server.init(&reader.interface, &writer.interface);
+        var req = srv.receiveHead() catch continue;
+        req.respond(self.body, .{
+            .status = self.status,
+            .keep_alive = false,
+            .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
+        }) catch {};
+    }
+}
+
+test "daemon_io formats launchd target and validates HTTP 200 status codes" {
+    var buf: [128]u8 = undefined;
+    const target = try formatLaunchdTarget(&buf, "501", default_api_service_label);
+    try std.testing.expectEqualStrings("gui/501/com.rararulab.kobo-api", target);
+
+    try std.testing.expect(isAsciiDigits("501"));
+    try std.testing.expect(!isAsciiDigits(""));
+    try std.testing.expect(!isAsciiDigits("501a"));
+
+    try std.testing.expect(isHttp200Code("200"));
+    try std.testing.expect(isHttp200Code(" 200\n"));
+    try std.testing.expect(!isHttp200Code("503"));
+    try std.testing.expect(!isHttp200Code("000"));
+}
+
+test "daemon_io restartAndVerify detects healthy 200, unhealthy 503, and restart errors" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    var ok_srv: MockHealthServer = undefined;
+    try ok_srv.init(io, .ok, "{\"status\":\"ok\"}");
+    defer ok_srv.stop(io);
+
+    const ok_url = try std.fmt.allocPrint(gpa, "http://127.0.0.1:{d}/healthz", .{ok_srv.port});
+    defer gpa.free(ok_url);
+
+    const ok_status = restartAndVerify(gpa, io, .{
+        .enabled = true,
+        .healthz_url = ok_url,
+        .healthz_timeout_ms = 2_000,
+        .poll_interval_ms = 50,
+        .restart_cmd_override = "true",
+    });
+    try std.testing.expectEqual(RestartStatus.restarted_healthy, ok_status);
+
+    var bad_srv: MockHealthServer = undefined;
+    try bad_srv.init(io, .service_unavailable, "{\"status\":\"unhealthy\"}");
+    defer bad_srv.stop(io);
+
+    const bad_url = try std.fmt.allocPrint(gpa, "http://127.0.0.1:{d}/healthz", .{bad_srv.port});
+    defer gpa.free(bad_url);
+
+    const bad_status = restartAndVerify(gpa, io, .{
+        .enabled = true,
+        .healthz_url = bad_url,
+        .healthz_timeout_ms = 150,
+        .poll_interval_ms = 30,
+        .restart_cmd_override = "true",
+    });
+    try std.testing.expectEqual(RestartStatus.healthcheck_failed, bad_status);
+
+    const fail_cmd = restartAndVerify(gpa, io, .{
+        .enabled = true,
+        .healthz_url = ok_url,
+        .healthz_timeout_ms = 150,
+        .poll_interval_ms = 30,
+        .restart_cmd_override = "false",
+    });
+    try std.testing.expectEqual(RestartStatus.restart_failed, fail_cmd);
+
+    const disabled = restartAndVerify(gpa, io, .{ .enabled = false });
+    try std.testing.expectEqual(RestartStatus.not_installed, disabled);
+}

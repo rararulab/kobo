@@ -1,0 +1,152 @@
+name: Deploy Web Console & Control Plane
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-web-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Node.js for Wrangler CLI
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install web dependencies
+        working-directory: web
+        run: bun install --frozen-lockfile
+
+      - name: Verify web workspace (lint, typecheck, test, build)
+        working-directory: web
+        run: bun run check
+
+      - name: Guard Cloudflare API credentials (fail-closed)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            {
+              echo "## Cloudflare Workers Deploy Blocked (Fail-Closed)"
+              echo ""
+              echo "Required repository secret \`CLOUDFLARE_API_TOKEN\` is not configured."
+              echo ""
+              echo "To enable autonomous production deployment to \`https://kobo.crownni.com\`:"
+              echo "1. Create a scoped Cloudflare API token with **Workers Scripts: Edit** permission."
+              echo "2. Add \`CLOUDFLARE_API_TOKEN\` (and optionally \`CLOUDFLARE_ACCOUNT_ID\`) under **Settings -> Secrets and variables -> Actions**."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::CLOUDFLARE_API_TOKEN secret is not configured; refusing to deploy (fail-closed)."
+            exit 1
+          fi
+          echo "Cloudflare API credentials detected; proceeding with production deploy."
+
+      - name: Install Wrangler CLI
+        run: npm install --global wrangler@4
+
+      - name: Deploy Worker to Cloudflare (kobo.crownni.com)
+        id: deploy
+        working-directory: web/apps/worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            unset CLOUDFLARE_ACCOUNT_ID
+          fi
+          wrangler deploy
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Post-deploy live smoke probes (kobo.crownni.com)
+        id: smoke
+        run: |
+          set -euo pipefail
+
+          ROOT_URL="https://kobo.crownni.com/"
+          AUTH_URL="https://kobo.crownni.com/auth/me"
+          MAX_ATTEMPTS=5
+          SLEEP_SECONDS=3
+
+          for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            echo "[smoke] Attempt ${attempt}/${MAX_ATTEMPTS}..."
+
+            root_status="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 10 "$ROOT_URL" 2>/dev/null || true)"
+            root_status="${root_status:-000}"
+
+            auth_tmp="$(mktemp)"
+            auth_status="$(curl -sS -o "$auth_tmp" -w '%{http_code}' --connect-timeout 5 --max-time 10 "$AUTH_URL" 2>/dev/null || true)"
+            auth_status="${auth_status:-000}"
+
+            oauth_ok="false"
+            if [ "$auth_status" = "200" ]; then
+              if bun -e '
+                const fs = require("fs");
+                const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                process.exit(data && data.oauth_configured === true ? 0 : 1);
+              ' "$auth_tmp" 2>/dev/null; then
+                oauth_ok="true"
+              fi
+            fi
+            rm -f "$auth_tmp"
+
+            echo "[smoke] GET / => HTTP ${root_status} | GET /auth/me => HTTP ${auth_status} (oauth_configured=${oauth_ok})"
+
+            if [ "$root_status" = "200" ] && [ "$auth_status" = "200" ] && [ "$oauth_ok" = "true" ]; then
+              {
+                echo "## Cloudflare Workers Production Deploy Succeeded"
+                echo ""
+                echo "- Commit: \`${GITHUB_SHA}\`"
+                echo "- \`GET ${ROOT_URL}\`: HTTP \`${root_status}\`"
+                echo "- \`GET ${AUTH_URL}\`: HTTP \`${auth_status}\`, \`oauth_configured: true\`"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+
+            if [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then
+              sleep "$SLEEP_SECONDS"
+            fi
+          done
+
+          echo "::error::Post-deploy live smoke probes failed after ${MAX_ATTEMPTS} attempts; triggering automatic rollback."
+          exit 1
+
+      - name: Automatic Wrangler rollback on smoke probe failure
+        if: failure() && steps.deploy.outputs.deployed == 'true'
+        working-directory: web/apps/worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            unset CLOUDFLARE_ACCOUNT_ID
+          fi
+          ROLLBACK_MSG="Automated rollback: live smoke probe failed for ${GITHUB_SHA}"
+          echo "[rollback] Reverting Cloudflare Worker deployment..."
+          wrangler rollback --yes --message "$ROLLBACK_MSG" || wrangler rollback --yes
+          {
+            echo "## Cloudflare Workers Deployment Rolled Back"
+            echo ""
+            echo "Post-deploy smoke probes failed for commit \`${GITHUB_SHA}\`."
+            echo "Executed automatic \`wrangler rollback --yes\` to restore the previous production Worker version."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
