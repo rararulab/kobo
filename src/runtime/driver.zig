@@ -6,6 +6,7 @@ const blueprint = @import("../engine/blueprint.zig");
 const research_mod = @import("../engine/research.zig");
 const planner_mod = @import("../engine/planner.zig");
 const ops_mod = @import("../engine/ops.zig");
+const gh_engine = @import("../engine/github.zig");
 const store_mod = @import("store.zig");
 const runner = @import("runner.zig");
 const worktree_mod = @import("worktree.zig");
@@ -174,6 +175,11 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
     defer outcome.deinit(store.gpa);
     defer store.gpa.free(sha);
 
+    const was_over = blk: {
+        const t = store.ledger.findTicket(tid) orelse break :blk false;
+        const p = store.ledger.findProjectConst(t.project_id) orelse break :blk false;
+        break :blk blueprint.isSoftBudgetExceeded(t, p);
+    };
     const res = try blueprint.applyStepOutcome(&store.ledger, tid, .{ .implement = .{
         .passed = outcome.passed,
         .all_auth_billing_failed = all_auth,
@@ -183,7 +189,38 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
         .cost_cents = hooks.step_cost_cents,
     } });
     try store.save();
+
+    if (!was_over) {
+        if (store.ledger.findTicket(tid)) |t| {
+            if (store.ledger.findProjectConst(t.project_id)) |p| {
+                if (blueprint.isSoftBudgetExceeded(t, p) and !p.blueprint.hard_budget_cap) {
+                    notifyBudgetAdvisoryBestEffort(store.gpa, store.io, repo_path, t, p);
+                }
+            }
+        }
+    }
     return res;
+}
+
+fn notifyBudgetAdvisoryBestEffort(gpa: Allocator, io: Io, repo_path: []const u8, t: *const model.Ticket, p: *const model.Project) void {
+    const issue_num = gh_engine.extractIssueNumber(t.title) orelse gh_engine.extractIssueNumber(t.brief);
+    const body = std.fmt.allocPrint(
+        gpa,
+        "Heads-up from **Kobo**: `{s}` reached its soft budget threshold (`{d}/{d}c`, project `{d}/{d}c`). Continuing autonomously without blocking.",
+        .{ t.id, t.spent_cents, t.budget_cents, p.spent_cents, p.budget_cents },
+    ) catch return;
+    defer gpa.free(body);
+
+    if (issue_num) |num| {
+        const num_str = std.fmt.allocPrint(gpa, "{d}", .{num}) catch return;
+        defer gpa.free(num_str);
+        const res = std.process.run(gpa, io, .{
+            .argv = &.{ "gh", "issue", "comment", num_str, "--body", body },
+            .cwd = .{ .path = repo_path },
+        }) catch return;
+        gpa.free(res.stdout);
+        gpa.free(res.stderr);
+    }
 }
 
 fn execVerifyStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []const u8, tid: []const u8, verify_cmd: []const u8, seq: u64, hooks: StepHooks) !blueprint.TickResult {
@@ -290,6 +327,18 @@ fn execReleaseStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []
     const run_id = try std.fmt.allocPrint(store.gpa, "release-{s}-{d}", .{ tid, seq });
     defer store.gpa.free(run_id);
 
+    const t_snap = store.ledger.findTicket(tid);
+    const t_title = try store.gpa.dupe(u8, if (t_snap) |t| t.title else tid);
+    defer store.gpa.free(t_title);
+    const t_kind = try store.gpa.dupe(u8, if (t_snap) |t| @tagName(t.kind) else "feature");
+    defer store.gpa.free(t_kind);
+    const t_prio = try std.fmt.allocPrint(store.gpa, "P{d}", .{if (t_snap) |t| t.priority else 2});
+    defer store.gpa.free(t_prio);
+    const raw_brief = if (t_snap) |t| t.brief else "";
+    const brief_cap = @min(raw_brief.len, 1600);
+    const t_brief = try store.gpa.dupe(u8, raw_brief[0..brief_cap]);
+    defer store.gpa.free(t_brief);
+
     var outcome = blk: {
         const unlock = ScopedUnlock.enter(hooks.ledger_mutex, store.io);
         defer unlock.exit();
@@ -300,7 +349,13 @@ fn execReleaseStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []
                 if (sandbox_mod.fetchVerifiedCommitToHost(store.gpa, store.io, repo_path, &sb)) |f| store.gpa.free(f) else |_| {}
             } else |_| {}
         }
-        const rel_env = [_]runner.EnvKV{.{ .key = "KOBO_TICKET_ID", .value = tid }};
+        const rel_env = [_]runner.EnvKV{
+            .{ .key = "KOBO_TICKET_ID", .value = tid },
+            .{ .key = "KOBO_TICKET_TITLE", .value = t_title },
+            .{ .key = "KOBO_TICKET_KIND", .value = t_kind },
+            .{ .key = "KOBO_TICKET_PRIORITY", .value = t_prio },
+            .{ .key = "KOBO_TICKET_BRIEF", .value = t_brief },
+        };
         break :blk try runner.runArgv(store.gpa, store.io, &.{ "/bin/sh", "-c", deploy_cmd }, repo_path, state_dir, run_id, deploy_cmd, &rel_env);
     };
     defer outcome.deinit(store.gpa);

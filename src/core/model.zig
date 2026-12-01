@@ -83,7 +83,8 @@ pub const IncidentStatus = enum {
 pub const BlueprintConfig = struct {
     max_verify_retries: u32 = 2,
     max_research_rounds: u32 = 2,
-    default_ticket_budget_cents: u64 = 500,
+    default_ticket_budget_cents: u64 = 5000,
+    hard_budget_cap: bool = false,
     implementer_runner: RunnerKind = .magpie,
     reviewer_runner: RunnerKind = .codex,
     researcher_runner: RunnerKind = .magpie,
@@ -94,7 +95,7 @@ pub const Project = struct {
     name: []const u8,
     repo_path: []const u8,
     cloud_target: []const u8 = "multi-cloud-gitops",
-    budget_cents: u64 = 5000,
+    budget_cents: u64 = 100_000,
     spent_cents: u64 = 0,
     active_sha: []const u8 = "",
     previous_good_sha: []const u8 = "",

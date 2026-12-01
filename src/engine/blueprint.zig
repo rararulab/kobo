@@ -131,6 +131,14 @@ pub fn isLegalTransition(from: model.Stage, to: model.Stage) bool {
 }
 
 pub fn isBudgetExhausted(ticket: *const model.Ticket, project: *const model.Project) bool {
+    // Explicit 0-cent ticket budget means pre-approval is required before spending anything.
+    if (ticket.budget_cents == 0) return true;
+    if (!project.blueprint.hard_budget_cap) return false;
+    return ticket.spent_cents >= ticket.budget_cents or project.spent_cents >= project.budget_cents;
+}
+
+pub fn isSoftBudgetExceeded(ticket: *const model.Ticket, project: *const model.Project) bool {
+    if (ticket.budget_cents == 0) return false;
     return ticket.spent_cents >= ticket.budget_cents or project.spent_cents >= project.budget_cents;
 }
 
@@ -307,7 +315,17 @@ fn applyResearch(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, rec
 
 fn applyImplement(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, auth_fail: bool, sha: []const u8, exit_code: i32, receipt: []const u8, cost: u64) !TickResult {
     const exceeded = try l.chargeCost(p.id, t.id, cost);
-    const dec = onImplement(passed, auth_fail, exceeded, t.verify_retries, p.blueprint.max_verify_retries);
+    if (exceeded and !p.blueprint.hard_budget_cap) {
+        const adv = try std.fmt.allocPrint(
+            l.gpa,
+            "Soft budget threshold reached for {s} (ticket {d}/{d}c, project {d}/{d}c); notifying human and continuing autonomously",
+            .{ t.id, t.spent_cents, t.budget_cents, p.spent_cents, p.budget_cents },
+        );
+        defer l.gpa.free(adv);
+        try l.appendEvent("budget.threshold_advisory", "budget-monitor", p.id, t.id, adv);
+    }
+    const hard_exceeded = exceeded and p.blueprint.hard_budget_cap;
+    const dec = onImplement(passed, auth_fail, hard_exceeded, t.verify_retries, p.blueprint.max_verify_retries);
     if (dec.open_gate) |cat| {
         const msg = try std.fmt.allocPrint(l.gpa, "{s} ({s}, receipt: {s})", .{ dec.note, t.id, receipt });
         defer l.gpa.free(msg);
@@ -431,4 +449,28 @@ test "Sans-I/O blueprint engine drives retry breaker, SHA pinning, and live rele
     _ = try applyStepOutcome(&l, tid, .{ .release = .{ .passed = true } });
     try std.testing.expectEqual(model.Stage.live, l.findTicket(tid).?.stage);
     try std.testing.expectEqualStrings("sha-3", l.findProject("P1").?.active_sha);
+}
+
+test "Soft budget threshold notifies via advisory event without blocking autonomous progress" {
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "P1", .name = "Demo", .repo_path = ".", .budget_cents = 500 });
+    const tid = (try l.createTicket("P1", "Large feature", "Needs many steps", .feature, 1, 20)).id;
+
+    var a0 = try beginStep(&l, tid);
+    defer a0.deinit(gpa);
+    _ = try applyStepOutcome(&l, tid, .{ .implement = .{ .passed = true, .candidate_sha = "sha-soft", .cost_cents = 30 } });
+    try std.testing.expectEqual(model.Stage.verifying, l.findTicket(tid).?.stage);
+    try std.testing.expectEqual(@as(usize, 0), l.gates.items.len);
+
+    const evs = try l.drainPendingEventsJsonlAlloc(gpa);
+    defer gpa.free(evs);
+    try std.testing.expect(std.mem.indexOf(u8, evs, "budget.threshold_advisory") != null);
+
+    // Explicit 0-cent budget still requires founder pre-approval.
+    const gated_tid = (try l.createTicket("P1", "Paid GPU", "Pre-approve", .feature, 1, 0)).id;
+    var g0 = try beginStep(&l, gated_tid);
+    defer g0.deinit(gpa);
+    try std.testing.expectEqual(model.Stage.waiting_human, g0.completed.new_stage);
 }

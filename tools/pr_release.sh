@@ -1,6 +1,7 @@
 #!/bin/sh
 # Kobo GitOps PR Release Hook:
-# Pushes candidate branch, opens/reuses PR, watches remote GitHub Actions CI,
+# Pushes candidate branch, builds a human-readable PR title & Markdown description
+# (summary, linked issue, commits, diff stat, verification checklist), watches remote CI,
 # and squash-merges with --match-head-commit (Magpie SHA-pinning invariant).
 #
 # Usage:
@@ -26,6 +27,7 @@ if [ -n "$MERGED_URL" ]; then
 fi
 
 HEAD_SHA="$(git rev-parse --verify "refs/heads/${BRANCH}")"
+SHORT_SHA="$(git rev-parse --short "refs/heads/${BRANCH}")"
 
 echo "[pr-release] Fetching latest origin refs for ${BASE_BRANCH} and ${BRANCH}..."
 git fetch --prune origin "${BASE_BRANCH}" >/dev/null 2>&1 || true
@@ -38,14 +40,90 @@ else
   git push -u origin "${BRANCH}"
 fi
 
+# Build human-readable conventional PR title & structured Markdown description.
+KIND="${KOBO_TICKET_KIND:-feature}"
+PRIO="${KOBO_TICKET_PRIORITY:-P2}"
+case "$KIND" in
+  bug|incident) CONV="fix" ;;
+  research) CONV="docs" ;;
+  maintenance|bootstrap) CONV="chore" ;;
+  *) CONV="feat" ;;
+esac
+
+RAW_TITLE="${KOBO_TICKET_TITLE:-}"
+if [ -z "$RAW_TITLE" ]; then
+  RAW_TITLE="$(git log -1 --pretty=%s "refs/heads/${BRANCH}" 2>/dev/null || echo "${TICKET_ID}")"
+fi
+
+# Extract optional [GH#N] issue link and clean title for human scanning.
+ISSUE_NUM="$(printf '%s\n%s' "${RAW_TITLE}" "${KOBO_TICKET_BRIEF:-}" | sed -n 's/.*\[GH#\([0-9][0-9]*\)\].*/\1/p' | head -n 1)"
+if [ -z "$ISSUE_NUM" ]; then
+  ISSUE_NUM="$(printf '%s' "${KOBO_TICKET_BRIEF:-}" | sed -n 's/.*GitHub Issue #\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+fi
+CLEAN_TITLE="$(printf '%s' "${RAW_TITLE}" | sed -E 's/^\[GH#[0-9]+\][[:space:]]*//; s/^kobo\([^)]*\):[[:space:]]*//')"
+PR_TITLE="${CONV}(${TICKET_ID}): ${CLEAN_TITLE}"
+if [ "${#PR_TITLE}" -gt 96 ]; then
+  PR_TITLE="$(printf '%.93s...' "${PR_TITLE}")"
+fi
+
+COMMITS_MD="$(git log --no-merges --pretty='- `%h` %s' "origin/${BASE_BRANCH}..refs/heads/${BRANCH}" 2>/dev/null | head -n 15 || true)"
+[ -n "$COMMITS_MD" ] || COMMITS_MD="- \`${SHORT_SHA}\` ${CLEAN_TITLE}"
+
+DIFF_STAT="$(git diff --stat "origin/${BASE_BRANCH}...refs/heads/${BRANCH}" 2>/dev/null | tail -n 30 || true)"
+[ -n "$DIFF_STAT" ] || DIFF_STAT="(diff stat unavailable)"
+
+SUMMARY_TEXT="${KOBO_TICKET_BRIEF:-${CLEAN_TITLE}}"
+CLOSES_LINE=""
+if [ -n "$ISSUE_NUM" ]; then
+  CLOSES_LINE="
+Closes #${ISSUE_NUM}"
+fi
+
+BODY_FILE="$(mktemp "${TMPDIR:-/tmp}/kobo-pr-body.XXXXXX")"
+trap 'rm -f "$BODY_FILE"' EXIT
+cat > "$BODY_FILE" <<EOF
+## Summary
+
+${SUMMARY_TEXT}${CLOSES_LINE}
+
+## What Changed
+
+### Commits
+${COMMITS_MD}
+
+### Files Changed
+\`\`\`text
+${DIFF_STAT}
+\`\`\`
+
+## Verification
+- [x] Local build, AST lint & unit/DST suite passed (\`zig build check\`)
+- [x] Independent agent review approved on \`${SHORT_SHA}\`
+- [x] External black-box holdout passed (\`./holdout/verify.sh\`)
+- [ ] Remote GitHub Actions CI green (required before \`--match-head-commit\` auto-merge)
+
+<details>
+<summary>Kobo Release Metadata</summary>
+
+| Field | Value |
+| :--- | :--- |
+| Ticket | \`${TICKET_ID}\` (\`${KIND}\`, \`${PRIO}\`) |
+| Branch | \`${BRANCH}\` → \`${BASE_BRANCH}\` |
+| Pinned Head SHA | \`${HEAD_SHA}\` |
+
+</details>
+EOF
+
 PR_URL="$(gh pr view "${BRANCH}" --json url --jq .url 2>/dev/null || true)"
 if [ -z "$PR_URL" ]; then
   echo "[pr-release] Opening PR ${BRANCH} -> ${BASE_BRANCH}..."
   PR_URL="$(gh pr create \
     --base "${BASE_BRANCH}" \
     --head "${BRANCH}" \
-    --title "kobo(${TICKET_ID}): autonomous verified release" \
-    --body "Pinned candidate SHA: \`${HEAD_SHA}\` (auto-merged only when CI is green and HEAD matches).")"
+    --title "${PR_TITLE}" \
+    --body-file "${BODY_FILE}")"
+else
+  gh pr edit "${BRANCH}" --title "${PR_TITLE}" --body-file "${BODY_FILE}" >/dev/null 2>&1 || true
 fi
 echo "[pr-release] PR: ${PR_URL}"
 

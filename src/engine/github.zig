@@ -111,6 +111,25 @@ pub fn applyIssuesJson(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: 
     return sum;
 }
 
+fn conventionalPrefix(kind: model.TicketKind) []const u8 {
+    return switch (kind) {
+        .feature => "feat",
+        .bug, .incident => "fix",
+        .research => "docs",
+        .maintenance, .bootstrap => "chore",
+    };
+}
+
+fn cleanHumanTitle(raw_title: []const u8) []const u8 {
+    const trimmed = std.mem.trim(u8, raw_title, " \t\r\n");
+    if (std.mem.startsWith(u8, trimmed, "[GH#")) {
+        if (std.mem.indexOfScalar(u8, trimmed, ']')) |close_idx| {
+            return std.mem.trim(u8, trimmed[close_idx + 1 ..], " \t:-");
+        }
+    }
+    return trimmed;
+}
+
 pub fn buildPrPlan(gpa: Allocator, ticket: *const model.Ticket, base_branch: []const u8) !PrReleasePlan {
     if (ticket.candidate_sha.len == 0) return error.MissingCandidateSha;
     if (ticket.verified_sha.len > 0 and !std.mem.eql(u8, ticket.verified_sha, ticket.candidate_sha)) return error.UnpinnedVerifiedSha;
@@ -119,7 +138,8 @@ pub fn buildPrPlan(gpa: Allocator, ticket: *const model.Ticket, base_branch: []c
 
     const branch = try std.fmt.allocPrint(gpa, "factory/{s}", .{ticket.id});
     errdefer gpa.free(branch);
-    const title = try std.fmt.allocPrint(gpa, "kobo({s}): {s}", .{ ticket.id, ticket.title });
+    const human_title = cleanHumanTitle(ticket.title);
+    const title = try std.fmt.allocPrint(gpa, "{s}({s}): {s}", .{ conventionalPrefix(ticket.kind), ticket.id, human_title });
     errdefer gpa.free(title);
 
     const closes = extractIssueNumber(ticket.title) orelse extractIssueNumber(ticket.brief);
@@ -129,28 +149,40 @@ pub fn buildPrPlan(gpa: Allocator, ticket: *const model.Ticket, base_branch: []c
         try gpa.dupe(u8, "");
     defer gpa.free(closes_line);
 
+    const short_sha = if (ticket.candidate_sha.len > 10) ticket.candidate_sha[0..7] else ticket.candidate_sha;
     const body = try std.fmt.allocPrint(gpa,
-        \\## Autonomous Kobo Release PR
-        \\
-        \\- **Ticket:** `{s}` (`{s}`, P{d})
-        \\- **Pinned Head SHA:** `{s}` (merge guarded with `--match-head-commit`)
-        \\- **Verified SHA:** `{s}`
-        \\- **Reviewed SHA:** `{s}`
-        \\- **Holdout SHA:** `{s}`
-        \\
-        \\### Brief
+        \\## Summary
         \\{s}
         \\{s}
+        \\## Verification
+        \\- [x] Deterministic checks passed on `{s}`
+        \\- [x] Independent agent review approved on `{s}`
+        \\- [x] External black-box holdout passed on `{s}`
+        \\- [ ] Remote GitHub Actions CI green (required before `--match-head-commit` auto-merge)
+        \\
+        \\<details>
+        \\<summary>Kobo Release Metadata</summary>
+        \\
+        \\| Field | Value |
+        \\| :--- | :--- |
+        \\| Ticket | `{s}` (`{s}`, P{d}) |
+        \\| Branch | `{s}` → `{s}` |
+        \\| Pinned Head SHA | `{s}` |
+        \\
+        \\</details>
+        \\
     , .{
+        ticket.brief,
+        closes_line,
+        short_sha,
+        short_sha,
+        short_sha,
         ticket.id,
         @tagName(ticket.kind),
         ticket.priority,
+        branch,
+        base_branch,
         ticket.candidate_sha,
-        ticket.verified_sha,
-        ticket.reviewed_sha,
-        ticket.holdout_sha,
-        ticket.brief,
-        closes_line,
     });
     errdefer gpa.free(body);
 
@@ -195,7 +227,9 @@ test "Sans-I/O github engine ingests labeled issues idempotently and builds pinn
     var plan = try buildPrPlan(gpa, t, "main");
     defer plan.deinit(gpa);
     try std.testing.expectEqualStrings("factory/META-T1", plan.branch);
+    try std.testing.expectEqualStrings("fix(META-T1): Fix crash on empty snapshot", plan.title);
     try std.testing.expectEqual(@as(?u64, 42), plan.closes_issue);
+    try std.testing.expect(std.mem.indexOf(u8, plan.body, "## Summary") != null);
     try std.testing.expect(std.mem.indexOf(u8, plan.body, "Closes #42") != null);
     try std.testing.expect(std.mem.indexOf(u8, plan.body, "deadbeef1234") != null);
 
