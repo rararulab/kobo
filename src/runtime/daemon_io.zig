@@ -54,12 +54,18 @@ pub fn formatPromoteNote(status: RestartStatus) []const u8 {
 pub fn formatRollbackNote(status: RestartStatus, restored: bool, restarted: bool) []const u8 {
     limits.assert(status == .restart_failed or status == .healthcheck_failed);
     if (status == .restart_failed) {
-        return if (restored and restarted)
+        if (!restored) {
+            return "API daemon restart failed; failed to roll back kobo.live (manual intervention required)";
+        }
+        return if (restarted)
             "API daemon restart failed; rolled back kobo.live and restarted com.rararulab.kobo-api"
         else
             "API daemon restart failed; rolled back kobo.live (manual daemon check advised)";
     }
-    return if (restored and restarted)
+    if (!restored) {
+        return "API daemon /healthz failed within 10s; failed to roll back kobo.live (manual intervention required)";
+    }
+    return if (restarted)
         "API daemon /healthz failed within 10s; rolled back kobo.live and restarted com.rararulab.kobo-api"
     else
         "API daemon /healthz failed within 10s; rolled back kobo.live (manual daemon check advised)";
@@ -161,6 +167,8 @@ fn probeHealthzOnce(gpa: Allocator, io: Io, url: []const u8) bool {
             "--",
             url,
         },
+        .stdout_limit = .limited(limits.max_subprocess_output_bytes),
+        .stderr_limit = .limited(limits.max_subprocess_output_bytes),
     }) catch return false;
     defer gpa.free(res.stdout);
     defer gpa.free(res.stderr);
@@ -191,7 +199,11 @@ fn kickstartLaunchdTarget(gpa: Allocator, io: Io, target: []const u8) bool {
 }
 
 fn resolveCurrentUid(gpa: Allocator, io: Io) ?[]u8 {
-    const res = std.process.run(gpa, io, .{ .argv = &.{ "/usr/bin/id", "-u" } }) catch return null;
+    const res = std.process.run(gpa, io, .{
+        .argv = &.{ "/usr/bin/id", "-u" },
+        .stdout_limit = .limited(limits.max_subprocess_output_bytes),
+        .stderr_limit = .limited(limits.max_subprocess_output_bytes),
+    }) catch return null;
     defer gpa.free(res.stdout);
     defer gpa.free(res.stderr);
     const ok = switch (res.term) {
@@ -211,7 +223,11 @@ fn runShellCmd(gpa: Allocator, io: Io, cmd: []const u8) bool {
 
 fn runArgvOk(gpa: Allocator, io: Io, argv: []const []const u8) bool {
     limits.assert(argv.len > 0);
-    const res = std.process.run(gpa, io, .{ .argv = argv }) catch return false;
+    const res = std.process.run(gpa, io, .{
+        .argv = argv,
+        .stdout_limit = .limited(limits.max_subprocess_output_bytes),
+        .stderr_limit = .limited(limits.max_subprocess_output_bytes),
+    }) catch return false;
     defer gpa.free(res.stdout);
     defer gpa.free(res.stderr);
     return switch (res.term) {
@@ -290,6 +306,13 @@ test "daemon_io formats launchd target and validates HTTP 200 status codes" {
     try std.testing.expect(isHttp200Code(" 200\n"));
     try std.testing.expect(!isHttp200Code("503"));
     try std.testing.expect(!isHttp200Code("000"));
+
+    try std.testing.expect(std.mem.indexOf(u8, formatPromoteNote(.restarted_healthy), "healthz 200") != null);
+    try std.testing.expect(std.mem.indexOf(u8, formatPromoteNote(.not_installed), "promoted") != null);
+    try std.testing.expect(std.mem.indexOf(u8, formatRollbackNote(.healthcheck_failed, true, true), "restarted") != null);
+    try std.testing.expect(std.mem.indexOf(u8, formatRollbackNote(.healthcheck_failed, true, false), "manual daemon check") != null);
+    try std.testing.expect(std.mem.indexOf(u8, formatRollbackNote(.healthcheck_failed, false, false), "failed to roll back") != null);
+    try std.testing.expect(std.mem.indexOf(u8, formatRollbackNote(.restart_failed, false, false), "failed to roll back") != null);
 }
 
 test "daemon_io restartAndVerify detects healthy 200, unhealthy 503, and restart errors" {

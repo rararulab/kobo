@@ -269,14 +269,19 @@ fn cmdSelfUpgrade(ctx: *Context, argv: args_mod.ArgView) !void {
         return ctx.out.writeAll("Unfroze Kobo self-evolution state (consecutive_failures reset to 0).\n");
     }
     if (argv.has("--run")) {
+        var api_daemon: lifecycle.ApiDaemonConfig = .{
+            .enabled = !argv.has("--no-api-restart"),
+        };
+        if (argv.str("--api-service")) |svc| {
+            if (svc.len > 0) api_daemon.service_label = svc;
+        }
+        if (argv.str("--healthz-url")) |url| {
+            if (url.len > 0) api_daemon.healthz_url = url;
+        }
         var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{
             .state_dir = ctx.state_dir,
             .canary_cmd = argv.strOr("--canary-cmd", "./holdout/verify.sh"),
-            .api_daemon = .{
-                .enabled = !argv.has("--no-api-restart"),
-                .service_label = argv.strOr("--api-service", "com.rararulab.kobo-api"),
-                .healthz_url = argv.strOr("--healthz-url", "http://127.0.0.1:8787/healthz"),
-            },
+            .api_daemon = api_daemon,
         });
         defer up.deinit(ctx.gpa);
         return ctx.out.print("Self-upgrade: promoted={s} rolled_back={s} frozen={s} api_daemon={s}\n  live: {s}\n  prev: {s}\n  note: {s}\n", .{

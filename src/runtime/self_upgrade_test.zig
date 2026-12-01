@@ -218,3 +218,53 @@ test "self_upgrade_io restarts API daemon on healthy healthz and rolls back kobo
     try std.testing.expectEqualStrings("sha-v2", state_frozen.state.last_good_sha);
     try std.testing.expectEqual(@as(u32, 2), state_frozen.state.upgrades_rolled_back);
 }
+
+test "self_upgrade_io initial install healthcheck failure removes kobo.live without double restart" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const base = ".factory/test-self-upgrade-initial-fail";
+    Io.Dir.cwd().deleteTree(io, base) catch {};
+    defer Io.Dir.cwd().deleteTree(io, base) catch {};
+
+    const state_dir = base ++ "/state";
+    const bin_dir = state_dir ++ "/bin";
+    const repo_dir = base ++ "/repo";
+    const log_path = base ++ "/restarts.log";
+    try Io.Dir.cwd().createDirPath(io, bin_dir);
+    try Io.Dir.cwd().createDirPath(io, repo_dir);
+
+    var bad_srv: daemon_io.MockHealthServer = undefined;
+    try bad_srv.init(io, .service_unavailable, "{\"status\":\"unhealthy\"}");
+    defer bad_srv.stop(io);
+
+    const bad_url = try std.fmt.allocPrint(gpa, "http://127.0.0.1:{d}/healthz", .{bad_srv.port});
+    defer gpa.free(bad_url);
+    const restart_cmd = try std.fmt.allocPrint(gpa, "echo restart >> {s}", .{log_path});
+    defer gpa.free(restart_cmd);
+
+    var res = try self_upgrade_io.runSelfUpgrade(gpa, io, .{
+        .repo_path = repo_dir,
+        .state_dir = state_dir,
+        .build_cmd = "printf '#!/bin/sh\\necho v1\\n' > candidate.bin",
+        .built_binary_rel = "candidate.bin",
+        .canary_cmd = "true",
+        .candidate_sha = "sha-v1",
+        .api_daemon = .{
+            .enabled = true,
+            .healthz_url = bad_url,
+            .healthz_timeout_ms = 120,
+            .poll_interval_ms = 25,
+            .restart_cmd_override = restart_cmd,
+        },
+    });
+    defer res.deinit(gpa);
+    try std.testing.expect(!res.promoted);
+    try std.testing.expect(res.rolled_back);
+    try std.testing.expectEqual(daemon_io.RestartStatus.healthcheck_failed, res.api_daemon_status);
+
+    // Without a previous kobo.live, rollback removes kobo.live and skips a second restart.
+    try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, bin_dir ++ "/kobo.live", .{}));
+    const restart_log = try readFileAlloc(gpa, io, log_path, 4096);
+    defer gpa.free(restart_log);
+    try std.testing.expectEqual(@as(u32, 1), countLines(restart_log));
+}
