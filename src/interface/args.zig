@@ -374,4 +374,18 @@ test "parseSelfUpgradeArgs enforces strict token-by-token validation and rejects
     try std.testing.expectError(error.InvalidFlagValue, parseSelfUpgradeArgs(ArgView.init(&.{ "--unfreeze", "--no-api-restart" }), &env));
     try std.testing.expectError(error.InvalidFlagValue, parseSelfUpgradeArgs(ArgView.init(&.{ "--api-service", "com.example.cli" }), &env));
     try std.testing.expectError(error.InvalidFlagValue, parseSelfUpgradeArgs(ArgView.init(&.{ "--run", "--unknown-flag" }), &env));
+
+    // Malformed environment variables must fall back to safe defaults rather than injecting flags/URLs.
+    var bad_env = std.process.Environ.Map.init(std.testing.allocator);
+    defer bad_env.deinit();
+    try bad_env.put("KOBO_API_SERVICE", "com.evil/api");
+    try bad_env.put("KOBO_API_HEALTHZ_URL", "file:///etc/passwd");
+
+    const run_default = try parseSelfUpgradeArgs(ArgView.init(&.{"--run"}), &bad_env);
+    try std.testing.expectEqualStrings("com.rararulab.kobo-api", run_default.api_daemon.service_label);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8787/healthz", run_default.api_daemon.healthz_url);
+
+    const loop_default = try parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--self-upgrade" }), &bad_env);
+    try std.testing.expectEqualStrings("com.rararulab.kobo-api", loop_default.api_daemon.service_label);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8787/healthz", loop_default.api_daemon.healthz_url);
 }
