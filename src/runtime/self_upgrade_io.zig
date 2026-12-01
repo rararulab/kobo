@@ -118,12 +118,11 @@ pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutc
     const next_path = try std.fmt.allocPrint(gpa, "{s}/kobo.next", .{bin_dir});
     defer gpa.free(next_path);
 
+    if (daemon_io.validateConfig(opts.api_daemon)) |bad_status| {
+        return makeUpgradeOutcome(gpa, false, false, m, bad_status, live_path, prev_path, "Invalid API daemon config; aborted upgrade and preserved kobo.live");
+    }
     if (m.step(.begin) == .emit_freeze_alert) {
         return makeUpgradeOutcome(gpa, false, false, m, .not_installed, live_path, prev_path, "Self-evolution frozen; run 'kobo self-upgrade --unfreeze' after review");
-    }
-    if (daemon_io.validateConfig(opts.api_daemon)) |bad_status| {
-        _ = m.step(.build_fail);
-        return recordUpgradeFailure(gpa, io, &m, .{ .opts = opts, .last_good_sha = owned.state.last_good_sha, .live_path = live_path, .prev_path = prev_path, .next_path = next_path, .api_daemon_status = bad_status, .note = "Invalid API daemon config; aborted upgrade and preserved kobo.live" });
     }
 
     if (!try stageCandidateBinary(gpa, io, opts, next_path)) {

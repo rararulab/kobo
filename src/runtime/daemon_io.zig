@@ -172,7 +172,7 @@ pub fn isValidHealthzUrl(url: []const u8) bool {
 pub fn validateConfig(cfg: ApiDaemonConfig) ?RestartStatus {
     if (!cfg.enabled) return null;
     if (cfg.restart_cmd_override) |cmd| {
-        if (cmd.len == 0) return .restart_failed;
+        if (std.mem.trim(u8, cmd, " \t\r\n").len == 0) return .restart_failed;
     } else {
         if (!isValidServiceLabel(cfg.service_label)) return .restart_failed;
     }
@@ -578,5 +578,9 @@ test "daemon_io fails closed on invalid service label or healthz URL before rest
     try std.testing.expectEqual(RestartStatus.restart_failed, restartAndVerify(gpa, io, .{
         .enabled = true,
         .restart_cmd_override = "",
+    }));
+    try std.testing.expectEqual(RestartStatus.restart_failed, restartAndVerify(gpa, io, .{
+        .enabled = true,
+        .restart_cmd_override = "  \t ",
     }));
 }
