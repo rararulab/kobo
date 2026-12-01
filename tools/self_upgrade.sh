@@ -8,45 +8,60 @@
 # `http://127.0.0.1:8787/healthz`, and automatically rolls back `kobo.live` + restarts on failure.
 set -eu
 
+DEFAULT_API_SERVICE="com.rararulab.kobo-api"
+DEFAULT_HEALTHZ_URL="http://127.0.0.1:8787/healthz"
+
+trim_ws() {
+  printf '%s' "$1" | tr '\r\n' '  ' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+sanitize_env_or_default() {
+  trimmed="$(trim_ws "$1")"
+  case "$trimmed" in
+    ""|-*) printf '%s' "$2" ;;
+    *) printf '%s' "$trimmed" ;;
+  esac
+}
+
 STATE_DIR=".factory"
 CANDIDATE_REF=""
-API_SERVICE="${KOBO_API_SERVICE:-com.rararulab.kobo-api}"
-HEALTHZ_URL="${KOBO_API_HEALTHZ_URL:-http://127.0.0.1:8787/healthz}"
+API_SERVICE="$(sanitize_env_or_default "${KOBO_API_SERVICE:-}" "$DEFAULT_API_SERVICE")"
+HEALTHZ_URL="$(sanitize_env_or_default "${KOBO_API_HEALTHZ_URL:-}" "$DEFAULT_HEALTHZ_URL")"
 NO_API_RESTART=0
-
-if [ -z "$(printf '%s' "$API_SERVICE" | tr -d '[:space:]')" ]; then
-  API_SERVICE="com.rararulab.kobo-api"
-fi
-if [ -z "$(printf '%s' "$HEALTHZ_URL" | tr -d '[:space:]')" ]; then
-  HEALTHZ_URL="http://127.0.0.1:8787/healthz"
-fi
 
 require_arg() {
   if [ "$1" -lt 2 ]; then
     echo "[self-upgrade] Missing or empty value for option: $2" >&2
     exit 2
   fi
-  trimmed="$(printf '%s' "${3:-}" | tr -d '[:space:]')"
+  trimmed="$(trim_ws "${3:-}")"
   case "$trimmed" in
     ""|--*)
       echo "[self-upgrade] Missing or empty value for option: $2" >&2
       exit 2
       ;;
   esac
+  if [ "$2" = "--candidate-ref" ] || [ "$2" = "--api-service" ] || [ "$2" = "--healthz-url" ]; then
+    case "$trimmed" in
+      -*)
+        echo "[self-upgrade] Invalid flag-like value for option: $2" >&2
+        exit 2
+        ;;
+    esac
+  fi
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --state-dir) require_arg "$#" "$1" "${2:-}"; STATE_DIR="$2"; shift 2 ;;
-    --candidate-ref) require_arg "$#" "$1" "${2:-}"; CANDIDATE_REF="$2"; shift 2 ;;
-    --api-service) require_arg "$#" "$1" "${2:-}"; API_SERVICE="$2"; shift 2 ;;
-    --healthz-url) require_arg "$#" "$1" "${2:-}"; HEALTHZ_URL="$2"; shift 2 ;;
+    --state-dir) require_arg "$#" "$1" "${2:-}"; STATE_DIR="$(trim_ws "$2")"; shift 2 ;;
+    --candidate-ref) require_arg "$#" "$1" "${2:-}"; CANDIDATE_REF="$(trim_ws "$2")"; shift 2 ;;
+    --api-service) require_arg "$#" "$1" "${2:-}"; API_SERVICE="$(trim_ws "$2")"; shift 2 ;;
+    --healthz-url) require_arg "$#" "$1" "${2:-}"; HEALTHZ_URL="$(trim_ws "$2")"; shift 2 ;;
     --no-api-restart) NO_API_RESTART=1; shift 1 ;;
-    --*)
-      echo "[self-upgrade] Unknown option: $1" >&2
+    *)
+      echo "[self-upgrade] Unknown option or argument: $1" >&2
       exit 2
       ;;
-    *) shift ;;
   esac
 done
 

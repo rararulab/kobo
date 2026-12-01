@@ -325,3 +325,70 @@ test "self_upgrade_io skips uninstalled launchd service and reports rollback fai
     try std.testing.expectEqual(daemon_io.RestartStatus.restart_failed, failed.api_daemon_status);
     try std.testing.expect(std.mem.indexOf(u8, failed.note, "failed to roll back") != null);
 }
+
+test "tools/self_upgrade.sh sanitizes flag-like env vars and rejects invalid arguments" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const base = ".factory/test-self-upgrade-wrapper";
+    Io.Dir.cwd().deleteTree(io, base) catch {};
+    defer Io.Dir.cwd().deleteTree(io, base) catch {};
+    try Io.Dir.cwd().createDirPath(io, base);
+
+    const stub_path = base ++ "/stub_kobo.sh";
+    try Io.Dir.cwd().writeFile(io, .{
+        .sub_path = stub_path,
+        .data = "#!/bin/sh\nprintf 'Self-upgrade: promoted=true args=%s\\n' \"$*\"\n",
+    });
+    const chmod_res = try std.process.run(gpa, io, .{ .argv = &.{ "/bin/chmod", "--", "+x", stub_path } });
+    defer gpa.free(chmod_res.stdout);
+    defer gpa.free(chmod_res.stderr);
+    try std.testing.expect(switch (chmod_res.term) {
+        .exited => |c| c == 0,
+        else => false,
+    });
+
+    // Flag-like env values must fall back to defaults and never inject --no-api-restart/--unfreeze.
+    var env_map = std.process.Environ.Map.init(gpa);
+    defer env_map.deinit();
+    try env_map.put("PATH", "/usr/bin:/bin");
+    try env_map.put("KOBO_BIN", stub_path);
+    try env_map.put("KOBO_API_SERVICE", "--no-api-restart");
+    try env_map.put("KOBO_API_HEALTHZ_URL", "--unfreeze");
+
+    const env_res = try std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--state-dir", base },
+        .environ_map = &env_map,
+    });
+    defer gpa.free(env_res.stdout);
+    defer gpa.free(env_res.stderr);
+    try std.testing.expectEqual(@as(u8, 0), switch (env_res.term) {
+        .exited => |c| c,
+        else => 255,
+    });
+    try std.testing.expect(std.mem.indexOf(u8, env_res.stdout, "--api-service com.rararulab.kobo-api") != null);
+    try std.testing.expect(std.mem.indexOf(u8, env_res.stdout, "--healthz-url http://127.0.0.1:8787/healthz") != null);
+    try std.testing.expect(std.mem.indexOf(u8, env_res.stdout, "--unfreeze") == null);
+
+    // Unknown arguments and missing option values must exit with status 2.
+    const bad_opt = try std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "-no-api-restart" },
+        .environ_map = &env_map,
+    });
+    defer gpa.free(bad_opt.stdout);
+    defer gpa.free(bad_opt.stderr);
+    try std.testing.expectEqual(@as(u8, 2), switch (bad_opt.term) {
+        .exited => |c| c,
+        else => 255,
+    });
+
+    const missing_val = try std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--api-service", "--no-api-restart" },
+        .environ_map = &env_map,
+    });
+    defer gpa.free(missing_val.stdout);
+    defer gpa.free(missing_val.stderr);
+    try std.testing.expectEqual(@as(u8, 2), switch (missing_val.term) {
+        .exited => |c| c,
+        else => 255,
+    });
+}

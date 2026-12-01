@@ -36,6 +36,19 @@ pub const ArgView = struct {
         return trimmed;
     }
 
+    /// Resolves a CLI flag value with fallback to an environment variable,
+    /// trimming ASCII whitespace and rejecting empty or flag-like (`--*`) values.
+    pub fn flagOrEnv(
+        self: ArgView,
+        flag: []const u8,
+        env: ?*const std.process.Environ.Map,
+        env_key: []const u8,
+    ) ?[]const u8 {
+        if (cleanValue(self.str(flag))) |val| return val;
+        const map = env orelse return null;
+        return cleanValue(map.get(env_key));
+    }
+
     pub fn int(self: ArgView, comptime T: type, flag: []const u8) ?T {
         const raw = self.str(flag) orelse return null;
         return std.fmt.parseInt(T, raw, 10) catch null;
@@ -81,4 +94,13 @@ test "ArgView extracts flags and positionals cleanly" {
     try std.testing.expect(ArgView.cleanValue(null) == null);
     try std.testing.expect(ArgView.cleanValue("   \t ") == null);
     try std.testing.expect(ArgView.cleanValue("--no-api-restart") == null);
+
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("TEST_SVC", "  env-svc ");
+    try env.put("TEST_BAD", "--unfreeze");
+    const fallback = ArgView.init(&.{ "--svc", "--other" });
+    try std.testing.expectEqualStrings("env-svc", fallback.flagOrEnv("--svc", &env, "TEST_SVC").?);
+    try std.testing.expect(fallback.flagOrEnv("--svc", &env, "TEST_BAD") == null);
+    try std.testing.expectEqualStrings("cli-svc", ArgView.init(&.{ "--svc", " cli-svc " }).flagOrEnv("--svc", &env, "TEST_SVC").?);
 }

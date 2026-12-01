@@ -276,14 +276,10 @@ fn parseApiDaemonConfig(ctx: *const Context, argv: args_mod.ArgView) lifecycle.A
     var api_daemon: lifecycle.ApiDaemonConfig = .{
         .enabled = !argv.has("--no-api-restart"),
     };
-    if (args_mod.ArgView.cleanValue(argv.str("--api-service")) orelse
-        args_mod.ArgView.cleanValue(ctx.getEnv("KOBO_API_SERVICE"))) |svc|
-    {
+    if (argv.flagOrEnv("--api-service", ctx.env, "KOBO_API_SERVICE")) |svc| {
         api_daemon.service_label = svc;
     }
-    if (args_mod.ArgView.cleanValue(argv.str("--healthz-url")) orelse
-        args_mod.ArgView.cleanValue(ctx.getEnv("KOBO_API_HEALTHZ_URL"))) |url|
-    {
+    if (argv.flagOrEnv("--healthz-url", ctx.env, "KOBO_API_HEALTHZ_URL")) |url| {
         api_daemon.healthz_url = url;
     }
     return api_daemon;
@@ -297,7 +293,7 @@ fn cmdSelfUpgrade(ctx: *Context, argv: args_mod.ArgView) !void {
     if (argv.has("--run")) {
         var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{
             .state_dir = ctx.state_dir,
-            .canary_cmd = argv.strOr("--canary-cmd", "./holdout/verify.sh"),
+            .canary_cmd = args_mod.ArgView.cleanValue(argv.str("--canary-cmd")) orelse "./holdout/verify.sh",
             .api_daemon = parseApiDaemonConfig(ctx, argv),
         });
         defer up.deinit(ctx.gpa);
