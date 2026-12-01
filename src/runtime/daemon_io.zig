@@ -176,6 +176,7 @@ pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) RestartSta
     limits.assert(cfg.poll_interval_ms > 0);
 
     if (cfg.restart_cmd_override) |cmd| {
+        if (!isValidHealthzUrl(cfg.healthz_url)) return .healthcheck_failed;
         if (!runShellCmd(gpa, io, cmd)) return .restart_failed;
         if (waitForHealthz(gpa, io, cfg.healthz_url, cfg.healthz_timeout_ms, cfg.poll_interval_ms)) {
             return .restarted_healthy;
@@ -183,11 +184,13 @@ pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) RestartSta
         return .healthcheck_failed;
     }
 
+    if (!isValidServiceLabel(cfg.service_label)) return .restart_failed;
     if (builtin.os.tag != .macos) return .not_installed;
     var target_buf: [launchd_target_buf_len]u8 = undefined;
     const target = resolveInstalledLaunchdTarget(gpa, io, cfg.service_label, &target_buf) orelse {
         return .not_installed;
     };
+    if (!isValidHealthzUrl(cfg.healthz_url)) return .healthcheck_failed;
     if (!kickstartLaunchdTarget(gpa, io, target)) return .restart_failed;
     if (waitForHealthz(gpa, io, cfg.healthz_url, cfg.healthz_timeout_ms, cfg.poll_interval_ms)) {
         return .restarted_healthy;
@@ -526,4 +529,31 @@ test "daemon_io restartAndVerify detects healthy 200, unhealthy 503, and restart
     });
     try std.testing.expectEqual(RestartStatus.restarted_healthy, warmup_status);
     try std.testing.expect(warmup_srv.requests_seen.load(.acquire) >= 3);
+}
+
+test "daemon_io fails closed on invalid service label or healthz URL before restarting" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    const bad_label = restartAndVerify(gpa, io, .{
+        .enabled = true,
+        .service_label = "com.evil/api",
+        .healthz_timeout_ms = 100,
+        .poll_interval_ms = 25,
+    });
+    try std.testing.expectEqual(RestartStatus.restart_failed, bad_label);
+
+    const marker = ".factory/test-daemon-io-no-restart-marker";
+    Io.Dir.cwd().deleteFile(io, marker) catch {};
+    defer Io.Dir.cwd().deleteFile(io, marker) catch {};
+
+    const bad_url = restartAndVerify(gpa, io, .{
+        .enabled = true,
+        .healthz_url = "file:///etc/passwd",
+        .healthz_timeout_ms = 100,
+        .poll_interval_ms = 25,
+        .restart_cmd_override = "touch " ++ marker,
+    });
+    try std.testing.expectEqual(RestartStatus.healthcheck_failed, bad_url);
+    try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, marker, .{}));
 }
