@@ -255,7 +255,10 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             try ctx.out.print("  audit: events={d} graduation_candidates={d} proposals_filed={d} report={s}\n", .{ rep.total_events, rep.graduation_candidates, rep.proposals_filed, rep.report_path });
         }
         if (argv.has("--self-upgrade") and !main_ci_red) {
-            var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir });
+            var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{
+                .state_dir = ctx.state_dir,
+                .api_daemon = parseApiDaemonConfig(argv),
+            });
             defer up.deinit(ctx.gpa);
             try ctx.out.print("  self-upgrade: promoted={s} rolled_back={s} frozen={s} api_daemon={s} ({s})\n", .{
                 if (up.promoted) "true" else "false",
@@ -269,25 +272,29 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
     }
 }
 
+fn parseApiDaemonConfig(argv: args_mod.ArgView) lifecycle.ApiDaemonConfig {
+    var api_daemon: lifecycle.ApiDaemonConfig = .{
+        .enabled = !argv.has("--no-api-restart"),
+    };
+    if (argv.str("--api-service")) |svc| {
+        if (svc.len > 0) api_daemon.service_label = svc;
+    }
+    if (argv.str("--healthz-url")) |url| {
+        if (url.len > 0) api_daemon.healthz_url = url;
+    }
+    return api_daemon;
+}
+
 fn cmdSelfUpgrade(ctx: *Context, argv: args_mod.ArgView) !void {
     if (argv.has("--unfreeze")) {
         try lifecycle.unfreezeUpgradeState(ctx.gpa, ctx.io, ctx.state_dir);
         return ctx.out.writeAll("Unfroze Kobo self-evolution state (consecutive_failures reset to 0).\n");
     }
     if (argv.has("--run")) {
-        var api_daemon: lifecycle.ApiDaemonConfig = .{
-            .enabled = !argv.has("--no-api-restart"),
-        };
-        if (argv.str("--api-service")) |svc| {
-            if (svc.len > 0) api_daemon.service_label = svc;
-        }
-        if (argv.str("--healthz-url")) |url| {
-            if (url.len > 0) api_daemon.healthz_url = url;
-        }
         var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{
             .state_dir = ctx.state_dir,
             .canary_cmd = argv.strOr("--canary-cmd", "./holdout/verify.sh"),
-            .api_daemon = api_daemon,
+            .api_daemon = parseApiDaemonConfig(argv),
         });
         defer up.deinit(ctx.gpa);
         return ctx.out.print("Self-upgrade: promoted={s} rolled_back={s} frozen={s} api_daemon={s}\n  live: {s}\n  prev: {s}\n  note: {s}\n", .{
@@ -558,7 +565,8 @@ fn printUsage(out: *Io.Writer) !void {
         \\  loop [--once] [--ci-sync] [--issue-sync] [--audit] [--self-upgrade]
         \\  issue sync [--label kobo:auto] | pr publish <tid> [--no-merge]
         \\  remote status|bootstrap|exec <host> [...]
-        \\  self-upgrade [--run|--unfreeze] | daemon [--interval 300] [--out plist]
+        \\  self-upgrade [--run|--unfreeze] [--no-api-restart] [--api-service <lbl>] [--healthz-url <url>]
+        \\  daemon [--interval 300] [--out plist]
         \\  holdout list|add ... | audit | ci sync [--repo o/r] | ops ingest ... | gate list|resolve
         \\  gateway status|set-magpie|dispatch | serve [--host] [--port] | mcp
         \\
