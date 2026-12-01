@@ -105,16 +105,45 @@ fn nextValidatedValue(
     return val;
 }
 
-fn envValidatedValue(
+fn envValidatedValueStrict(
     env: ?*const std.process.Environ.Map,
     env_key: []const u8,
     comptime validFn: fn ([]const u8) bool,
-) ?[]const u8 {
+) error{InvalidFlagValue}!?[]const u8 {
     const map = env orelse return null;
-    if (ArgView.cleanValue(map.get(env_key))) |val| {
-        if (validFn(val)) return val;
+    const raw = map.get(env_key) orelse return null;
+    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+    if (trimmed.len == 0) return null;
+    if (trimmed[0] == '-' or !validFn(trimmed)) return error.InvalidFlagValue;
+    return trimmed;
+}
+
+fn resolveApiDaemonConfig(
+    enabled: bool,
+    cli_service: ?[]const u8,
+    cli_healthz: ?[]const u8,
+    env: ?*const std.process.Environ.Map,
+) error{InvalidFlagValue}!lifecycle.ApiDaemonConfig {
+    var api_daemon: lifecycle.ApiDaemonConfig = .{ .enabled = enabled };
+    if (cli_service) |svc| {
+        api_daemon.service_label = svc;
+    } else {
+        if (enabled) {
+            if (try envValidatedValueStrict(env, "KOBO_API_SERVICE", lifecycle.isValidServiceLabel)) |svc| {
+                api_daemon.service_label = svc;
+            }
+        }
     }
-    return null;
+    if (cli_healthz) |url| {
+        api_daemon.healthz_url = url;
+    } else {
+        if (enabled) {
+            if (try envValidatedValueStrict(env, "KOBO_API_HEALTHZ_URL", lifecycle.isValidHealthzUrl)) |url| {
+                api_daemon.healthz_url = url;
+            }
+        }
+    }
+    return api_daemon;
 }
 
 /// Strictly parses `kobo self-upgrade` arguments token-by-token, failing closed on unknown
@@ -162,17 +191,10 @@ pub fn parseSelfUpgradeArgs(
     if (has_unfreeze) return .{ .mode = .unfreeze };
     if (!has_run) return .{ .mode = .status };
 
-    var api_daemon: lifecycle.ApiDaemonConfig = .{ .enabled = !no_api_restart };
-    if (cli_service orelse envValidatedValue(env, "KOBO_API_SERVICE", lifecycle.isValidServiceLabel)) |svc| {
-        api_daemon.service_label = svc;
-    }
-    if (cli_healthz orelse envValidatedValue(env, "KOBO_API_HEALTHZ_URL", lifecycle.isValidHealthzUrl)) |url| {
-        api_daemon.healthz_url = url;
-    }
     return .{
         .mode = .run,
         .canary_cmd = canary_cmd,
-        .api_daemon = api_daemon,
+        .api_daemon = try resolveApiDaemonConfig(!no_api_restart, cli_service, cli_healthz, env),
     };
 }
 
@@ -259,16 +281,9 @@ pub fn parseLoopSelfUpgradeArgs(
     if (!has_self_upgrade and has_api_opts) return error.InvalidFlagValue;
     if (!has_self_upgrade) return .{ .enabled = false };
 
-    var api_daemon: lifecycle.ApiDaemonConfig = .{ .enabled = !no_api_restart };
-    if (cli_service orelse envValidatedValue(env, "KOBO_API_SERVICE", lifecycle.isValidServiceLabel)) |svc| {
-        api_daemon.service_label = svc;
-    }
-    if (cli_healthz orelse envValidatedValue(env, "KOBO_API_HEALTHZ_URL", lifecycle.isValidHealthzUrl)) |url| {
-        api_daemon.healthz_url = url;
-    }
     return .{
         .enabled = true,
-        .api_daemon = api_daemon,
+        .api_daemon = try resolveApiDaemonConfig(!no_api_restart, cli_service, cli_healthz, env),
     };
 }
 
@@ -303,11 +318,15 @@ test "parseLoopSelfUpgradeArgs skips other flag payloads, resolves env fallback,
     const disabled = try parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--ci-sync", "--issue-sync", "--audit", "--propose", "--worktree", "--project", "--self-upgrade" }), &env);
     try std.testing.expect(!disabled.enabled);
 
-    const from_env = try parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--self-upgrade", "--no-api-restart" }), &env);
+    const from_env = try parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--self-upgrade" }), &env);
     try std.testing.expect(from_env.enabled);
-    try std.testing.expect(!from_env.api_daemon.enabled);
+    try std.testing.expect(from_env.api_daemon.enabled);
     try std.testing.expectEqualStrings("com.example.env-api", from_env.api_daemon.service_label);
     try std.testing.expectEqualStrings("http://127.0.0.1:9999/healthz", from_env.api_daemon.healthz_url);
+
+    const no_restart = try parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--self-upgrade", "--no-api-restart" }), &env);
+    try std.testing.expect(no_restart.enabled);
+    try std.testing.expect(!no_restart.api_daemon.enabled);
 
     // Payload values of unrelated loop value flags must never toggle or break API daemon parsing.
     const skip_payloads = try parseLoopSelfUpgradeArgs(
@@ -375,17 +394,34 @@ test "parseSelfUpgradeArgs enforces strict token-by-token validation and rejects
     try std.testing.expectError(error.InvalidFlagValue, parseSelfUpgradeArgs(ArgView.init(&.{ "--api-service", "com.example.cli" }), &env));
     try std.testing.expectError(error.InvalidFlagValue, parseSelfUpgradeArgs(ArgView.init(&.{ "--run", "--unknown-flag" }), &env));
 
-    // Malformed environment variables must fall back to safe defaults rather than injecting flags/URLs.
-    var bad_env = std.process.Environ.Map.init(std.testing.allocator);
-    defer bad_env.deinit();
-    try bad_env.put("KOBO_API_SERVICE", "com.evil/api");
-    try bad_env.put("KOBO_API_HEALTHZ_URL", "file:///etc/passwd");
+    // Empty/whitespace-only environment variables use safe defaults; malformed non-empty values fail closed.
+    var blank_env = std.process.Environ.Map.init(std.testing.allocator);
+    defer blank_env.deinit();
+    try blank_env.put("KOBO_API_SERVICE", "  \t ");
+    try blank_env.put("KOBO_API_HEALTHZ_URL", "");
 
-    const run_default = try parseSelfUpgradeArgs(ArgView.init(&.{"--run"}), &bad_env);
+    const run_default = try parseSelfUpgradeArgs(ArgView.init(&.{"--run"}), &blank_env);
     try std.testing.expectEqualStrings("com.rararulab.kobo-api", run_default.api_daemon.service_label);
     try std.testing.expectEqualStrings("http://127.0.0.1:8787/healthz", run_default.api_daemon.healthz_url);
 
-    const loop_default = try parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--self-upgrade" }), &bad_env);
+    const loop_default = try parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--self-upgrade" }), &blank_env);
     try std.testing.expectEqualStrings("com.rararulab.kobo-api", loop_default.api_daemon.service_label);
     try std.testing.expectEqualStrings("http://127.0.0.1:8787/healthz", loop_default.api_daemon.healthz_url);
+
+    var bad_svc_env = std.process.Environ.Map.init(std.testing.allocator);
+    defer bad_svc_env.deinit();
+    try bad_svc_env.put("KOBO_API_SERVICE", "com.evil/api");
+    try std.testing.expectError(error.InvalidFlagValue, parseSelfUpgradeArgs(ArgView.init(&.{"--run"}), &bad_svc_env));
+    try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--self-upgrade" }), &bad_svc_env));
+    // Explicit CLI override or --no-api-restart bypasses unused malformed env vars.
+    const cli_override = try parseSelfUpgradeArgs(ArgView.init(&.{ "--run", "--api-service", "com.example.cli" }), &bad_svc_env);
+    try std.testing.expectEqualStrings("com.example.cli", cli_override.api_daemon.service_label);
+    const disabled_bad_env = try parseSelfUpgradeArgs(ArgView.init(&.{ "--run", "--no-api-restart" }), &bad_svc_env);
+    try std.testing.expect(!disabled_bad_env.api_daemon.enabled);
+
+    var bad_url_env = std.process.Environ.Map.init(std.testing.allocator);
+    defer bad_url_env.deinit();
+    try bad_url_env.put("KOBO_API_HEALTHZ_URL", "file:///etc/passwd");
+    try std.testing.expectError(error.InvalidFlagValue, parseSelfUpgradeArgs(ArgView.init(&.{"--run"}), &bad_url_env));
+    try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--self-upgrade" }), &bad_url_env));
 }

@@ -115,28 +115,40 @@ is_valid_healthz_url() {
   esac
 }
 
-sanitize_service_env() {
+resolve_service_env() {
   trimmed="$(trim_ws "$1")"
+  if [ -z "$trimmed" ]; then
+    printf '%s' "$2"
+    return 0
+  fi
   if is_valid_service_label "$trimmed"; then
     printf '%s' "$trimmed"
-  else
-    printf '%s' "$2"
+    return 0
   fi
+  echo "[self-upgrade] Invalid KOBO_API_SERVICE environment variable" >&2
+  return 2
 }
 
-sanitize_url_env() {
+resolve_url_env() {
   trimmed="$(trim_ws "$1")"
+  if [ -z "$trimmed" ]; then
+    printf '%s' "$2"
+    return 0
+  fi
   if is_valid_healthz_url "$trimmed"; then
     printf '%s' "$trimmed"
-  else
-    printf '%s' "$2"
+    return 0
   fi
+  echo "[self-upgrade] Invalid KOBO_API_HEALTHZ_URL environment variable" >&2
+  return 2
 }
 
 STATE_DIR=".factory"
 CANDIDATE_REF=""
-API_SERVICE="$(sanitize_service_env "${KOBO_API_SERVICE:-}" "$DEFAULT_API_SERVICE")"
-HEALTHZ_URL="$(sanitize_url_env "${KOBO_API_HEALTHZ_URL:-}" "$DEFAULT_HEALTHZ_URL")"
+API_SERVICE="$DEFAULT_API_SERVICE"
+HEALTHZ_URL="$DEFAULT_HEALTHZ_URL"
+API_SERVICE_SET=0
+HEALTHZ_URL_SET=0
 NO_API_RESTART=0
 
 require_arg() {
@@ -180,8 +192,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --state-dir) require_arg "$#" "$1" "${2:-}"; STATE_DIR="$(trim_ws "$2")"; shift 2 ;;
     --candidate-ref) require_arg "$#" "$1" "${2:-}"; CANDIDATE_REF="$(trim_ws "$2")"; shift 2 ;;
-    --api-service) require_arg "$#" "$1" "${2:-}"; API_SERVICE="$(trim_ws "$2")"; shift 2 ;;
-    --healthz-url) require_arg "$#" "$1" "${2:-}"; HEALTHZ_URL="$(trim_ws "$2")"; shift 2 ;;
+    --api-service) require_arg "$#" "$1" "${2:-}"; API_SERVICE="$(trim_ws "$2")"; API_SERVICE_SET=1; shift 2 ;;
+    --healthz-url) require_arg "$#" "$1" "${2:-}"; HEALTHZ_URL="$(trim_ws "$2")"; HEALTHZ_URL_SET=1; shift 2 ;;
     --no-api-restart) NO_API_RESTART=1; shift 1 ;;
     *)
       echo "[self-upgrade] Unknown option or argument: $1" >&2
@@ -189,6 +201,15 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+if [ "$NO_API_RESTART" -eq 0 ]; then
+  if [ "$API_SERVICE_SET" -eq 0 ]; then
+    API_SERVICE="$(resolve_service_env "${KOBO_API_SERVICE:-}" "$DEFAULT_API_SERVICE")" || exit 2
+  fi
+  if [ "$HEALTHZ_URL_SET" -eq 0 ]; then
+    HEALTHZ_URL="$(resolve_url_env "${KOBO_API_HEALTHZ_URL:-}" "$DEFAULT_HEALTHZ_URL")" || exit 2
+  fi
+fi
 
 KOBO_BIN="${KOBO_BIN:-./zig-out/bin/kobo}"
 if [ ! -x "$KOBO_BIN" ]; then

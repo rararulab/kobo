@@ -326,7 +326,7 @@ test "self_upgrade_io skips uninstalled launchd service and reports rollback fai
     try std.testing.expect(std.mem.indexOf(u8, failed.note, "failed to roll back") != null);
 }
 
-test "tools/self_upgrade.sh sanitizes flag-like env vars and rejects invalid arguments" {
+test "tools/self_upgrade.sh fails closed on invalid env vars and arguments" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     const base = ".factory/test-self-upgrade-wrapper";
@@ -347,13 +347,13 @@ test "tools/self_upgrade.sh sanitizes flag-like env vars and rejects invalid arg
         else => false,
     });
 
-    // Flag-like env values must fall back to defaults and never inject --no-api-restart/--unfreeze.
+    // Whitespace-only env values use defaults cleanly.
     var env_map = std.process.Environ.Map.init(gpa);
     defer env_map.deinit();
     try env_map.put("PATH", "/usr/bin:/bin");
     try env_map.put("KOBO_BIN", stub_path);
-    try env_map.put("KOBO_API_SERVICE", "--no-api-restart");
-    try env_map.put("KOBO_API_HEALTHZ_URL", "--unfreeze");
+    try env_map.put("KOBO_API_SERVICE", "  \t ");
+    try env_map.put("KOBO_API_HEALTHZ_URL", "");
 
     const env_res = try std.process.run(gpa, io, .{
         .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--state-dir", base },
@@ -367,7 +367,39 @@ test "tools/self_upgrade.sh sanitizes flag-like env vars and rejects invalid arg
     });
     try std.testing.expect(std.mem.indexOf(u8, env_res.stdout, "--api-service com.rararulab.kobo-api") != null);
     try std.testing.expect(std.mem.indexOf(u8, env_res.stdout, "--healthz-url http://127.0.0.1:8787/healthz") != null);
-    try std.testing.expect(std.mem.indexOf(u8, env_res.stdout, "--unfreeze") == null);
+
+    // Flag-like and malformed env values must fail closed (exit 2) rather than injecting flags or silently targeting defaults.
+    var bad_env = std.process.Environ.Map.init(gpa);
+    defer bad_env.deinit();
+    try bad_env.put("PATH", "/usr/bin:/bin");
+    try bad_env.put("KOBO_BIN", stub_path);
+    try bad_env.put("KOBO_API_SERVICE", "--no-api-restart");
+    try bad_env.put("KOBO_API_HEALTHZ_URL", "--unfreeze");
+
+    const bad_env_res = try std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--state-dir", base },
+        .environ_map = &bad_env,
+    });
+    defer gpa.free(bad_env_res.stdout);
+    defer gpa.free(bad_env_res.stderr);
+    try std.testing.expectEqual(@as(u8, 2), switch (bad_env_res.term) {
+        .exited => |c| c,
+        else => 255,
+    });
+    try std.testing.expectEqual(@as(usize, 0), bad_env_res.stdout.len);
+
+    // Explicit --no-api-restart bypasses unused malformed env vars.
+    const no_restart_res = try std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--state-dir", base, "--no-api-restart" },
+        .environ_map = &bad_env,
+    });
+    defer gpa.free(no_restart_res.stdout);
+    defer gpa.free(no_restart_res.stderr);
+    try std.testing.expectEqual(@as(u8, 0), switch (no_restart_res.term) {
+        .exited => |c| c,
+        else => 255,
+    });
+    try std.testing.expect(std.mem.indexOf(u8, no_restart_res.stdout, "--no-api-restart") != null);
 
     // Unknown arguments and missing option values must exit with status 2.
     const bad_opt = try std.process.run(gpa, io, .{
@@ -403,7 +435,7 @@ test "tools/self_upgrade.sh sanitizes flag-like env vars and rejects invalid arg
         else => 255,
     });
 
-    // Non-ASCII and raw non-UTF-8 bytes must be rejected without silent truncation under UTF-8 locales.
+    // Non-ASCII and raw non-UTF-8 bytes in env or CLI must fail closed without silent truncation under UTF-8 locales.
     var utf8_env = std.process.Environ.Map.init(gpa);
     defer utf8_env.deinit();
     try utf8_env.put("PATH", "/usr/bin:/bin");
@@ -417,12 +449,10 @@ test "tools/self_upgrade.sh sanitizes flag-like env vars and rejects invalid arg
     });
     defer gpa.free(non_ascii_env_res.stdout);
     defer gpa.free(non_ascii_env_res.stderr);
-    try std.testing.expectEqual(@as(u8, 0), switch (non_ascii_env_res.term) {
+    try std.testing.expectEqual(@as(u8, 2), switch (non_ascii_env_res.term) {
         .exited => |c| c,
         else => 255,
     });
-    try std.testing.expect(std.mem.indexOf(u8, non_ascii_env_res.stdout, "--api-service com.rararulab.kobo-api") != null);
-    try std.testing.expect(std.mem.indexOf(u8, non_ascii_env_res.stdout, "--healthz-url http://127.0.0.1:8787/healthz") != null);
 
     const utf8_reject_cases = [_][2][]const u8{
         .{ "--api-service", "com.example.\xc3\xa9" },
