@@ -505,58 +505,18 @@ test "tools/self_upgrade.sh fails closed on invalid env vars and arguments" {
         });
     }
 
-    const bad_url = try std.process.run(gpa, io, .{
-        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--healthz-url", "file:///etc/passwd" },
-        .environ_map = &env_map,
-    });
-    defer gpa.free(bad_url.stdout);
-    defer gpa.free(bad_url.stderr);
-    try std.testing.expectEqual(@as(u8, 2), switch (bad_url.term) {
-        .exited => |c| c,
-        else => 255,
-    });
-
-    const hostless_url = try std.process.run(gpa, io, .{
-        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--healthz-url", "http://:8787/healthz" },
-        .environ_map = &env_map,
-    });
-    defer gpa.free(hostless_url.stdout);
-    defer gpa.free(hostless_url.stderr);
-    try std.testing.expectEqual(@as(u8, 2), switch (hostless_url.term) {
-        .exited => |c| c,
-        else => 255,
-    });
-
-    const empty_ipv6_url = try std.process.run(gpa, io, .{
-        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--healthz-url", "http://[]/healthz" },
-        .environ_map = &env_map,
-    });
-    defer gpa.free(empty_ipv6_url.stdout);
-    defer gpa.free(empty_ipv6_url.stderr);
-    try std.testing.expectEqual(@as(u8, 2), switch (empty_ipv6_url.term) {
-        .exited => |c| c,
-        else => 255,
-    });
-
-    const bad_ipv6_suffix = try std.process.run(gpa, io, .{
-        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--healthz-url", "http://[::1]garbage/healthz" },
-        .environ_map = &env_map,
-    });
-    defer gpa.free(bad_ipv6_suffix.stdout);
-    defer gpa.free(bad_ipv6_suffix.stderr);
-    try std.testing.expectEqual(@as(u8, 2), switch (bad_ipv6_suffix.term) {
-        .exited => |c| c,
-        else => 255,
-    });
-
-    const bad_port_urls = [_][]const u8{
+    const bad_urls = [_][]const u8{
+        "file:///etc/passwd",
+        "http://:8787/healthz",
+        "http://[]/healthz",
+        "http://[::1]garbage/healthz",
         "http://127.0.0.1:abc/healthz",
         "http://127.0.0.1:65536/healthz",
         "http://[::1]:0/healthz",
         "http://[1234]/healthz",
         "http://user@127.0.0.1/healthz",
     };
-    for (bad_port_urls) |bad_u| {
+    for (bad_urls) |bad_u| {
         const res = try std.process.run(gpa, io, .{
             .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--healthz-url", bad_u },
             .environ_map = &env_map,

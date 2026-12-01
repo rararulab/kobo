@@ -197,8 +197,10 @@ pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) RestartSta
 
     if (builtin.os.tag != .macos) return .not_installed;
     var target_buf: [launchd_target_buf_len]u8 = undefined;
-    const target = resolveInstalledLaunchdTarget(gpa, io, cfg.service_label, &target_buf) orelse {
-        return .not_installed;
+    const target = switch (probeLaunchdTarget(gpa, io, cfg.service_label, &target_buf)) {
+        .installed => |t| t,
+        .not_installed => return .not_installed,
+        .probe_failed => return .restart_failed,
     };
     if (!kickstartLaunchdTarget(gpa, io, target)) return .restart_failed;
     if (waitForHealthz(gpa, io, cfg.healthz_url, cfg.healthz_timeout_ms, cfg.poll_interval_ms)) {
@@ -215,8 +217,9 @@ pub fn restartBestEffort(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
     if (builtin.os.tag != .macos) return false;
 
     var target_buf: [launchd_target_buf_len]u8 = undefined;
-    const target = resolveInstalledLaunchdTarget(gpa, io, cfg.service_label, &target_buf) orelse {
-        return false;
+    const target = switch (probeLaunchdTarget(gpa, io, cfg.service_label, &target_buf)) {
+        .installed => |t| t,
+        .not_installed, .probe_failed => return false,
     };
     return kickstartLaunchdTarget(gpa, io, target);
 }
@@ -283,19 +286,59 @@ fn probeHealthzOnce(gpa: Allocator, io: Io, url: []const u8) bool {
     return ok and isHttp200Code(res.stdout);
 }
 
-fn resolveInstalledLaunchdTarget(
+pub const LaunchdPrintClass = enum {
+    installed,
+    not_installed,
+    probe_failed,
+};
+
+const LaunchdTargetProbe = union(enum) {
+    installed: []const u8,
+    not_installed,
+    probe_failed,
+};
+
+/// Fail-closed classification of `launchctl print gui/<uid>/<label>` results.
+/// Only explicit "service/domain not found" responses map to `.not_installed`;
+/// all other non-zero errors fail closed as `.probe_failed`.
+pub fn classifyLaunchctlPrint(exit_code: u8, stderr: []const u8) LaunchdPrintClass {
+    if (exit_code == 0) return .installed;
+    if (exit_code == 113 or exit_code == 112) return .not_installed;
+    if (std.mem.indexOf(u8, stderr, "Could not find service") != null or
+        std.mem.indexOf(u8, stderr, "Could not find domain") != null)
+    {
+        return .not_installed;
+    }
+    return .probe_failed;
+}
+
+fn probeLaunchdTarget(
     gpa: Allocator,
     io: Io,
     label: []const u8,
     buf: []u8,
-) ?[]const u8 {
+) LaunchdTargetProbe {
     limits.assert(label.len > 0);
-    if (!isValidServiceLabel(label)) return null;
-    const uid = resolveCurrentUid(gpa, io) orelse return null;
+    if (!isValidServiceLabel(label)) return .probe_failed;
+    const uid = resolveCurrentUid(gpa, io) orelse return .probe_failed;
     defer gpa.free(uid);
-    const target = formatLaunchdTarget(buf, uid, label) catch return null;
-    if (!runArgvOk(gpa, io, &.{ "/bin/launchctl", "print", target })) return null;
-    return target;
+    const target = formatLaunchdTarget(buf, uid, label) catch return .probe_failed;
+    const res = std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/launchctl", "print", target },
+        .stdout_limit = .limited(limits.max_subprocess_output_bytes),
+        .stderr_limit = .limited(limits.max_subprocess_output_bytes),
+    }) catch return .probe_failed;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    const exit_code: u8 = switch (res.term) {
+        .exited => |c| c,
+        else => return .probe_failed,
+    };
+    return switch (classifyLaunchctlPrint(exit_code, res.stderr)) {
+        .installed => .{ .installed = target },
+        .not_installed => .not_installed,
+        .probe_failed => .probe_failed,
+    };
 }
 
 fn kickstartLaunchdTarget(gpa: Allocator, io: Io, target: []const u8) bool {
@@ -433,32 +476,46 @@ test "daemon_io formats launchd target and validates HTTP 200 status codes" {
     const overlong_label = "a" ** (max_service_label_len + 1);
     try std.testing.expect(!isValidServiceLabel(overlong_label));
 
-    try std.testing.expect(isValidHealthzUrl("http://127.0.0.1:8787/healthz"));
-    try std.testing.expect(isValidHealthzUrl("https://kobo.crownni.com/healthz"));
-    try std.testing.expect(isValidHealthzUrl("http://[::1]:8787/healthz"));
-    try std.testing.expect(isValidHealthzUrl("http://[::1]:8787/healthz?x=[1]"));
-    try std.testing.expect(isValidHealthzUrl("http://[::ffff:127.0.0.1]:8787/healthz"));
-    try std.testing.expect(!isValidHealthzUrl("file:///etc/passwd"));
-    try std.testing.expect(!isValidHealthzUrl("http://"));
-    try std.testing.expect(!isValidHealthzUrl("http:///healthz"));
-    try std.testing.expect(!isValidHealthzUrl("http://:8787/healthz"));
-    try std.testing.expect(!isValidHealthzUrl("http://?foo"));
-    try std.testing.expect(!isValidHealthzUrl("http://[/healthz"));
-    try std.testing.expect(!isValidHealthzUrl("http://[]/healthz"));
-    try std.testing.expect(!isValidHealthzUrl("http://[::1/healthz]"));
-    try std.testing.expect(!isValidHealthzUrl("http://[not-ipv6]/healthz"));
-    try std.testing.expect(!isValidHealthzUrl("http://[1234]/healthz"));
-    try std.testing.expect(!isValidHealthzUrl("http://[::1]garbage/healthz"));
-    try std.testing.expect(!isValidHealthzUrl("http://[::1]:/healthz"));
-    try std.testing.expect(!isValidHealthzUrl("http://[::1]:abc/healthz"));
-    try std.testing.expect(!isValidHealthzUrl("http://[::1]:0/healthz"));
-    try std.testing.expect(!isValidHealthzUrl("http://[::1]:65536/healthz"));
-    try std.testing.expect(!isValidHealthzUrl("http://127.0.0.1:abc/healthz"));
-    try std.testing.expect(!isValidHealthzUrl("http://127.0.0.1:99999/healthz"));
-    try std.testing.expect(!isValidHealthzUrl("http://user@127.0.0.1/healthz"));
-    try std.testing.expect(!isValidHealthzUrl("http://127.0.0.1:8787/healthz extra"));
-    try std.testing.expect(!isValidHealthzUrl("http://127.0.0.1:8787/\x80"));
+    const good_urls = [_][]const u8{
+        "http://127.0.0.1:8787/healthz",
+        "https://kobo.crownni.com/healthz",
+        "http://[::1]:8787/healthz",
+        "http://[::1]:8787/healthz?x=[1]",
+        "http://[::ffff:127.0.0.1]:8787/healthz",
+    };
+    for (good_urls) |u| try std.testing.expect(isValidHealthzUrl(u));
+
+    const bad_urls = [_][]const u8{
+        "file:///etc/passwd",
+        "http://",
+        "http:///healthz",
+        "http://:8787/healthz",
+        "http://?foo",
+        "http://[/healthz",
+        "http://[]/healthz",
+        "http://[::1/healthz]",
+        "http://[not-ipv6]/healthz",
+        "http://[1234]/healthz",
+        "http://[::1]garbage/healthz",
+        "http://[::1]:/healthz",
+        "http://[::1]:abc/healthz",
+        "http://[::1]:0/healthz",
+        "http://[::1]:65536/healthz",
+        "http://127.0.0.1:abc/healthz",
+        "http://127.0.0.1:99999/healthz",
+        "http://user@127.0.0.1/healthz",
+        "http://127.0.0.1:8787/healthz extra",
+        "http://127.0.0.1:8787/\x80",
+    };
+    for (bad_urls) |u| try std.testing.expect(!isValidHealthzUrl(u));
     try std.testing.expect(!probeHealthzOnce(std.testing.allocator, std.testing.io, "file:///etc/passwd"));
+
+    try std.testing.expectEqual(LaunchdPrintClass.installed, classifyLaunchctlPrint(0, ""));
+    try std.testing.expectEqual(LaunchdPrintClass.not_installed, classifyLaunchctlPrint(113, "Could not find service"));
+    try std.testing.expectEqual(LaunchdPrintClass.not_installed, classifyLaunchctlPrint(112, "Could not find domain"));
+    try std.testing.expectEqual(LaunchdPrintClass.not_installed, classifyLaunchctlPrint(3, "Could not find service \"x\""));
+    try std.testing.expectEqual(LaunchdPrintClass.probe_failed, classifyLaunchctlPrint(1, "Permission denied"));
+    try std.testing.expectEqual(LaunchdPrintClass.probe_failed, classifyLaunchctlPrint(126, ""));
 
     try std.testing.expect(isHttp200Code("200"));
     try std.testing.expect(isHttp200Code(" 200\n"));
@@ -484,13 +541,7 @@ test "daemon_io restartAndVerify detects healthy 200, unhealthy 503, and restart
     const ok_url = try std.fmt.allocPrint(gpa, "http://127.0.0.1:{d}/healthz", .{ok_srv.port});
     defer gpa.free(ok_url);
 
-    const ok_status = restartAndVerify(gpa, io, .{
-        .enabled = true,
-        .healthz_url = ok_url,
-        .healthz_timeout_ms = 5_000,
-        .poll_interval_ms = 50,
-        .restart_cmd_override = "true",
-    });
+    const ok_status = restartAndVerify(gpa, io, .{ .enabled = true, .healthz_url = ok_url, .healthz_timeout_ms = 5_000, .poll_interval_ms = 50, .restart_cmd_override = "true" });
     try std.testing.expectEqual(RestartStatus.restarted_healthy, ok_status);
 
     var bad_srv: MockHealthServer = undefined;
@@ -500,26 +551,13 @@ test "daemon_io restartAndVerify detects healthy 200, unhealthy 503, and restart
     const bad_url = try std.fmt.allocPrint(gpa, "http://127.0.0.1:{d}/healthz", .{bad_srv.port});
     defer gpa.free(bad_url);
 
-    const bad_status = restartAndVerify(gpa, io, .{
-        .enabled = true,
-        .healthz_url = bad_url,
-        .healthz_timeout_ms = 150,
-        .poll_interval_ms = 30,
-        .restart_cmd_override = "true",
-    });
+    const bad_status = restartAndVerify(gpa, io, .{ .enabled = true, .healthz_url = bad_url, .healthz_timeout_ms = 150, .poll_interval_ms = 30, .restart_cmd_override = "true" });
     try std.testing.expectEqual(RestartStatus.healthcheck_failed, bad_status);
 
-    const fail_cmd = restartAndVerify(gpa, io, .{
-        .enabled = true,
-        .healthz_url = ok_url,
-        .healthz_timeout_ms = 150,
-        .poll_interval_ms = 30,
-        .restart_cmd_override = "false",
-    });
+    const fail_cmd = restartAndVerify(gpa, io, .{ .enabled = true, .healthz_url = ok_url, .healthz_timeout_ms = 150, .poll_interval_ms = 30, .restart_cmd_override = "false" });
     try std.testing.expectEqual(RestartStatus.restart_failed, fail_cmd);
 
-    const disabled = restartAndVerify(gpa, io, .{ .enabled = false });
-    try std.testing.expectEqual(RestartStatus.not_installed, disabled);
+    try std.testing.expectEqual(RestartStatus.not_installed, restartAndVerify(gpa, io, .{ .enabled = false }));
 
     // Delayed startup: 2 transient 503 responses followed by HTTP 200 must succeed via polling.
     var warmup_srv: MockHealthServer = undefined;
@@ -529,13 +567,7 @@ test "daemon_io restartAndVerify detects healthy 200, unhealthy 503, and restart
     const warmup_url = try std.fmt.allocPrint(gpa, "http://127.0.0.1:{d}/healthz", .{warmup_srv.port});
     defer gpa.free(warmup_url);
 
-    const warmup_status = restartAndVerify(gpa, io, .{
-        .enabled = true,
-        .healthz_url = warmup_url,
-        .healthz_timeout_ms = 5_000,
-        .poll_interval_ms = 25,
-        .restart_cmd_override = "true",
-    });
+    const warmup_status = restartAndVerify(gpa, io, .{ .enabled = true, .healthz_url = warmup_url, .healthz_timeout_ms = 5_000, .poll_interval_ms = 25, .restart_cmd_override = "true" });
     try std.testing.expectEqual(RestartStatus.restarted_healthy, warmup_status);
     try std.testing.expect(warmup_srv.requests_seen.load(.acquire) >= 3);
 }
@@ -544,43 +576,19 @@ test "daemon_io fails closed on invalid service label or healthz URL before rest
     const gpa = std.testing.allocator;
     const io = std.testing.io;
 
-    const bad_label = restartAndVerify(gpa, io, .{
-        .enabled = true,
-        .service_label = "com.evil/api",
-        .healthz_timeout_ms = 100,
-        .poll_interval_ms = 25,
-    });
-    try std.testing.expectEqual(RestartStatus.restart_failed, bad_label);
+    try std.testing.expectEqual(RestartStatus.restart_failed, restartAndVerify(gpa, io, .{ .enabled = true, .service_label = "com.evil/api", .healthz_timeout_ms = 100, .poll_interval_ms = 25 }));
 
     const marker = ".factory/test-daemon-io-no-restart-marker";
     Io.Dir.cwd().deleteFile(io, marker) catch {};
     defer Io.Dir.cwd().deleteFile(io, marker) catch {};
 
-    const bad_url_cfg: ApiDaemonConfig = .{
-        .enabled = true,
-        .healthz_url = "file:///etc/passwd",
-        .healthz_timeout_ms = 100,
-        .poll_interval_ms = 25,
-        .restart_cmd_override = "touch " ++ marker,
-    };
+    const bad_url_cfg: ApiDaemonConfig = .{ .enabled = true, .healthz_url = "file:///etc/passwd", .healthz_timeout_ms = 100, .poll_interval_ms = 25, .restart_cmd_override = "touch " ++ marker };
     try std.testing.expectEqual(RestartStatus.healthcheck_failed, restartAndVerify(gpa, io, bad_url_cfg));
     try std.testing.expect(!restartBestEffort(gpa, io, bad_url_cfg));
     try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, marker, .{}));
 
-    const bad_url_uninstalled: ApiDaemonConfig = .{
-        .enabled = true,
-        .service_label = "com.rararulab.kobo-nonexistent-test",
-        .healthz_url = "file:///etc/passwd",
-        .healthz_timeout_ms = 100,
-        .poll_interval_ms = 25,
-    };
+    const bad_url_uninstalled: ApiDaemonConfig = .{ .enabled = true, .service_label = "com.rararulab.kobo-nonexistent-test", .healthz_url = "file:///etc/passwd", .healthz_timeout_ms = 100, .poll_interval_ms = 25 };
     try std.testing.expectEqual(RestartStatus.healthcheck_failed, restartAndVerify(gpa, io, bad_url_uninstalled));
-    try std.testing.expectEqual(RestartStatus.restart_failed, restartAndVerify(gpa, io, .{
-        .enabled = true,
-        .restart_cmd_override = "",
-    }));
-    try std.testing.expectEqual(RestartStatus.restart_failed, restartAndVerify(gpa, io, .{
-        .enabled = true,
-        .restart_cmd_override = "  \t ",
-    }));
+    try std.testing.expectEqual(RestartStatus.restart_failed, restartAndVerify(gpa, io, .{ .enabled = true, .restart_cmd_override = "" }));
+    try std.testing.expectEqual(RestartStatus.restart_failed, restartAndVerify(gpa, io, .{ .enabled = true, .restart_cmd_override = "  \t " }));
 }

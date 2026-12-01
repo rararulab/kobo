@@ -150,6 +150,7 @@ fn promoteAndVerifyLive(
     next_path: []const u8,
 ) !UpgradeOutcome {
     limits.assert(daemon_io.validateConfig(opts.api_daemon) == null);
+    errdefer Io.Dir.cwd().deleteFile(io, next_path) catch {};
     const had_prev_live = try pathExistsStrict(io, live_path);
     if (had_prev_live and !snapshotExecutableAtomic(gpa, io, live_path, prev_path)) {
         _ = m.step(.canary_fail);
