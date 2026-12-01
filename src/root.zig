@@ -72,12 +72,14 @@ test {
     _ = runtime.driver;
     _ = runtime.bootstrap_io;
     _ = runtime.daemon_io;
+    _ = @import("runtime/daemon_io_test.zig");
     _ = runtime.self_upgrade_io;
     _ = @import("runtime/self_upgrade_test.zig");
     _ = runtime.lifecycle;
     _ = runtime.pool;
     _ = interface.args;
     _ = interface.cli;
+    _ = @import("interface/cli_test.zig");
     _ = interface.http_server;
     _ = interface.mcp;
     _ = @import("sim_test.zig");

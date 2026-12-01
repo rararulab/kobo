@@ -163,10 +163,12 @@ test "lifecycle services are split into focused modules with ample arch-lint lin
 
     const lifecycle_lines = countSourceLines(@embedFile("lifecycle.zig"));
     const upgrade_lines = countSourceLines(@embedFile("self_upgrade_io.zig"));
+    const daemon_lines = countSourceLines(@embedFile("daemon_io.zig"));
     const bootstrap_lines = countSourceLines(@embedFile("bootstrap_io.zig"));
 
     try std.testing.expect(lifecycle_lines <= 300);
     try std.testing.expect(upgrade_lines <= 350);
+    try std.testing.expect(daemon_lines <= 450);
     try std.testing.expect(bootstrap_lines <= 250);
 }
 

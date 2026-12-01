@@ -3,6 +3,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const self_upgrade_io = @import("self_upgrade_io.zig");
 const daemon_io = @import("daemon_io.zig");
+const MockHealthServer = @import("daemon_io_test.zig").MockHealthServer;
 
 fn readFileAlloc(gpa: Allocator, io: Io, path: []const u8, max_bytes: usize) ![]u8 {
     var file = try Io.Dir.cwd().openFile(io, path, .{});
@@ -109,7 +110,7 @@ test "self_upgrade_io restarts API daemon on healthy healthz and rolls back kobo
     defer gpa.free(restart_cmd);
 
     // 1. Healthy restart: swaps kobo.live -> v2, runs restart hook once, verifies HTTP 200 /healthz.
-    var ok_srv: daemon_io.MockHealthServer = undefined;
+    var ok_srv: MockHealthServer = undefined;
     try ok_srv.init(io, .ok, "{\"status\":\"ok\"}");
     defer ok_srv.stop(io);
 
@@ -142,7 +143,7 @@ test "self_upgrade_io restarts API daemon on healthy healthz and rolls back kobo
 
     // 2. Unhealthy /healthz (503): swaps v3, restarts (2nd call), fails healthz, rolls back kobo.live -> v2,
     //    and restarts again (3rd call) while preserving last_good_sha == "sha-v2".
-    var bad_srv: daemon_io.MockHealthServer = undefined;
+    var bad_srv: MockHealthServer = undefined;
     try bad_srv.init(io, .service_unavailable, "{\"status\":\"unhealthy\"}");
     defer bad_srv.stop(io);
 
@@ -233,7 +234,7 @@ test "self_upgrade_io initial install healthcheck failure removes kobo.live with
     try Io.Dir.cwd().createDirPath(io, bin_dir);
     try Io.Dir.cwd().createDirPath(io, repo_dir);
 
-    var bad_srv: daemon_io.MockHealthServer = undefined;
+    var bad_srv: MockHealthServer = undefined;
     try bad_srv.init(io, .service_unavailable, "{\"status\":\"unhealthy\"}");
     defer bad_srv.stop(io);
 
