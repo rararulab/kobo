@@ -403,13 +403,14 @@ test "tools/self_upgrade.sh sanitizes flag-like env vars and rejects invalid arg
         else => 255,
     });
 
-    // Non-ASCII labels must be rejected consistently with daemon_io.isValidServiceLabel even under UTF-8 locales.
+    // Non-ASCII and raw non-UTF-8 bytes must be rejected without silent truncation under UTF-8 locales.
     var utf8_env = std.process.Environ.Map.init(gpa);
     defer utf8_env.deinit();
     try utf8_env.put("PATH", "/usr/bin:/bin");
     try utf8_env.put("LC_ALL", "en_US.UTF-8");
     try utf8_env.put("KOBO_BIN", stub_path);
     try utf8_env.put("KOBO_API_SERVICE", "com.example.\xc3\xa9");
+    try utf8_env.put("KOBO_API_HEALTHZ_URL", "http://127.0.0.1:8787/\x80");
     const non_ascii_env_res = try std.process.run(gpa, io, .{
         .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--state-dir", base },
         .environ_map = &utf8_env,
@@ -421,17 +422,25 @@ test "tools/self_upgrade.sh sanitizes flag-like env vars and rejects invalid arg
         else => 255,
     });
     try std.testing.expect(std.mem.indexOf(u8, non_ascii_env_res.stdout, "--api-service com.rararulab.kobo-api") != null);
+    try std.testing.expect(std.mem.indexOf(u8, non_ascii_env_res.stdout, "--healthz-url http://127.0.0.1:8787/healthz") != null);
 
-    const non_ascii_cli = try std.process.run(gpa, io, .{
-        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--api-service", "com.example.\xc3\xa9" },
-        .environ_map = &utf8_env,
-    });
-    defer gpa.free(non_ascii_cli.stdout);
-    defer gpa.free(non_ascii_cli.stderr);
-    try std.testing.expectEqual(@as(u8, 2), switch (non_ascii_cli.term) {
-        .exited => |c| c,
-        else => 255,
-    });
+    const utf8_reject_cases = [_][2][]const u8{
+        .{ "--api-service", "com.example.\xc3\xa9" },
+        .{ "--api-service", "\x0bcom.example.api" },
+        .{ "--healthz-url", "http://127.0.0.1:8787/\x80" },
+    };
+    for (utf8_reject_cases) |case_pair| {
+        const res = try std.process.run(gpa, io, .{
+            .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", case_pair[0], case_pair[1] },
+            .environ_map = &utf8_env,
+        });
+        defer gpa.free(res.stdout);
+        defer gpa.free(res.stderr);
+        try std.testing.expectEqual(@as(u8, 2), switch (res.term) {
+            .exited => |c| c,
+            else => 255,
+        });
+    }
 
     const bad_url = try std.process.run(gpa, io, .{
         .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--healthz-url", "file:///etc/passwd" },

@@ -12,7 +12,14 @@ DEFAULT_API_SERVICE="com.rararulab.kobo-api"
 DEFAULT_HEALTHZ_URL="http://127.0.0.1:8787/healthz"
 
 trim_ws() {
-  printf '%s' "$1" | tr '\r\n' '  ' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+  # Trim only ASCII SP/HT/CR/LF under LC_ALL=C so raw non-UTF-8 bytes never trigger
+  # locale errors or silent pipeline truncation, matching ArgView.cleanValue.
+  LC_ALL=C _TRIM_IN="$1" awk 'BEGIN {
+    s = ENVIRON["_TRIM_IN"]
+    sub(/^[ \t\r\n]+/, "", s)
+    sub(/[ \t\r\n]+$/, "", s)
+    printf "%s", s
+  }'
 }
 
 is_valid_service_label() {
@@ -41,6 +48,32 @@ is_valid_port() {
   [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
 
+is_valid_host() {
+  [ -n "$1" ] || return 1
+  _host_rest="${1#?}"
+  _host_first="${1%"$_host_rest"}"
+  case "$(printf '%s' "$_host_first" | LC_ALL=C tr -d 'A-Za-z0-9'; printf x)" in
+    x) ;;
+    *) return 1 ;;
+  esac
+  case "$(printf '%s' "$1" | LC_ALL=C tr -d 'A-Za-z0-9.-'; printf x)" in
+    x) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_valid_ipv6_literal() {
+  [ -n "$1" ] || return 1
+  case "$1" in
+    *:*) ;;
+    *) return 1 ;;
+  esac
+  case "$(printf '%s' "$1" | LC_ALL=C tr -d '0-9A-Fa-f:.'; printf x)" in
+    x) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 is_valid_healthz_url() {
   [ -n "$1" ] || return 1
   case "$(printf '%s' "$1" | LC_ALL=C tr -d '\041-\176'; printf x)" in
@@ -64,11 +97,7 @@ is_valid_healthz_url() {
       esac
       _url_host="${_url_inner%%\]*}"
       _url_after="${_url_inner#*\]}"
-      case "$_url_host" in
-        ""|*[!0-9A-Fa-f:.]*) return 1 ;;
-        *:*) ;;
-        *) return 1 ;;
-      esac
+      is_valid_ipv6_literal "$_url_host" || return 1
       case "$_url_after" in
         "") return 0 ;;
         :*) is_valid_port "${_url_after#:}" ;;
@@ -78,22 +107,11 @@ is_valid_healthz_url() {
     *:*)
       _url_host="${_url_auth%%:*}"
       _url_port="${_url_auth#*:}"
-      case "$_url_host" in
-        [A-Za-z0-9]*) ;;
-        *) return 1 ;;
-      esac
-      case "$_url_host" in
-        *[!A-Za-z0-9.-]*) return 1 ;;
-      esac
-      is_valid_port "$_url_port"
+      is_valid_host "$_url_host" && is_valid_port "$_url_port"
       ;;
-    [A-Za-z0-9]*)
-      case "$_url_auth" in
-        *[!A-Za-z0-9.-]*) return 1 ;;
-      esac
-      return 0
+    *)
+      is_valid_host "$_url_auth"
       ;;
-    *) return 1 ;;
   esac
 }
 
@@ -135,8 +153,9 @@ require_arg() {
   esac
   case "$2" in
     --candidate-ref)
-      case "$trimmed" in
-        -*|*[[:space:]]*)
+      case "$(printf '%s' "$trimmed" | LC_ALL=C tr -cd '\001-\040\177'; printf x)" in
+        x) ;;
+        *)
           echo "[self-upgrade] Invalid value for option: $2" >&2
           exit 2
           ;;
