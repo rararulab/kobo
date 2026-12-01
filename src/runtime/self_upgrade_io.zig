@@ -283,7 +283,11 @@ fn makeUpgradeOutcome(
 fn copyExecutable(gpa: Allocator, io: Io, src: []const u8, dst: []const u8) bool {
     limits.assert(src.len > 0);
     limits.assert(dst.len > 0);
-    const res = std.process.run(gpa, io, .{ .argv = &.{ "/bin/cp", "-f", "--", src, dst } }) catch {
+    const res = std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/cp", "-f", "--", src, dst },
+        .stdout_limit = .limited(limits.max_subprocess_output_bytes),
+        .stderr_limit = .limited(limits.max_subprocess_output_bytes),
+    }) catch {
         return false;
     };
     defer gpa.free(res.stdout);
@@ -294,7 +298,11 @@ fn copyExecutable(gpa: Allocator, io: Io, src: []const u8, dst: []const u8) bool
     };
     if (!ok) return false;
     // Place `--` before the mode operand for POSIX/BSD chmod compatibility on macOS and Linux.
-    const ch = std.process.run(gpa, io, .{ .argv = &.{ "/bin/chmod", "--", "+x", dst } }) catch {
+    const ch = std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/chmod", "--", "+x", dst },
+        .stdout_limit = .limited(limits.max_subprocess_output_bytes),
+        .stderr_limit = .limited(limits.max_subprocess_output_bytes),
+    }) catch {
         return false;
     };
     defer gpa.free(ch.stdout);
