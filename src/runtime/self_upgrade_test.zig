@@ -391,4 +391,26 @@ test "tools/self_upgrade.sh sanitizes flag-like env vars and rejects invalid arg
         .exited => |c| c,
         else => 255,
     });
+
+    const bad_svc = try std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--api-service", "com.evil/api" },
+        .environ_map = &env_map,
+    });
+    defer gpa.free(bad_svc.stdout);
+    defer gpa.free(bad_svc.stderr);
+    try std.testing.expectEqual(@as(u8, 2), switch (bad_svc.term) {
+        .exited => |c| c,
+        else => 255,
+    });
+
+    const bad_url = try std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--healthz-url", "file:///etc/passwd" },
+        .environ_map = &env_map,
+    });
+    defer gpa.free(bad_url.stdout);
+    defer gpa.free(bad_url.stderr);
+    try std.testing.expectEqual(@as(u8, 2), switch (bad_url.term) {
+        .exited => |c| c,
+        else => 255,
+    });
 }

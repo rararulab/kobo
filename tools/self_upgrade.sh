@@ -15,18 +15,44 @@ trim_ws() {
   printf '%s' "$1" | tr '\r\n' '  ' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
 
-sanitize_env_or_default() {
-  trimmed="$(trim_ws "$1")"
-  case "$trimmed" in
-    ""|-*) printf '%s' "$2" ;;
-    *) printf '%s' "$trimmed" ;;
+is_valid_service_label() {
+  case "$1" in
+    ""|-*|*[!A-Za-z0-9._-]*) return 1 ;;
+    *) return 0 ;;
   esac
+}
+
+is_valid_healthz_url() {
+  case "$1" in
+    *[[:space:]]*) return 1 ;;
+    http:///*|https:///*) return 1 ;;
+    http://?*|https://?*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+sanitize_service_env() {
+  trimmed="$(trim_ws "$1")"
+  if is_valid_service_label "$trimmed"; then
+    printf '%s' "$trimmed"
+  else
+    printf '%s' "$2"
+  fi
+}
+
+sanitize_url_env() {
+  trimmed="$(trim_ws "$1")"
+  if is_valid_healthz_url "$trimmed"; then
+    printf '%s' "$trimmed"
+  else
+    printf '%s' "$2"
+  fi
 }
 
 STATE_DIR=".factory"
 CANDIDATE_REF=""
-API_SERVICE="$(sanitize_env_or_default "${KOBO_API_SERVICE:-}" "$DEFAULT_API_SERVICE")"
-HEALTHZ_URL="$(sanitize_env_or_default "${KOBO_API_HEALTHZ_URL:-}" "$DEFAULT_HEALTHZ_URL")"
+API_SERVICE="$(sanitize_service_env "${KOBO_API_SERVICE:-}" "$DEFAULT_API_SERVICE")"
+HEALTHZ_URL="$(sanitize_url_env "${KOBO_API_HEALTHZ_URL:-}" "$DEFAULT_HEALTHZ_URL")"
 NO_API_RESTART=0
 
 require_arg() {
@@ -41,14 +67,28 @@ require_arg() {
       exit 2
       ;;
   esac
-  if [ "$2" = "--candidate-ref" ] || [ "$2" = "--api-service" ] || [ "$2" = "--healthz-url" ]; then
-    case "$trimmed" in
-      -*)
-        echo "[self-upgrade] Invalid flag-like value for option: $2" >&2
+  case "$2" in
+    --candidate-ref)
+      case "$trimmed" in
+        -*|*[[:space:]]*)
+          echo "[self-upgrade] Invalid value for option: $2" >&2
+          exit 2
+          ;;
+      esac
+      ;;
+    --api-service)
+      if ! is_valid_service_label "$trimmed"; then
+        echo "[self-upgrade] Invalid service label for option: $2" >&2
         exit 2
-        ;;
-    esac
-  fi
+      fi
+      ;;
+    --healthz-url)
+      if ! is_valid_healthz_url "$trimmed"; then
+        echo "[self-upgrade] Invalid healthz URL for option: $2" >&2
+        exit 2
+      fi
+      ;;
+  esac
 }
 
 while [ $# -gt 0 ]; do

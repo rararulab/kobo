@@ -28,16 +28,16 @@ pub const ArgView = struct {
         return self.str(flag) orelse default;
     }
 
-    /// Trims ASCII whitespace and rejects empty or flag-like (`--*`) values.
+    /// Trims ASCII whitespace and rejects empty or flag-like (`-*`) values.
     pub fn cleanValue(raw: ?[]const u8) ?[]const u8 {
         const val = raw orelse return null;
         const trimmed = std.mem.trim(u8, val, " \t\r\n");
-        if (trimmed.len == 0 or std.mem.startsWith(u8, trimmed, "--")) return null;
+        if (trimmed.len == 0 or trimmed[0] == '-') return null;
         return trimmed;
     }
 
     /// Resolves a CLI flag value with fallback to an environment variable,
-    /// trimming ASCII whitespace and rejecting empty or flag-like (`--*`) values.
+    /// trimming ASCII whitespace and rejecting empty or flag-like (`-*`) values.
     pub fn flagOrEnv(
         self: ArgView,
         flag: []const u8,
@@ -47,6 +47,25 @@ pub const ArgView = struct {
         if (cleanValue(self.str(flag))) |val| return val;
         const map = env orelse return null;
         return cleanValue(map.get(env_key));
+    }
+
+    /// Resolves a CLI flag value with fallback to an environment variable,
+    /// enforcing `validFn` on both sources.
+    pub fn flagOrEnvValidated(
+        self: ArgView,
+        flag: []const u8,
+        env: ?*const std.process.Environ.Map,
+        env_key: []const u8,
+        comptime validFn: fn ([]const u8) bool,
+    ) ?[]const u8 {
+        if (cleanValue(self.str(flag))) |val| {
+            if (validFn(val)) return val;
+        }
+        const map = env orelse return null;
+        if (cleanValue(map.get(env_key))) |val| {
+            if (validFn(val)) return val;
+        }
+        return null;
     }
 
     pub fn int(self: ArgView, comptime T: type, flag: []const u8) ?T {
@@ -94,6 +113,7 @@ test "ArgView extracts flags and positionals cleanly" {
     try std.testing.expect(ArgView.cleanValue(null) == null);
     try std.testing.expect(ArgView.cleanValue("   \t ") == null);
     try std.testing.expect(ArgView.cleanValue("--no-api-restart") == null);
+    try std.testing.expect(ArgView.cleanValue("-k") == null);
 
     var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
@@ -103,4 +123,10 @@ test "ArgView extracts flags and positionals cleanly" {
     try std.testing.expectEqualStrings("env-svc", fallback.flagOrEnv("--svc", &env, "TEST_SVC").?);
     try std.testing.expect(fallback.flagOrEnv("--svc", &env, "TEST_BAD") == null);
     try std.testing.expectEqualStrings("cli-svc", ArgView.init(&.{ "--svc", " cli-svc " }).flagOrEnv("--svc", &env, "TEST_SVC").?);
+    const noSlash = struct {
+        fn ok(v: []const u8) bool {
+            return std.mem.indexOfScalar(u8, v, '/') == null;
+        }
+    }.ok;
+    try std.testing.expectEqualStrings("env-svc", ArgView.init(&.{ "--svc", "bad/svc" }).flagOrEnvValidated("--svc", &env, "TEST_SVC", noSlash).?);
 }

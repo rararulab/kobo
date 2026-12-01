@@ -276,10 +276,10 @@ fn parseApiDaemonConfig(ctx: *const Context, argv: args_mod.ArgView) lifecycle.A
     var api_daemon: lifecycle.ApiDaemonConfig = .{
         .enabled = !argv.has("--no-api-restart"),
     };
-    if (argv.flagOrEnv("--api-service", ctx.env, "KOBO_API_SERVICE")) |svc| {
+    if (argv.flagOrEnvValidated("--api-service", ctx.env, "KOBO_API_SERVICE", lifecycle.isValidServiceLabel)) |svc| {
         api_daemon.service_label = svc;
     }
-    if (argv.flagOrEnv("--healthz-url", ctx.env, "KOBO_API_HEALTHZ_URL")) |url| {
+    if (argv.flagOrEnvValidated("--healthz-url", ctx.env, "KOBO_API_HEALTHZ_URL", lifecycle.isValidHealthzUrl)) |url| {
         api_daemon.healthz_url = url;
     }
     return api_daemon;
@@ -589,4 +589,8 @@ test "parseApiDaemonConfig resolves CLI flags, env fallback, whitespace, and --n
     try std.testing.expect(from_cli.enabled);
     try std.testing.expectEqualStrings("com.example.cli-api", from_cli.service_label);
     try std.testing.expectEqualStrings("http://127.0.0.1:8888/healthz", from_cli.healthz_url);
+
+    const invalid = parseApiDaemonConfig(&ctx, args_mod.ArgView.init(&.{ "--api-service", "bad/label", "--healthz-url", "file:///etc/passwd" }));
+    try std.testing.expectEqualStrings("com.example.env-api", invalid.service_label);
+    try std.testing.expectEqualStrings("http://127.0.0.1:9999/healthz", invalid.healthz_url);
 }

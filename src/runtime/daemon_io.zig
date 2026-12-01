@@ -40,7 +40,7 @@ pub const ApiDaemonConfig = struct {
 pub fn formatLaunchdTarget(buf: []u8, uid: []const u8, label: []const u8) ![]const u8 {
     limits.assert(uid.len > 0);
     limits.assert(isAsciiDigits(uid));
-    limits.assert(label.len > 0);
+    limits.assert(isValidServiceLabel(label));
     return std.fmt.bufPrint(buf, "gui/{s}/{s}", .{ uid, label });
 }
 
@@ -81,6 +81,32 @@ pub fn isAsciiDigits(raw: []const u8) bool {
     if (raw.len == 0) return false;
     for (raw) |ch| {
         if (ch < '0' or ch > '9') return false;
+    }
+    return true;
+}
+
+pub fn isValidServiceLabel(label: []const u8) bool {
+    if (label.len == 0 or label[0] == '-') return false;
+    for (label) |ch| {
+        const ok = (ch >= 'a' and ch <= 'z') or
+            (ch >= 'A' and ch <= 'Z') or
+            (ch >= '0' and ch <= '9') or
+            ch == '.' or ch == '_' or ch == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+pub fn isValidHealthzUrl(url: []const u8) bool {
+    const rest = if (std.mem.startsWith(u8, url, "http://"))
+        url["http://".len..]
+    else if (std.mem.startsWith(u8, url, "https://"))
+        url["https://".len..]
+    else
+        return false;
+    if (rest.len == 0 or rest[0] == '/') return false;
+    for (url) |ch| {
+        if (ch <= ' ' or ch == 0x7f) return false;
     }
     return true;
 }
@@ -153,6 +179,7 @@ pub fn waitForHealthz(
 }
 
 fn probeHealthzOnce(gpa: Allocator, io: Io, url: []const u8) bool {
+    if (!isValidHealthzUrl(url)) return false;
     const res = std.process.run(gpa, io, .{
         .argv = &.{
             "curl",
@@ -161,6 +188,8 @@ fn probeHealthzOnce(gpa: Allocator, io: Io, url: []const u8) bool {
             "/dev/null",
             "-w",
             "%{http_code}",
+            "--proto",
+            "=http,https",
             "--noproxy",
             "*",
             "--connect-timeout",
@@ -189,6 +218,7 @@ fn resolveInstalledLaunchdTarget(
     buf: []u8,
 ) ?[]const u8 {
     limits.assert(label.len > 0);
+    if (!isValidServiceLabel(label)) return null;
     const uid = resolveCurrentUid(gpa, io) orelse return null;
     defer gpa.free(uid);
     const target = formatLaunchdTarget(buf, uid, label) catch return null;
@@ -320,6 +350,21 @@ test "daemon_io formats launchd target and validates HTTP 200 status codes" {
     try std.testing.expect(isAsciiDigits("501"));
     try std.testing.expect(!isAsciiDigits(""));
     try std.testing.expect(!isAsciiDigits("501a"));
+
+    try std.testing.expect(isValidServiceLabel("com.rararulab.kobo-api"));
+    try std.testing.expect(isValidServiceLabel("com.example.kobo_api_2"));
+    try std.testing.expect(!isValidServiceLabel(""));
+    try std.testing.expect(!isValidServiceLabel("-flag"));
+    try std.testing.expect(!isValidServiceLabel("com.example/evil"));
+    try std.testing.expect(!isValidServiceLabel("com.example api"));
+
+    try std.testing.expect(isValidHealthzUrl("http://127.0.0.1:8787/healthz"));
+    try std.testing.expect(isValidHealthzUrl("https://kobo.crownni.com/healthz"));
+    try std.testing.expect(!isValidHealthzUrl("file:///etc/passwd"));
+    try std.testing.expect(!isValidHealthzUrl("http://"));
+    try std.testing.expect(!isValidHealthzUrl("http:///healthz"));
+    try std.testing.expect(!isValidHealthzUrl("http://127.0.0.1:8787/healthz extra"));
+    try std.testing.expect(!probeHealthzOnce(std.testing.allocator, std.testing.io, "file:///etc/passwd"));
 
     try std.testing.expect(isHttp200Code("200"));
     try std.testing.expect(isHttp200Code(" 200\n"));
