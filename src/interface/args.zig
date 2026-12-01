@@ -37,17 +37,24 @@ pub const ArgView = struct {
         return trimmed;
     }
 
-    /// Strictly validates an explicit CLI flag if present (failing closed on missing,
-    /// empty, flag-like, or invalid values). Returns `null` only when the flag is absent.
+    /// Strictly validates every explicit occurrence of `flag` (failing closed on missing,
+    /// empty, flag-like, or invalid values). Returns the last valid value, or `null` if absent.
     pub fn flagStrict(
         self: ArgView,
         flag: []const u8,
         comptime validFn: fn ([]const u8) bool,
     ) error{InvalidFlagValue}!?[]const u8 {
-        if (!self.has(flag)) return null;
-        const val = cleanValue(self.str(flag)) orelse return error.InvalidFlagValue;
-        if (!validFn(val)) return error.InvalidFlagValue;
-        return val;
+        var resolved: ?[]const u8 = null;
+        var i: usize = 0;
+        while (i < self.items.len) : (i += 1) {
+            if (!std.mem.eql(u8, self.items[i], flag)) continue;
+            if (i + 1 >= self.items.len) return error.InvalidFlagValue;
+            const val = cleanValue(self.items[i + 1]) orelse return error.InvalidFlagValue;
+            if (!validFn(val)) return error.InvalidFlagValue;
+            resolved = val;
+            i += 1;
+        }
+        return resolved;
     }
 
     /// Resolves a CLI flag strictly (failing closed if explicitly passed with an invalid value),
@@ -147,6 +154,9 @@ test "ArgView extracts flags and positionals cleanly" {
     try std.testing.expectEqualStrings("env-svc", (try absent.flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash)).?);
     try std.testing.expect((try absent.flagOrEnvStrict("--svc", &env, "TEST_BAD", noSlash)) == null);
     try std.testing.expectEqualStrings("cli-svc", (try ArgView.init(&.{ "--svc", " cli-svc " }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash)).?);
+    try std.testing.expectEqualStrings("second-svc", (try ArgView.init(&.{ "--svc", "first-svc", "--svc", "second-svc" }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash)).?);
+    try std.testing.expectError(error.InvalidFlagValue, ArgView.init(&.{ "--svc", "first-svc", "--svc", "bad/svc" }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash));
+    try std.testing.expectError(error.InvalidFlagValue, ArgView.init(&.{ "--svc", "first-svc", "--svc" }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash));
     try std.testing.expectError(error.InvalidFlagValue, ArgView.init(&.{ "--svc", "--other" }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash));
     try std.testing.expectError(error.InvalidFlagValue, ArgView.init(&.{"--svc"}).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash));
     try std.testing.expectError(error.InvalidFlagValue, ArgView.init(&.{ "--svc", "bad/svc" }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash));

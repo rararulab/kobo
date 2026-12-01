@@ -425,6 +425,17 @@ test "tools/self_upgrade.sh sanitizes flag-like env vars and rejects invalid arg
         else => 255,
     });
 
+    const empty_ipv6_url = try std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--healthz-url", "http://[]/healthz" },
+        .environ_map = &env_map,
+    });
+    defer gpa.free(empty_ipv6_url.stdout);
+    defer gpa.free(empty_ipv6_url.stderr);
+    try std.testing.expectEqual(@as(u8, 2), switch (empty_ipv6_url.term) {
+        .exited => |c| c,
+        else => 255,
+    });
+
     const bad_state_dir = try std.process.run(gpa, io, .{
         .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--state-dir", "-bad" },
         .environ_map = &env_map,

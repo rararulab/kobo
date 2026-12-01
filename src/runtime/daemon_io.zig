@@ -113,11 +113,16 @@ pub fn isValidHealthzUrl(url: []const u8) bool {
         return false;
     if (rest.len == 0) return false;
     const h0 = rest[0];
-    const valid_host_start = (h0 >= 'a' and h0 <= 'z') or
-        (h0 >= 'A' and h0 <= 'Z') or
-        (h0 >= '0' and h0 <= '9') or
-        h0 == '[';
-    if (!valid_host_start) return false;
+    if (h0 == '[') {
+        const close = std.mem.indexOfScalar(u8, rest, ']') orelse return false;
+        if (close <= 1) return false;
+        if (std.mem.indexOfScalar(u8, rest[1..close], '/') != null) return false;
+    } else {
+        const valid_host_start = (h0 >= 'a' and h0 <= 'z') or
+            (h0 >= 'A' and h0 <= 'Z') or
+            (h0 >= '0' and h0 <= '9');
+        if (!valid_host_start) return false;
+    }
     for (url) |ch| {
         if (ch <= ' ' or ch == 0x7f) return false;
     }
@@ -196,6 +201,7 @@ fn probeHealthzOnce(gpa: Allocator, io: Io, url: []const u8) bool {
     const res = std.process.run(gpa, io, .{
         .argv = &.{
             "curl",
+            "-g",
             "-sS",
             "-o",
             "/dev/null",
@@ -381,6 +387,9 @@ test "daemon_io formats launchd target and validates HTTP 200 status codes" {
     try std.testing.expect(!isValidHealthzUrl("http:///healthz"));
     try std.testing.expect(!isValidHealthzUrl("http://:8787/healthz"));
     try std.testing.expect(!isValidHealthzUrl("http://?foo"));
+    try std.testing.expect(!isValidHealthzUrl("http://[/healthz"));
+    try std.testing.expect(!isValidHealthzUrl("http://[]/healthz"));
+    try std.testing.expect(!isValidHealthzUrl("http://[::1/healthz]"));
     try std.testing.expect(!isValidHealthzUrl("http://127.0.0.1:8787/healthz extra"));
     try std.testing.expect(!probeHealthzOnce(std.testing.allocator, std.testing.io, "file:///etc/passwd"));
 
