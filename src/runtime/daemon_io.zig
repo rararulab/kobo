@@ -161,7 +161,7 @@ fn probeHealthzOnce(gpa: Allocator, io: Io, url: []const u8) bool {
             "-w",
             "%{http_code}",
             "--noproxy",
-            "127.0.0.1,localhost",
+            "*",
             "--connect-timeout",
             "1",
             "--max-time",
@@ -247,8 +247,20 @@ pub const MockHealthServer = struct {
     stop_flag: std.atomic.Value(bool),
     status: std.http.Status,
     body: []const u8,
+    fail_first_n: u32,
+    requests_seen: std.atomic.Value(u32),
 
     pub fn init(self: *MockHealthServer, io: Io, status: std.http.Status, body: []const u8) !void {
+        try self.initWithWarmup(io, status, body, 0);
+    }
+
+    pub fn initWithWarmup(
+        self: *MockHealthServer,
+        io: Io,
+        status: std.http.Status,
+        body: []const u8,
+        fail_first_n: u32,
+    ) !void {
         const addr = try Io.net.IpAddress.parse("127.0.0.1", 0);
         var server = try addr.listen(io, .{ .reuse_address = true });
         errdefer server.deinit(io);
@@ -259,6 +271,8 @@ pub const MockHealthServer = struct {
             .stop_flag = .init(false),
             .status = status,
             .body = body,
+            .fail_first_n = fail_first_n,
+            .requests_seen = .init(0),
         };
         self.thread = try std.Thread.spawn(.{}, serveMockLoop, .{ self, io });
     }
@@ -287,8 +301,10 @@ fn serveMockLoop(self: *MockHealthServer, io: Io) void {
         var writer = stream.writer(io, &out_buf);
         var srv = std.http.Server.init(&reader.interface, &writer.interface);
         var req = srv.receiveHead() catch continue;
+        const seen = self.requests_seen.fetchAdd(1, .acq_rel);
+        const resp_status: std.http.Status = if (seen < self.fail_first_n) .service_unavailable else self.status;
         req.respond(self.body, .{
-            .status = self.status,
+            .status = resp_status,
             .keep_alive = false,
             .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
         }) catch {};
@@ -364,4 +380,22 @@ test "daemon_io restartAndVerify detects healthy 200, unhealthy 503, and restart
 
     const disabled = restartAndVerify(gpa, io, .{ .enabled = false });
     try std.testing.expectEqual(RestartStatus.not_installed, disabled);
+
+    // Delayed startup: 2 transient 503 responses followed by HTTP 200 must succeed via polling.
+    var warmup_srv: MockHealthServer = undefined;
+    try warmup_srv.initWithWarmup(io, .ok, "{\"status\":\"ok\"}", 2);
+    defer warmup_srv.stop(io);
+
+    const warmup_url = try std.fmt.allocPrint(gpa, "http://127.0.0.1:{d}/healthz", .{warmup_srv.port});
+    defer gpa.free(warmup_url);
+
+    const warmup_status = restartAndVerify(gpa, io, .{
+        .enabled = true,
+        .healthz_url = warmup_url,
+        .healthz_timeout_ms = 2_000,
+        .poll_interval_ms = 25,
+        .restart_cmd_override = "true",
+    });
+    try std.testing.expectEqual(RestartStatus.restarted_healthy, warmup_status);
+    try std.testing.expect(warmup_srv.requests_seen.load(.acquire) >= 3);
 }

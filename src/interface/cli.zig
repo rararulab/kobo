@@ -257,7 +257,13 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         if (argv.has("--self-upgrade") and !main_ci_red) {
             var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir });
             defer up.deinit(ctx.gpa);
-            try ctx.out.print("  self-upgrade: promoted={s} rolled_back={s} frozen={s} ({s})\n", .{ if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", up.note });
+            try ctx.out.print("  self-upgrade: promoted={s} rolled_back={s} frozen={s} api_daemon={s} ({s})\n", .{
+                if (up.promoted) "true" else "false",
+                if (up.rolled_back) "true" else "false",
+                if (up.frozen) "true" else "false",
+                @tagName(up.api_daemon_status),
+                up.note,
+            });
             if (up.frozen) break;
         }
     }

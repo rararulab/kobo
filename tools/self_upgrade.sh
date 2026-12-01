@@ -15,18 +15,18 @@ HEALTHZ_URL="${KOBO_API_HEALTHZ_URL:-http://127.0.0.1:8787/healthz}"
 NO_API_RESTART=0
 
 require_arg() {
-  if [ "$1" -lt 2 ]; then
-    echo "[self-upgrade] Missing value for option: $2" >&2
+  if [ "$1" -lt 2 ] || [ -z "${3:-}" ]; then
+    echo "[self-upgrade] Missing or empty value for option: $2" >&2
     exit 2
   fi
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --state-dir) require_arg "$#" "$1"; STATE_DIR="$2"; shift 2 ;;
-    --candidate-ref) require_arg "$#" "$1"; CANDIDATE_REF="$2"; shift 2 ;;
-    --api-service) require_arg "$#" "$1"; API_SERVICE="$2"; shift 2 ;;
-    --healthz-url) require_arg "$#" "$1"; HEALTHZ_URL="$2"; shift 2 ;;
+    --state-dir) require_arg "$#" "$1" "${2:-}"; STATE_DIR="$2"; shift 2 ;;
+    --candidate-ref) require_arg "$#" "$1" "${2:-}"; CANDIDATE_REF="$2"; shift 2 ;;
+    --api-service) require_arg "$#" "$1" "${2:-}"; API_SERVICE="$2"; shift 2 ;;
+    --healthz-url) require_arg "$#" "$1" "${2:-}"; HEALTHZ_URL="$2"; shift 2 ;;
     --no-api-restart) NO_API_RESTART=1; shift 1 ;;
     *) shift ;;
   esac
@@ -44,9 +44,14 @@ fi
 
 echo "[self-upgrade] Running A/B dual-slot binary canary promotion (+ macOS kobo-api restart/healthcheck)..."
 if [ "$NO_API_RESTART" -eq 1 ]; then
-  "$KOBO_BIN" --state-dir "$STATE_DIR" self-upgrade --run --no-api-restart
+  UPGRADE_OUT="$("$KOBO_BIN" --state-dir "$STATE_DIR" self-upgrade --run --no-api-restart)"
 else
-  "$KOBO_BIN" --state-dir "$STATE_DIR" self-upgrade --run \
+  UPGRADE_OUT="$("$KOBO_BIN" --state-dir "$STATE_DIR" self-upgrade --run \
     --api-service "$API_SERVICE" \
-    --healthz-url "$HEALTHZ_URL"
+    --healthz-url "$HEALTHZ_URL")"
 fi
+printf '%s\n' "$UPGRADE_OUT"
+case "$UPGRADE_OUT" in
+  *"promoted=true"*) exit 0 ;;
+  *) exit 1 ;;
+esac
