@@ -417,6 +417,7 @@ test "daemon_io formats launchd target and validates HTTP 200 status codes" {
     try std.testing.expect(!isValidServiceLabel("-flag"));
     try std.testing.expect(!isValidServiceLabel("com.example/evil"));
     try std.testing.expect(!isValidServiceLabel("com.example api"));
+    try std.testing.expect(!isValidServiceLabel("com.example.\xc3\xa9"));
     const overlong_label = "a" ** (max_service_label_len + 1);
     try std.testing.expect(!isValidServiceLabel(overlong_label));
 

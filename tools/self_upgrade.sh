@@ -16,30 +16,38 @@ trim_ws() {
 }
 
 is_valid_service_label() {
+  [ -n "$1" ] || return 1
+  case "$(printf '%s' "$1" | LC_ALL=C tr -d 'A-Za-z0-9._-'; printf x)" in
+    x) ;;
+    *) return 1 ;;
+  esac
   [ "${#1}" -le 128 ] || return 1
   case "$1" in
-    ""|-*|*[!A-Za-z0-9._-]*) return 1 ;;
+    -*) return 1 ;;
     *) return 0 ;;
   esac
 }
 
 is_valid_port() {
+  [ -n "$1" ] || return 1
+  case "$(printf '%s' "$1" | LC_ALL=C tr -d '0-9'; printf x)" in
+    x) ;;
+    *) return 1 ;;
+  esac
   case "$1" in
-    ""|0*|*[!0-9]*) return 1 ;;
+    0*) return 1 ;;
   esac
   [ "${#1}" -le 5 ] || return 1
   [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
 
 is_valid_healthz_url() {
-  [ "${#1}" -le 2048 ] || return 1
-  case "$1" in
-    *[[:space:]]*|*[[:cntrl:]]*) return 1 ;;
-  esac
-  case "$(printf '%s' "$1" | LC_ALL=C tr -d '\041-\176')" in
-    "") ;;
+  [ -n "$1" ] || return 1
+  case "$(printf '%s' "$1" | LC_ALL=C tr -d '\041-\176'; printf x)" in
+    x) ;;
     *) return 1 ;;
   esac
+  [ "${#1}" -le 2048 ] || return 1
   case "$1" in
     http://*) _url_rest="${1#http://}" ;;
     https://*) _url_rest="${1#https://}" ;;
