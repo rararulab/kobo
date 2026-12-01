@@ -150,7 +150,7 @@ fn promoteAndVerifyLive(
     next_path: []const u8,
 ) !UpgradeOutcome {
     limits.assert(daemon_io.validateConfig(opts.api_daemon) == null);
-    const had_prev_live = pathExists(io, live_path);
+    const had_prev_live = try pathExistsStrict(io, live_path);
     if (had_prev_live and !snapshotExecutableAtomic(gpa, io, live_path, prev_path)) {
         _ = m.step(.canary_fail);
         return recordUpgradeFailure(gpa, io, m, .{
@@ -213,8 +213,11 @@ fn rollbackLiveBinary(
     return true;
 }
 
-fn pathExists(io: Io, path: []const u8) bool {
-    Io.Dir.cwd().access(io, path, .{}) catch return false;
+fn pathExistsStrict(io: Io, path: []const u8) !bool {
+    Io.Dir.cwd().access(io, path, .{}) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
     return true;
 }
 
