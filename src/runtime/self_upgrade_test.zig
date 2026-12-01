@@ -436,6 +436,29 @@ test "tools/self_upgrade.sh sanitizes flag-like env vars and rejects invalid arg
         else => 255,
     });
 
+    const bad_ipv6_suffix = try std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--healthz-url", "http://[::1]garbage/healthz" },
+        .environ_map = &env_map,
+    });
+    defer gpa.free(bad_ipv6_suffix.stdout);
+    defer gpa.free(bad_ipv6_suffix.stderr);
+    try std.testing.expectEqual(@as(u8, 2), switch (bad_ipv6_suffix.term) {
+        .exited => |c| c,
+        else => 255,
+    });
+
+    const valid_ipv6_bracket_query = try std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--state-dir", base, "--healthz-url", "http://[::1]:8787/healthz?x=[1]" },
+        .environ_map = &env_map,
+    });
+    defer gpa.free(valid_ipv6_bracket_query.stdout);
+    defer gpa.free(valid_ipv6_bracket_query.stderr);
+    try std.testing.expectEqual(@as(u8, 0), switch (valid_ipv6_bracket_query.term) {
+        .exited => |c| c,
+        else => 255,
+    });
+    try std.testing.expect(std.mem.indexOf(u8, valid_ipv6_bracket_query.stdout, "--healthz-url http://[::1]:8787/healthz?x=[1]") != null);
+
     const bad_state_dir = try std.process.run(gpa, io, .{
         .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--state-dir", "-bad" },
         .environ_map = &env_map,

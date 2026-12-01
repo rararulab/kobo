@@ -116,7 +116,17 @@ pub fn isValidHealthzUrl(url: []const u8) bool {
     if (h0 == '[') {
         const close = std.mem.indexOfScalar(u8, rest, ']') orelse return false;
         if (close <= 1) return false;
-        if (std.mem.indexOfScalar(u8, rest[1..close], '/') != null) return false;
+        for (rest[1..close]) |ch| {
+            const ipv6_ok = (ch >= '0' and ch <= '9') or
+                (ch >= 'a' and ch <= 'f') or
+                (ch >= 'A' and ch <= 'F') or
+                ch == ':' or ch == '.';
+            if (!ipv6_ok) return false;
+        }
+        if (close + 1 < rest.len) {
+            const next = rest[close + 1];
+            if (next != ':' and next != '/' and next != '?' and next != '#') return false;
+        }
     } else {
         const valid_host_start = (h0 >= 'a' and h0 <= 'z') or
             (h0 >= 'A' and h0 <= 'Z') or
@@ -382,6 +392,7 @@ test "daemon_io formats launchd target and validates HTTP 200 status codes" {
     try std.testing.expect(isValidHealthzUrl("http://127.0.0.1:8787/healthz"));
     try std.testing.expect(isValidHealthzUrl("https://kobo.crownni.com/healthz"));
     try std.testing.expect(isValidHealthzUrl("http://[::1]:8787/healthz"));
+    try std.testing.expect(isValidHealthzUrl("http://[::1]:8787/healthz?x=[1]"));
     try std.testing.expect(!isValidHealthzUrl("file:///etc/passwd"));
     try std.testing.expect(!isValidHealthzUrl("http://"));
     try std.testing.expect(!isValidHealthzUrl("http:///healthz"));
@@ -390,6 +401,8 @@ test "daemon_io formats launchd target and validates HTTP 200 status codes" {
     try std.testing.expect(!isValidHealthzUrl("http://[/healthz"));
     try std.testing.expect(!isValidHealthzUrl("http://[]/healthz"));
     try std.testing.expect(!isValidHealthzUrl("http://[::1/healthz]"));
+    try std.testing.expect(!isValidHealthzUrl("http://[not-ipv6]/healthz"));
+    try std.testing.expect(!isValidHealthzUrl("http://[::1]garbage/healthz"));
     try std.testing.expect(!isValidHealthzUrl("http://127.0.0.1:8787/healthz extra"));
     try std.testing.expect(!probeHealthzOnce(std.testing.allocator, std.testing.io, "file:///etc/passwd"));
 

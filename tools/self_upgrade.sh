@@ -27,8 +27,28 @@ is_valid_healthz_url() {
   [ "${#1}" -le 2048 ] || return 1
   case "$1" in
     *[[:space:]]*|*[[:cntrl:]]*) return 1 ;;
-    http://\[*/*\]*|https://\[*/*\]*) return 1 ;;
-    http://[A-Za-z0-9]*|https://[A-Za-z0-9]*|http://\[?*\]*|https://\[?*\]*) return 0 ;;
+    http://*) _url_rest="${1#http://}" ;;
+    https://*) _url_rest="${1#https://}" ;;
+    *) return 1 ;;
+  esac
+  case "$_url_rest" in
+    \[*)
+      _url_inner="${_url_rest#\[}"
+      case "$_url_inner" in
+        *\]*) ;;
+        *) return 1 ;;
+      esac
+      _url_host="${_url_inner%%\]*}"
+      _url_after="${_url_inner#*\]}"
+      case "$_url_host" in
+        ""|*[!0-9A-Fa-f:.]*) return 1 ;;
+      esac
+      case "$_url_after" in
+        ""|:*|/*|\?*|\#*) return 0 ;;
+        *) return 1 ;;
+      esac
+      ;;
+    [A-Za-z0-9]*) return 0 ;;
     *) return 1 ;;
   esac
 }
