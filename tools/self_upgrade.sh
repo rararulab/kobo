@@ -23,17 +23,33 @@ is_valid_service_label() {
   esac
 }
 
+is_valid_port() {
+  case "$1" in
+    ""|0*|*[!0-9]*) return 1 ;;
+  esac
+  [ "${#1}" -le 5 ] || return 1
+  [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
 is_valid_healthz_url() {
   [ "${#1}" -le 2048 ] || return 1
   case "$1" in
     *[[:space:]]*|*[[:cntrl:]]*) return 1 ;;
+  esac
+  case "$(printf '%s' "$1" | LC_ALL=C tr -d '\041-\176')" in
+    "") ;;
+    *) return 1 ;;
+  esac
+  case "$1" in
     http://*) _url_rest="${1#http://}" ;;
     https://*) _url_rest="${1#https://}" ;;
     *) return 1 ;;
   esac
-  case "$_url_rest" in
+  _url_auth="${_url_rest%%[/?#]*}"
+  [ -n "$_url_auth" ] || return 1
+  case "$_url_auth" in
     \[*)
-      _url_inner="${_url_rest#\[}"
+      _url_inner="${_url_auth#\[}"
       case "$_url_inner" in
         *\]*) ;;
         *) return 1 ;;
@@ -42,13 +58,33 @@ is_valid_healthz_url() {
       _url_after="${_url_inner#*\]}"
       case "$_url_host" in
         ""|*[!0-9A-Fa-f:.]*) return 1 ;;
+        *:*) ;;
+        *) return 1 ;;
       esac
       case "$_url_after" in
-        ""|:*|/*|\?*|\#*) return 0 ;;
+        "") return 0 ;;
+        :*) is_valid_port "${_url_after#:}" ;;
         *) return 1 ;;
       esac
       ;;
-    [A-Za-z0-9]*) return 0 ;;
+    *:*)
+      _url_host="${_url_auth%%:*}"
+      _url_port="${_url_auth#*:}"
+      case "$_url_host" in
+        [A-Za-z0-9]*) ;;
+        *) return 1 ;;
+      esac
+      case "$_url_host" in
+        *[!A-Za-z0-9.-]*) return 1 ;;
+      esac
+      is_valid_port "$_url_port"
+      ;;
+    [A-Za-z0-9]*)
+      case "$_url_auth" in
+        *[!A-Za-z0-9.-]*) return 1 ;;
+      esac
+      return 0
+      ;;
     *) return 1 ;;
   esac
 }

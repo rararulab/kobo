@@ -103,40 +103,70 @@ pub fn isValidServiceLabel(label: []const u8) bool {
     return true;
 }
 
+fn isValidPort(port: []const u8) bool {
+    if (port.len == 0 or port.len > 5 or port[0] == '0') return false;
+    if (!isAsciiDigits(port)) return false;
+    const num = std.fmt.parseInt(u32, port, 10) catch return false;
+    return num >= 1 and num <= 65535;
+}
+
+fn isValidHost(host: []const u8) bool {
+    if (host.len == 0) return false;
+    const h0 = host[0];
+    const valid_start = (h0 >= 'a' and h0 <= 'z') or
+        (h0 >= 'A' and h0 <= 'Z') or
+        (h0 >= '0' and h0 <= '9');
+    if (!valid_start) return false;
+    for (host) |ch| {
+        const ok = (ch >= 'a' and ch <= 'z') or
+            (ch >= 'A' and ch <= 'Z') or
+            (ch >= '0' and ch <= '9') or
+            ch == '.' or ch == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+fn isValidIpv6Literal(ipv6: []const u8) bool {
+    if (ipv6.len == 0) return false;
+    var has_colon = false;
+    for (ipv6) |ch| {
+        if (ch == ':') has_colon = true;
+        const ok = (ch >= '0' and ch <= '9') or
+            (ch >= 'a' and ch <= 'f') or
+            (ch >= 'A' and ch <= 'F') or
+            ch == ':' or ch == '.';
+        if (!ok) return false;
+    }
+    return has_colon;
+}
+
 pub fn isValidHealthzUrl(url: []const u8) bool {
     if (url.len > max_healthz_url_len) return false;
+    for (url) |ch| {
+        if (ch <= ' ' or ch >= 0x7f) return false;
+    }
     const rest = if (std.mem.startsWith(u8, url, "http://"))
         url["http://".len..]
     else if (std.mem.startsWith(u8, url, "https://"))
         url["https://".len..]
     else
         return false;
-    if (rest.len == 0) return false;
-    const h0 = rest[0];
-    if (h0 == '[') {
-        const close = std.mem.indexOfScalar(u8, rest, ']') orelse return false;
-        if (close <= 1) return false;
-        for (rest[1..close]) |ch| {
-            const ipv6_ok = (ch >= '0' and ch <= '9') or
-                (ch >= 'a' and ch <= 'f') or
-                (ch >= 'A' and ch <= 'F') or
-                ch == ':' or ch == '.';
-            if (!ipv6_ok) return false;
-        }
-        if (close + 1 < rest.len) {
-            const next = rest[close + 1];
-            if (next != ':' and next != '/' and next != '?' and next != '#') return false;
-        }
-    } else {
-        const valid_host_start = (h0 >= 'a' and h0 <= 'z') or
-            (h0 >= 'A' and h0 <= 'Z') or
-            (h0 >= '0' and h0 <= '9');
-        if (!valid_host_start) return false;
+    const auth_end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
+    const authority = rest[0..auth_end];
+    if (authority.len == 0) return false;
+
+    if (authority[0] == '[') {
+        const close = std.mem.indexOfScalar(u8, authority, ']') orelse return false;
+        if (!isValidIpv6Literal(authority[1..close])) return false;
+        const after = authority[close + 1 ..];
+        if (after.len == 0) return true;
+        return after[0] == ':' and isValidPort(after[1..]);
     }
-    for (url) |ch| {
-        if (ch <= ' ' or ch == 0x7f) return false;
+    if (std.mem.indexOfScalar(u8, authority, ':')) |colon| {
+        return isValidHost(authority[0..colon]) and isValidPort(authority[colon + 1 ..]);
     }
-    return true;
+    return isValidHost(authority);
 }
 
 pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) RestartStatus {
@@ -188,6 +218,7 @@ pub fn waitForHealthz(
 ) bool {
     limits.assert(url.len > 0);
     limits.assert(poll_interval_ms > 0);
+    if (!isValidHealthzUrl(url)) return false;
 
     const start_ns = Io.Timestamp.now(io, .awake).nanoseconds;
     const deadline_ns = start_ns + @as(i96, timeout_ms) * std.time.ns_per_ms;
@@ -393,6 +424,7 @@ test "daemon_io formats launchd target and validates HTTP 200 status codes" {
     try std.testing.expect(isValidHealthzUrl("https://kobo.crownni.com/healthz"));
     try std.testing.expect(isValidHealthzUrl("http://[::1]:8787/healthz"));
     try std.testing.expect(isValidHealthzUrl("http://[::1]:8787/healthz?x=[1]"));
+    try std.testing.expect(isValidHealthzUrl("http://[::ffff:127.0.0.1]:8787/healthz"));
     try std.testing.expect(!isValidHealthzUrl("file:///etc/passwd"));
     try std.testing.expect(!isValidHealthzUrl("http://"));
     try std.testing.expect(!isValidHealthzUrl("http:///healthz"));
@@ -402,8 +434,17 @@ test "daemon_io formats launchd target and validates HTTP 200 status codes" {
     try std.testing.expect(!isValidHealthzUrl("http://[]/healthz"));
     try std.testing.expect(!isValidHealthzUrl("http://[::1/healthz]"));
     try std.testing.expect(!isValidHealthzUrl("http://[not-ipv6]/healthz"));
+    try std.testing.expect(!isValidHealthzUrl("http://[1234]/healthz"));
     try std.testing.expect(!isValidHealthzUrl("http://[::1]garbage/healthz"));
+    try std.testing.expect(!isValidHealthzUrl("http://[::1]:/healthz"));
+    try std.testing.expect(!isValidHealthzUrl("http://[::1]:abc/healthz"));
+    try std.testing.expect(!isValidHealthzUrl("http://[::1]:0/healthz"));
+    try std.testing.expect(!isValidHealthzUrl("http://[::1]:65536/healthz"));
+    try std.testing.expect(!isValidHealthzUrl("http://127.0.0.1:abc/healthz"));
+    try std.testing.expect(!isValidHealthzUrl("http://127.0.0.1:99999/healthz"));
+    try std.testing.expect(!isValidHealthzUrl("http://user@127.0.0.1/healthz"));
     try std.testing.expect(!isValidHealthzUrl("http://127.0.0.1:8787/healthz extra"));
+    try std.testing.expect(!isValidHealthzUrl("http://127.0.0.1:8787/\x80"));
     try std.testing.expect(!probeHealthzOnce(std.testing.allocator, std.testing.io, "file:///etc/passwd"));
 
     try std.testing.expect(isHttp200Code("200"));

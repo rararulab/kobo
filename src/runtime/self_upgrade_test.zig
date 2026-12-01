@@ -447,6 +447,26 @@ test "tools/self_upgrade.sh sanitizes flag-like env vars and rejects invalid arg
         else => 255,
     });
 
+    const bad_port_urls = [_][]const u8{
+        "http://127.0.0.1:abc/healthz",
+        "http://127.0.0.1:65536/healthz",
+        "http://[::1]:0/healthz",
+        "http://[1234]/healthz",
+        "http://user@127.0.0.1/healthz",
+    };
+    for (bad_port_urls) |bad_u| {
+        const res = try std.process.run(gpa, io, .{
+            .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--healthz-url", bad_u },
+            .environ_map = &env_map,
+        });
+        defer gpa.free(res.stdout);
+        defer gpa.free(res.stderr);
+        try std.testing.expectEqual(@as(u8, 2), switch (res.term) {
+            .exited => |c| c,
+            else => 255,
+        });
+    }
+
     const valid_ipv6_bracket_query = try std.process.run(gpa, io, .{
         .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--state-dir", base, "--healthz-url", "http://[::1]:8787/healthz?x=[1]" },
         .environ_map = &env_map,
