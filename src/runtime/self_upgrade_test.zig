@@ -184,4 +184,37 @@ test "self_upgrade_io restarts API daemon on healthy healthz and rolls back kobo
     defer gpa.free(restart_log);
     // 1 restart for healthy v2 + 1 restart for unhealthy v3 + 1 restart after rollback to v2 = 3.
     try std.testing.expectEqual(@as(u32, 3), countLines(restart_log));
+
+    // 3. Restart failure on 2nd consecutive upgrade: rolls back kobo.live -> v2 and trips freeze breaker.
+    var restart_fail = try self_upgrade_io.runSelfUpgrade(gpa, io, .{
+        .repo_path = repo_dir,
+        .state_dir = state_dir,
+        .build_cmd = "printf '#!/bin/sh\\necho v4\\n' > candidate.bin",
+        .built_binary_rel = "candidate.bin",
+        .canary_cmd = "true",
+        .candidate_sha = "sha-v4",
+        .api_daemon = .{
+            .enabled = true,
+            .healthz_url = ok_url,
+            .healthz_timeout_ms = 120,
+            .poll_interval_ms = 25,
+            .restart_cmd_override = "false",
+        },
+    });
+    defer restart_fail.deinit(gpa);
+    try std.testing.expect(!restart_fail.promoted);
+    try std.testing.expect(restart_fail.rolled_back);
+    try std.testing.expect(restart_fail.frozen);
+    try std.testing.expectEqual(@as(u32, 2), restart_fail.consecutive_failures);
+    try std.testing.expectEqual(daemon_io.RestartStatus.restart_failed, restart_fail.api_daemon_status);
+
+    const live_after_freeze = try readFileAlloc(gpa, io, bin_dir ++ "/kobo.live", 1024);
+    defer gpa.free(live_after_freeze);
+    try std.testing.expect(std.mem.indexOf(u8, live_after_freeze, "echo v2") != null);
+
+    var state_frozen = try self_upgrade_io.loadUpgradeState(gpa, io, state_dir);
+    defer state_frozen.deinit();
+    try std.testing.expect(state_frozen.state.frozen);
+    try std.testing.expectEqualStrings("sha-v2", state_frozen.state.last_good_sha);
+    try std.testing.expectEqual(@as(u32, 2), state_frozen.state.upgrades_rolled_back);
 }

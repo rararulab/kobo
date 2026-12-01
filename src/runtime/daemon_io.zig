@@ -12,6 +12,15 @@ pub const default_api_healthz_url: []const u8 = "http://127.0.0.1:8787/healthz";
 pub const default_healthz_timeout_ms: u32 = 10_000;
 pub const default_healthz_poll_interval_ms: u32 = 250;
 
+comptime {
+    if (default_healthz_poll_interval_ms == 0) {
+        @compileError("default_healthz_poll_interval_ms must be positive");
+    }
+    if (default_healthz_timeout_ms / default_healthz_poll_interval_ms >= limits.max_healthz_poll_attempts) {
+        @compileError("max_healthz_poll_attempts too small for default 10s healthcheck window");
+    }
+}
+
 pub const RestartStatus = enum {
     not_installed,
     restarted_healthy,
@@ -147,6 +156,7 @@ fn probeHealthzOnce(gpa: Allocator, io: Io, url: []const u8) bool {
             "1",
             "--max-time",
             "2",
+            "--",
             url,
         },
     }) catch return false;

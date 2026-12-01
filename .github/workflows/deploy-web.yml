@@ -85,6 +85,8 @@ jobs:
           AUTH_URL="https://kobo.crownni.com/auth/me"
           MAX_ATTEMPTS=5
           SLEEP_SECONDS=3
+          auth_tmp=""
+          trap 'rm -f "${auth_tmp:-}"' EXIT
 
           for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
             echo "[smoke] Attempt ${attempt}/${MAX_ATTEMPTS}..."
