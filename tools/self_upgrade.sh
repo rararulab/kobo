@@ -16,6 +16,7 @@ trim_ws() {
 }
 
 is_valid_service_label() {
+  [ "${#1}" -le 128 ] || return 1
   case "$1" in
     ""|-*|*[!A-Za-z0-9._-]*) return 1 ;;
     *) return 0 ;;
@@ -23,10 +24,10 @@ is_valid_service_label() {
 }
 
 is_valid_healthz_url() {
+  [ "${#1}" -le 2048 ] || return 1
   case "$1" in
-    *[[:space:]]*) return 1 ;;
-    http:///*|https:///*) return 1 ;;
-    http://?*|https://?*) return 0 ;;
+    *[[:space:]]*|*[[:cntrl:]]*) return 1 ;;
+    http://[A-Za-z0-9]*|https://[A-Za-z0-9]*|http://\[*|https://\[*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -62,7 +63,7 @@ require_arg() {
   fi
   trimmed="$(trim_ws "${3:-}")"
   case "$trimmed" in
-    ""|--*)
+    ""|-*)
       echo "[self-upgrade] Missing or empty value for option: $2" >&2
       exit 2
       ;;
@@ -112,7 +113,7 @@ fi
 
 if [ -n "$CANDIDATE_REF" ]; then
   echo "[self-upgrade] Verifying fast-forward merge of $CANDIDATE_REF into main"
-  git merge --ff-only "$CANDIDATE_REF"
+  git merge --ff-only -- "$CANDIDATE_REF"
 fi
 
 echo "[self-upgrade] Running A/B dual-slot binary canary promotion (+ macOS kobo-api restart/healthcheck)..."

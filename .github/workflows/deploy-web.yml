@@ -88,18 +88,24 @@ jobs:
           AUTH_URL="https://kobo.crownni.com/auth/me"
           MAX_ATTEMPTS=5
           SLEEP_SECONDS=3
-          auth_tmp=""
+          auth_tmp="$(mktemp)"
           trap 'rm -f "${auth_tmp:-}"' EXIT
 
           for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
             echo "[smoke] Attempt ${attempt}/${MAX_ATTEMPTS}..."
 
-            root_status="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 10 "$ROOT_URL" 2>/dev/null || true)"
-            root_status="${root_status:-000}"
+            if root_status="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 10 "$ROOT_URL" 2>/dev/null)"; then
+              root_status="${root_status:-000}"
+            else
+              root_status="000"
+            fi
 
-            auth_tmp="$(mktemp)"
-            auth_status="$(curl -sS -o "$auth_tmp" -w '%{http_code}' --connect-timeout 5 --max-time 10 "$AUTH_URL" 2>/dev/null || true)"
-            auth_status="${auth_status:-000}"
+            : > "$auth_tmp"
+            if auth_status="$(curl -sS -o "$auth_tmp" -w '%{http_code}' --connect-timeout 5 --max-time 10 "$AUTH_URL" 2>/dev/null)"; then
+              auth_status="${auth_status:-000}"
+            else
+              auth_status="000"
+            fi
 
             oauth_ok="false"
             if [ "$auth_status" = "200" ]; then
@@ -118,7 +124,6 @@ jobs:
                 oauth_ok="true"
               fi
             fi
-            rm -f "$auth_tmp"
 
             echo "[smoke] GET / => HTTP ${root_status} | GET /auth/me => HTTP ${auth_status} (oauth_configured=${oauth_ok})"
 

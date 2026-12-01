@@ -229,6 +229,7 @@ fn cmdRun(ctx: *Context, argv: args_mod.ArgView) !void {
 
 fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
     const hooks = parseStepHooks(ctx, argv, true);
+    const api_daemon = if (argv.has("--self-upgrade")) try args_mod.parseApiDaemonConfig(argv, ctx.env) else lifecycle.ApiDaemonConfig{};
     const max_cycles: u32 = if (argv.has("--once")) 1 else argv.intOr(u32, "--max-cycles", 1);
 
     for (0..max_cycles) |cycle| {
@@ -257,7 +258,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         if (argv.has("--self-upgrade") and !main_ci_red) {
             var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{
                 .state_dir = ctx.state_dir,
-                .api_daemon = parseApiDaemonConfig(ctx, argv),
+                .api_daemon = api_daemon,
             });
             defer up.deinit(ctx.gpa);
             try ctx.out.print("  self-upgrade: promoted={s} rolled_back={s} frozen={s} api_daemon={s} ({s})\n", .{
@@ -272,29 +273,18 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
     }
 }
 
-fn parseApiDaemonConfig(ctx: *const Context, argv: args_mod.ArgView) lifecycle.ApiDaemonConfig {
-    var api_daemon: lifecycle.ApiDaemonConfig = .{
-        .enabled = !argv.has("--no-api-restart"),
-    };
-    if (argv.flagOrEnvValidated("--api-service", ctx.env, "KOBO_API_SERVICE", lifecycle.isValidServiceLabel)) |svc| {
-        api_daemon.service_label = svc;
-    }
-    if (argv.flagOrEnvValidated("--healthz-url", ctx.env, "KOBO_API_HEALTHZ_URL", lifecycle.isValidHealthzUrl)) |url| {
-        api_daemon.healthz_url = url;
-    }
-    return api_daemon;
-}
-
 fn cmdSelfUpgrade(ctx: *Context, argv: args_mod.ArgView) !void {
     if (argv.has("--unfreeze")) {
         try lifecycle.unfreezeUpgradeState(ctx.gpa, ctx.io, ctx.state_dir);
         return ctx.out.writeAll("Unfroze Kobo self-evolution state (consecutive_failures reset to 0).\n");
     }
     if (argv.has("--run")) {
+        const api_daemon = try args_mod.parseApiDaemonConfig(argv, ctx.env);
+        const canary_cmd = (try argv.flagStrict("--canary-cmd", args_mod.isNonEmpty)) orelse "./holdout/verify.sh";
         var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{
             .state_dir = ctx.state_dir,
-            .canary_cmd = args_mod.ArgView.cleanValue(argv.str("--canary-cmd")) orelse "./holdout/verify.sh",
-            .api_daemon = parseApiDaemonConfig(ctx, argv),
+            .canary_cmd = canary_cmd,
+            .api_daemon = api_daemon,
         });
         defer up.deinit(ctx.gpa);
         return ctx.out.print("Self-upgrade: promoted={s} rolled_back={s} frozen={s} api_daemon={s}\n  live: {s}\n  prev: {s}\n  note: {s}\n", .{
@@ -571,26 +561,4 @@ fn printUsage(out: *Io.Writer) !void {
         \\  gateway status|set-magpie|dispatch | serve [--host] [--port] | mcp
         \\
     );
-}
-
-test "parseApiDaemonConfig resolves CLI flags, env fallback, whitespace, and --no-api-restart" {
-    var env = std.process.Environ.Map.init(std.testing.allocator);
-    defer env.deinit();
-    try env.put("KOBO_API_SERVICE", "com.example.env-api");
-    try env.put("KOBO_API_HEALTHZ_URL", "http://127.0.0.1:9999/healthz");
-    const ctx: Context = .{ .gpa = std.testing.allocator, .io = std.testing.io, .state_dir = ".factory", .store = undefined, .env = &env, .out = undefined };
-
-    const from_env = parseApiDaemonConfig(&ctx, args_mod.ArgView.init(&.{ "--api-service", "--no-api-restart", "--healthz-url", "   " }));
-    try std.testing.expect(!from_env.enabled);
-    try std.testing.expectEqualStrings("com.example.env-api", from_env.service_label);
-    try std.testing.expectEqualStrings("http://127.0.0.1:9999/healthz", from_env.healthz_url);
-
-    const from_cli = parseApiDaemonConfig(&ctx, args_mod.ArgView.init(&.{ "--api-service", "com.example.cli-api", "--healthz-url", "http://127.0.0.1:8888/healthz" }));
-    try std.testing.expect(from_cli.enabled);
-    try std.testing.expectEqualStrings("com.example.cli-api", from_cli.service_label);
-    try std.testing.expectEqualStrings("http://127.0.0.1:8888/healthz", from_cli.healthz_url);
-
-    const invalid = parseApiDaemonConfig(&ctx, args_mod.ArgView.init(&.{ "--api-service", "bad/label", "--healthz-url", "file:///etc/passwd" }));
-    try std.testing.expectEqualStrings("com.example.env-api", invalid.service_label);
-    try std.testing.expectEqualStrings("http://127.0.0.1:9999/healthz", invalid.healthz_url);
 }

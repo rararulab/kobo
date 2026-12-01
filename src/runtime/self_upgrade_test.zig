@@ -413,4 +413,26 @@ test "tools/self_upgrade.sh sanitizes flag-like env vars and rejects invalid arg
         .exited => |c| c,
         else => 255,
     });
+
+    const hostless_url = try std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--healthz-url", "http://:8787/healthz" },
+        .environ_map = &env_map,
+    });
+    defer gpa.free(hostless_url.stdout);
+    defer gpa.free(hostless_url.stderr);
+    try std.testing.expectEqual(@as(u8, 2), switch (hostless_url.term) {
+        .exited => |c| c,
+        else => 255,
+    });
+
+    const bad_state_dir = try std.process.run(gpa, io, .{
+        .argv = &.{ "/bin/sh", "tools/self_upgrade.sh", "--state-dir", "-bad" },
+        .environ_map = &env_map,
+    });
+    defer gpa.free(bad_state_dir.stdout);
+    defer gpa.free(bad_state_dir.stderr);
+    try std.testing.expectEqual(@as(u8, 2), switch (bad_state_dir.term) {
+        .exited => |c| c,
+        else => 255,
+    });
 }

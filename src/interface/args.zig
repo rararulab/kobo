@@ -1,4 +1,5 @@
 const std = @import("std");
+const lifecycle = @import("../runtime/lifecycle.zig");
 
 /// Zero-allocation declarative CLI argument reader.
 /// Replaces sprawling `while (j < args.len) { if ... else if ... }` flag ladders.
@@ -36,31 +37,29 @@ pub const ArgView = struct {
         return trimmed;
     }
 
-    /// Resolves a CLI flag value with fallback to an environment variable,
-    /// trimming ASCII whitespace and rejecting empty or flag-like (`-*`) values.
-    pub fn flagOrEnv(
+    /// Strictly validates an explicit CLI flag if present (failing closed on missing,
+    /// empty, flag-like, or invalid values). Returns `null` only when the flag is absent.
+    pub fn flagStrict(
         self: ArgView,
         flag: []const u8,
-        env: ?*const std.process.Environ.Map,
-        env_key: []const u8,
-    ) ?[]const u8 {
-        if (cleanValue(self.str(flag))) |val| return val;
-        const map = env orelse return null;
-        return cleanValue(map.get(env_key));
+        comptime validFn: fn ([]const u8) bool,
+    ) error{InvalidFlagValue}!?[]const u8 {
+        if (!self.has(flag)) return null;
+        const val = cleanValue(self.str(flag)) orelse return error.InvalidFlagValue;
+        if (!validFn(val)) return error.InvalidFlagValue;
+        return val;
     }
 
-    /// Resolves a CLI flag value with fallback to an environment variable,
-    /// enforcing `validFn` on both sources.
-    pub fn flagOrEnvValidated(
+    /// Resolves a CLI flag strictly (failing closed if explicitly passed with an invalid value),
+    /// otherwise falls back to a validated environment variable.
+    pub fn flagOrEnvStrict(
         self: ArgView,
         flag: []const u8,
         env: ?*const std.process.Environ.Map,
         env_key: []const u8,
         comptime validFn: fn ([]const u8) bool,
-    ) ?[]const u8 {
-        if (cleanValue(self.str(flag))) |val| {
-            if (validFn(val)) return val;
-        }
+    ) error{InvalidFlagValue}!?[]const u8 {
+        if (try self.flagStrict(flag, validFn)) |val| return val;
         const map = env orelse return null;
         if (cleanValue(map.get(env_key))) |val| {
             if (validFn(val)) return val;
@@ -94,6 +93,26 @@ pub const ArgView = struct {
     }
 };
 
+pub fn isNonEmpty(val: []const u8) bool {
+    return val.len > 0;
+}
+
+/// Parses `--no-api-restart`, `--api-service`, and `--healthz-url` with fail-closed CLI validation
+/// and sanitized environment-variable fallback (`KOBO_API_SERVICE`, `KOBO_API_HEALTHZ_URL`).
+pub fn parseApiDaemonConfig(
+    argv: ArgView,
+    env: ?*const std.process.Environ.Map,
+) error{InvalidFlagValue}!lifecycle.ApiDaemonConfig {
+    var api_daemon: lifecycle.ApiDaemonConfig = .{ .enabled = !argv.has("--no-api-restart") };
+    if (try argv.flagOrEnvStrict("--api-service", env, "KOBO_API_SERVICE", lifecycle.isValidServiceLabel)) |svc| {
+        api_daemon.service_label = svc;
+    }
+    if (try argv.flagOrEnvStrict("--healthz-url", env, "KOBO_API_HEALTHZ_URL", lifecycle.isValidHealthzUrl)) |url| {
+        api_daemon.healthz_url = url;
+    }
+    return api_daemon;
+}
+
 fn isValueFlag(arg: []const u8, value_flags: []const []const u8) bool {
     for (value_flags) |vf| {
         if (std.mem.eql(u8, arg, vf)) return true;
@@ -119,14 +138,41 @@ test "ArgView extracts flags and positionals cleanly" {
     defer env.deinit();
     try env.put("TEST_SVC", "  env-svc ");
     try env.put("TEST_BAD", "--unfreeze");
-    const fallback = ArgView.init(&.{ "--svc", "--other" });
-    try std.testing.expectEqualStrings("env-svc", fallback.flagOrEnv("--svc", &env, "TEST_SVC").?);
-    try std.testing.expect(fallback.flagOrEnv("--svc", &env, "TEST_BAD") == null);
-    try std.testing.expectEqualStrings("cli-svc", ArgView.init(&.{ "--svc", " cli-svc " }).flagOrEnv("--svc", &env, "TEST_SVC").?);
     const noSlash = struct {
         fn ok(v: []const u8) bool {
             return std.mem.indexOfScalar(u8, v, '/') == null;
         }
     }.ok;
-    try std.testing.expectEqualStrings("env-svc", ArgView.init(&.{ "--svc", "bad/svc" }).flagOrEnvValidated("--svc", &env, "TEST_SVC", noSlash).?);
+    const absent = ArgView.init(&.{"--other"});
+    try std.testing.expectEqualStrings("env-svc", (try absent.flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash)).?);
+    try std.testing.expect((try absent.flagOrEnvStrict("--svc", &env, "TEST_BAD", noSlash)) == null);
+    try std.testing.expectEqualStrings("cli-svc", (try ArgView.init(&.{ "--svc", " cli-svc " }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash)).?);
+    try std.testing.expectError(error.InvalidFlagValue, ArgView.init(&.{ "--svc", "--other" }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash));
+    try std.testing.expectError(error.InvalidFlagValue, ArgView.init(&.{"--svc"}).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash));
+    try std.testing.expectError(error.InvalidFlagValue, ArgView.init(&.{ "--svc", "bad/svc" }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash));
+}
+
+test "parseApiDaemonConfig resolves CLI flags, env fallback, and fails closed on invalid CLI args" {
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("KOBO_API_SERVICE", "com.example.env-api");
+    try env.put("KOBO_API_HEALTHZ_URL", "http://127.0.0.1:9999/healthz");
+
+    const from_env = try parseApiDaemonConfig(ArgView.init(&.{"--no-api-restart"}), &env);
+    try std.testing.expect(!from_env.enabled);
+    try std.testing.expectEqualStrings("com.example.env-api", from_env.service_label);
+    try std.testing.expectEqualStrings("http://127.0.0.1:9999/healthz", from_env.healthz_url);
+
+    const from_cli = try parseApiDaemonConfig(
+        ArgView.init(&.{ "--api-service", "com.example.cli-api", "--healthz-url", "http://127.0.0.1:8888/healthz" }),
+        &env,
+    );
+    try std.testing.expect(from_cli.enabled);
+    try std.testing.expectEqualStrings("com.example.cli-api", from_cli.service_label);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8888/healthz", from_cli.healthz_url);
+
+    try std.testing.expectError(error.InvalidFlagValue, parseApiDaemonConfig(ArgView.init(&.{ "--api-service", "bad/label" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseApiDaemonConfig(ArgView.init(&.{ "--api-service", "--no-api-restart" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseApiDaemonConfig(ArgView.init(&.{ "--healthz-url", "file:///etc/passwd" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseApiDaemonConfig(ArgView.init(&.{ "--healthz-url", "http://:8787/healthz" }), &env));
 }

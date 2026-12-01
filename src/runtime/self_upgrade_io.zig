@@ -161,7 +161,7 @@ fn promoteAndVerifyLive(
     next_path: []const u8,
 ) !UpgradeOutcome {
     const had_prev_live = pathExists(io, live_path);
-    if (had_prev_live and !copyExecutable(gpa, io, live_path, prev_path)) {
+    if (had_prev_live and !snapshotExecutableAtomic(gpa, io, live_path, prev_path)) {
         _ = m.step(.canary_fail);
         return recordUpgradeFailure(gpa, io, m, .{
             .opts = opts,
@@ -278,6 +278,20 @@ fn makeUpgradeOutcome(
         .prev_binary_path = prev,
         .note = try gpa.dupe(u8, note),
     };
+}
+
+fn snapshotExecutableAtomic(gpa: Allocator, io: Io, src: []const u8, dst: []const u8) bool {
+    const tmp_path = std.fmt.allocPrint(gpa, "{s}.tmp", .{dst}) catch return false;
+    defer gpa.free(tmp_path);
+    if (!copyExecutable(gpa, io, src, tmp_path)) {
+        Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+        return false;
+    }
+    Io.Dir.cwd().rename(tmp_path, Io.Dir.cwd(), dst, io) catch {
+        Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+        return false;
+    };
+    return true;
 }
 
 fn copyExecutable(gpa: Allocator, io: Io, src: []const u8, dst: []const u8) bool {

@@ -11,6 +11,9 @@ pub const default_api_service_label: []const u8 = "com.rararulab.kobo-api";
 pub const default_api_healthz_url: []const u8 = "http://127.0.0.1:8787/healthz";
 pub const default_healthz_timeout_ms: u32 = 10_000;
 pub const default_healthz_poll_interval_ms: u32 = 250;
+pub const max_service_label_len: usize = 128;
+pub const max_healthz_url_len: usize = 2048;
+const launchd_target_buf_len: usize = 256;
 
 comptime {
     if (default_healthz_poll_interval_ms == 0) {
@@ -18,6 +21,9 @@ comptime {
     }
     if (default_healthz_timeout_ms / default_healthz_poll_interval_ms >= limits.max_healthz_poll_attempts) {
         @compileError("max_healthz_poll_attempts too small for default 10s healthcheck window");
+    }
+    if (max_service_label_len + 32 > launchd_target_buf_len) {
+        @compileError("launchd_target_buf_len too small for max_service_label_len");
     }
 }
 
@@ -86,7 +92,7 @@ pub fn isAsciiDigits(raw: []const u8) bool {
 }
 
 pub fn isValidServiceLabel(label: []const u8) bool {
-    if (label.len == 0 or label[0] == '-') return false;
+    if (label.len == 0 or label.len > max_service_label_len or label[0] == '-') return false;
     for (label) |ch| {
         const ok = (ch >= 'a' and ch <= 'z') or
             (ch >= 'A' and ch <= 'Z') or
@@ -98,13 +104,20 @@ pub fn isValidServiceLabel(label: []const u8) bool {
 }
 
 pub fn isValidHealthzUrl(url: []const u8) bool {
+    if (url.len > max_healthz_url_len) return false;
     const rest = if (std.mem.startsWith(u8, url, "http://"))
         url["http://".len..]
     else if (std.mem.startsWith(u8, url, "https://"))
         url["https://".len..]
     else
         return false;
-    if (rest.len == 0 or rest[0] == '/') return false;
+    if (rest.len == 0) return false;
+    const h0 = rest[0];
+    const valid_host_start = (h0 >= 'a' and h0 <= 'z') or
+        (h0 >= 'A' and h0 <= 'Z') or
+        (h0 >= '0' and h0 <= '9') or
+        h0 == '[';
+    if (!valid_host_start) return false;
     for (url) |ch| {
         if (ch <= ' ' or ch == 0x7f) return false;
     }
@@ -126,7 +139,7 @@ pub fn restartAndVerify(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) RestartSta
     }
 
     if (builtin.os.tag != .macos) return .not_installed;
-    var target_buf: [256]u8 = undefined;
+    var target_buf: [launchd_target_buf_len]u8 = undefined;
     const target = resolveInstalledLaunchdTarget(gpa, io, cfg.service_label, &target_buf) orelse {
         return .not_installed;
     };
@@ -144,7 +157,7 @@ pub fn restartBestEffort(gpa: Allocator, io: Io, cfg: ApiDaemonConfig) bool {
     if (cfg.restart_cmd_override) |cmd| return runShellCmd(gpa, io, cmd);
     if (builtin.os.tag != .macos) return false;
 
-    var target_buf: [256]u8 = undefined;
+    var target_buf: [launchd_target_buf_len]u8 = undefined;
     const target = resolveInstalledLaunchdTarget(gpa, io, cfg.service_label, &target_buf) orelse {
         return false;
     };
@@ -357,12 +370,17 @@ test "daemon_io formats launchd target and validates HTTP 200 status codes" {
     try std.testing.expect(!isValidServiceLabel("-flag"));
     try std.testing.expect(!isValidServiceLabel("com.example/evil"));
     try std.testing.expect(!isValidServiceLabel("com.example api"));
+    const overlong_label = "a" ** (max_service_label_len + 1);
+    try std.testing.expect(!isValidServiceLabel(overlong_label));
 
     try std.testing.expect(isValidHealthzUrl("http://127.0.0.1:8787/healthz"));
     try std.testing.expect(isValidHealthzUrl("https://kobo.crownni.com/healthz"));
+    try std.testing.expect(isValidHealthzUrl("http://[::1]:8787/healthz"));
     try std.testing.expect(!isValidHealthzUrl("file:///etc/passwd"));
     try std.testing.expect(!isValidHealthzUrl("http://"));
     try std.testing.expect(!isValidHealthzUrl("http:///healthz"));
+    try std.testing.expect(!isValidHealthzUrl("http://:8787/healthz"));
+    try std.testing.expect(!isValidHealthzUrl("http://?foo"));
     try std.testing.expect(!isValidHealthzUrl("http://127.0.0.1:8787/healthz extra"));
     try std.testing.expect(!probeHealthzOnce(std.testing.allocator, std.testing.io, "file:///etc/passwd"));
 
