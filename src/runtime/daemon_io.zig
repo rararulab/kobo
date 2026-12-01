@@ -152,6 +152,8 @@ fn probeHealthzOnce(gpa: Allocator, io: Io, url: []const u8) bool {
             "/dev/null",
             "-w",
             "%{http_code}",
+            "--noproxy",
+            "127.0.0.1,localhost",
             "--connect-timeout",
             "1",
             "--max-time",

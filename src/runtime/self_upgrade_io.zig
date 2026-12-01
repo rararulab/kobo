@@ -183,7 +183,10 @@ fn promoteAndVerifyLive(
         },
         .restart_failed, .healthcheck_failed => {
             const restored = rollbackLiveBinary(gpa, io, had_prev_live, prev_path, live_path, next_path);
-            const restarted = daemon_io.restartBestEffort(gpa, io, opts.api_daemon);
+            const restarted = if (restored and had_prev_live)
+                daemon_io.restartBestEffort(gpa, io, opts.api_daemon)
+            else
+                false;
             _ = m.step(.healthcheck_fail);
             return recordUpgradeFailure(gpa, io, m, .{
                 .opts = opts,
