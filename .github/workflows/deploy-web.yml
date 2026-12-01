@@ -103,11 +103,18 @@ jobs:
 
             oauth_ok="false"
             if [ "$auth_status" = "200" ]; then
-              if bun -e '
+              oauth_probe="$(bun -e '
                 const fs = require("fs");
-                const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-                process.exit(data && data.oauth_configured === true ? 0 : 1);
-              ' "$auth_tmp" 2>/dev/null; then
+                try {
+                  const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                  if (data && typeof data === "object" && data.oauth_configured === true) {
+                    process.stdout.write("true");
+                    process.exit(0);
+                  }
+                } catch {}
+                process.exit(1);
+              ' "$auth_tmp" 2>/dev/null || true)"
+              if [ "$oauth_probe" = "true" ]; then
                 oauth_ok="true"
               fi
             fi

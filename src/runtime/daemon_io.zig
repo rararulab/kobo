@@ -39,6 +39,7 @@ pub const ApiDaemonConfig = struct {
 
 pub fn formatLaunchdTarget(buf: []u8, uid: []const u8, label: []const u8) ![]const u8 {
     limits.assert(uid.len > 0);
+    limits.assert(isAsciiDigits(uid));
     limits.assert(label.len > 0);
     return std.fmt.bufPrint(buf, "gui/{s}/{s}", .{ uid, label });
 }
