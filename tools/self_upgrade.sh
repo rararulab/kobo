@@ -14,12 +14,20 @@ API_SERVICE="${KOBO_API_SERVICE:-com.rararulab.kobo-api}"
 HEALTHZ_URL="${KOBO_API_HEALTHZ_URL:-http://127.0.0.1:8787/healthz}"
 NO_API_RESTART=0
 
+if [ -z "$(printf '%s' "$API_SERVICE" | tr -d '[:space:]')" ]; then
+  API_SERVICE="com.rararulab.kobo-api"
+fi
+if [ -z "$(printf '%s' "$HEALTHZ_URL" | tr -d '[:space:]')" ]; then
+  HEALTHZ_URL="http://127.0.0.1:8787/healthz"
+fi
+
 require_arg() {
   if [ "$1" -lt 2 ]; then
     echo "[self-upgrade] Missing or empty value for option: $2" >&2
     exit 2
   fi
-  case "${3:-}" in
+  trimmed="$(printf '%s' "${3:-}" | tr -d '[:space:]')"
+  case "$trimmed" in
     ""|--*)
       echo "[self-upgrade] Missing or empty value for option: $2" >&2
       exit 2
@@ -34,6 +42,10 @@ while [ $# -gt 0 ]; do
     --api-service) require_arg "$#" "$1" "${2:-}"; API_SERVICE="$2"; shift 2 ;;
     --healthz-url) require_arg "$#" "$1" "${2:-}"; HEALTHZ_URL="$2"; shift 2 ;;
     --no-api-restart) NO_API_RESTART=1; shift 1 ;;
+    --*)
+      echo "[self-upgrade] Unknown option: $1" >&2
+      exit 2
+      ;;
     *) shift ;;
   esac
 done

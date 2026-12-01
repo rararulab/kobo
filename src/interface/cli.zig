@@ -272,20 +272,18 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
     }
 }
 
-fn nonFlagValue(raw: ?[]const u8) ?[]const u8 {
-    const val = raw orelse return null;
-    if (val.len == 0 or std.mem.startsWith(u8, val, "--")) return null;
-    return val;
-}
-
 fn parseApiDaemonConfig(ctx: *const Context, argv: args_mod.ArgView) lifecycle.ApiDaemonConfig {
     var api_daemon: lifecycle.ApiDaemonConfig = .{
         .enabled = !argv.has("--no-api-restart"),
     };
-    if (nonFlagValue(argv.str("--api-service")) orelse nonFlagValue(ctx.getEnv("KOBO_API_SERVICE"))) |svc| {
+    if (args_mod.ArgView.cleanValue(argv.str("--api-service")) orelse
+        args_mod.ArgView.cleanValue(ctx.getEnv("KOBO_API_SERVICE"))) |svc|
+    {
         api_daemon.service_label = svc;
     }
-    if (nonFlagValue(argv.str("--healthz-url")) orelse nonFlagValue(ctx.getEnv("KOBO_API_HEALTHZ_URL"))) |url| {
+    if (args_mod.ArgView.cleanValue(argv.str("--healthz-url")) orelse
+        args_mod.ArgView.cleanValue(ctx.getEnv("KOBO_API_HEALTHZ_URL"))) |url|
+    {
         api_daemon.healthz_url = url;
     }
     return api_daemon;
@@ -577,4 +575,22 @@ fn printUsage(out: *Io.Writer) !void {
         \\  gateway status|set-magpie|dispatch | serve [--host] [--port] | mcp
         \\
     );
+}
+
+test "parseApiDaemonConfig resolves CLI flags, env fallback, whitespace, and --no-api-restart" {
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("KOBO_API_SERVICE", "com.example.env-api");
+    try env.put("KOBO_API_HEALTHZ_URL", "http://127.0.0.1:9999/healthz");
+    const ctx: Context = .{ .gpa = std.testing.allocator, .io = std.testing.io, .state_dir = ".factory", .store = undefined, .env = &env, .out = undefined };
+
+    const from_env = parseApiDaemonConfig(&ctx, args_mod.ArgView.init(&.{ "--api-service", "--no-api-restart", "--healthz-url", "   " }));
+    try std.testing.expect(!from_env.enabled);
+    try std.testing.expectEqualStrings("com.example.env-api", from_env.service_label);
+    try std.testing.expectEqualStrings("http://127.0.0.1:9999/healthz", from_env.healthz_url);
+
+    const from_cli = parseApiDaemonConfig(&ctx, args_mod.ArgView.init(&.{ "--api-service", "com.example.cli-api", "--healthz-url", "http://127.0.0.1:8888/healthz" }));
+    try std.testing.expect(from_cli.enabled);
+    try std.testing.expectEqualStrings("com.example.cli-api", from_cli.service_label);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8888/healthz", from_cli.healthz_url);
 }

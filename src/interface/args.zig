@@ -28,6 +28,14 @@ pub const ArgView = struct {
         return self.str(flag) orelse default;
     }
 
+    /// Trims ASCII whitespace and rejects empty or flag-like (`--*`) values.
+    pub fn cleanValue(raw: ?[]const u8) ?[]const u8 {
+        const val = raw orelse return null;
+        const trimmed = std.mem.trim(u8, val, " \t\r\n");
+        if (trimmed.len == 0 or std.mem.startsWith(u8, trimmed, "--")) return null;
+        return trimmed;
+    }
+
     pub fn int(self: ArgView, comptime T: type, flag: []const u8) ?T {
         const raw = self.str(flag) orelse return null;
         return std.fmt.parseInt(T, raw, 10) catch null;
@@ -69,4 +77,8 @@ test "ArgView extracts flags and positionals cleanly" {
     try std.testing.expectEqual(@as(u16, 8787), view.intOr(u16, "--port", 80));
     try std.testing.expectEqualStrings("127.0.0.1", view.strOr("--host", "0.0.0.0"));
     try std.testing.expectEqualStrings("META-T1", view.positional(0, &.{ "--port", "--host" }).?);
+    try std.testing.expectEqualStrings("svc", ArgView.cleanValue("  svc \n").?);
+    try std.testing.expect(ArgView.cleanValue(null) == null);
+    try std.testing.expect(ArgView.cleanValue("   \t ") == null);
+    try std.testing.expect(ArgView.cleanValue("--no-api-restart") == null);
 }
