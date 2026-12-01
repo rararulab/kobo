@@ -109,7 +109,6 @@ pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutc
 
     const bin_dir = try resolveAbsPath(gpa, io, opts.state_dir, "bin");
     defer gpa.free(bin_dir);
-    try Io.Dir.cwd().createDirPath(io, bin_dir);
 
     const live_path = try std.fmt.allocPrint(gpa, "{s}/kobo.live", .{bin_dir});
     errdefer gpa.free(live_path);
@@ -117,7 +116,6 @@ pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutc
     errdefer gpa.free(prev_path);
     const next_path = try std.fmt.allocPrint(gpa, "{s}/kobo.next", .{bin_dir});
     defer gpa.free(next_path);
-    errdefer Io.Dir.cwd().deleteFile(io, next_path) catch {};
 
     if (daemon_io.validateConfig(opts.api_daemon)) |bad_status| {
         return makeUpgradeOutcome(gpa, false, false, m, bad_status, live_path, prev_path, "Invalid API daemon config; aborted upgrade and preserved kobo.live");
@@ -125,6 +123,9 @@ pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutc
     if (m.step(.begin) == .emit_freeze_alert) {
         return makeUpgradeOutcome(gpa, false, false, m, .not_installed, live_path, prev_path, "Self-evolution frozen; run 'kobo self-upgrade --unfreeze' after review");
     }
+
+    try Io.Dir.cwd().createDirPath(io, bin_dir);
+    errdefer Io.Dir.cwd().deleteFile(io, next_path) catch {};
 
     if (!try stageCandidateBinary(gpa, io, opts, next_path)) {
         _ = m.step(.build_fail);
