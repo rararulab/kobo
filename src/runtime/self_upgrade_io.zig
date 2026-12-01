@@ -292,37 +292,37 @@ fn snapshotExecutableAtomic(gpa: Allocator, io: Io, src: []const u8, dst: []cons
     return true;
 }
 
+fn runProcOk(gpa: Allocator, io: Io, argv: []const []const u8) bool {
+    limits.assert(argv.len > 0);
+    const res = std.process.run(gpa, io, .{
+        .argv = argv,
+        .stdout_limit = .limited(limits.max_subprocess_output_bytes),
+        .stderr_limit = .limited(limits.max_subprocess_output_bytes),
+    }) catch return false;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    return switch (res.term) {
+        .exited => |c| c == 0,
+        else => false,
+    };
+}
+
 fn copyExecutable(gpa: Allocator, io: Io, src: []const u8, dst: []const u8) bool {
     limits.assert(src.len > 0);
     limits.assert(dst.len > 0);
-    const res = std.process.run(gpa, io, .{
-        .argv = &.{ "/bin/cp", "-f", "--", src, dst },
-        .stdout_limit = .limited(limits.max_subprocess_output_bytes),
-        .stderr_limit = .limited(limits.max_subprocess_output_bytes),
-    }) catch {
+    limits.assert(!std.mem.eql(u8, src, dst));
+    // Unlink any stale destination first so macOS arm64 never overwrites an existing binary inode in-place.
+    Io.Dir.cwd().deleteFile(io, dst) catch {};
+    if (!runProcOk(gpa, io, &.{ "/bin/cp", "-f", "--", src, dst })) {
+        Io.Dir.cwd().deleteFile(io, dst) catch {};
         return false;
-    };
-    defer gpa.free(res.stdout);
-    defer gpa.free(res.stderr);
-    const ok = switch (res.term) {
-        .exited => |c| c == 0,
-        else => false,
-    };
-    if (!ok) return false;
+    }
     // Place `--` before the mode operand for POSIX/BSD chmod compatibility on macOS and Linux.
-    const ch = std.process.run(gpa, io, .{
-        .argv = &.{ "/bin/chmod", "--", "+x", dst },
-        .stdout_limit = .limited(limits.max_subprocess_output_bytes),
-        .stderr_limit = .limited(limits.max_subprocess_output_bytes),
-    }) catch {
+    if (!runProcOk(gpa, io, &.{ "/bin/chmod", "--", "+x", dst })) {
+        Io.Dir.cwd().deleteFile(io, dst) catch {};
         return false;
-    };
-    defer gpa.free(ch.stdout);
-    defer gpa.free(ch.stderr);
-    return switch (ch.term) {
-        .exited => |c| c == 0,
-        else => false,
-    };
+    }
+    return true;
 }
 
 fn resolveAbsPath(gpa: Allocator, io: Io, base: []const u8, sub: []const u8) ![]u8 {
