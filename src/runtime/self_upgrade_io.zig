@@ -117,6 +117,7 @@ pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutc
     errdefer gpa.free(prev_path);
     const next_path = try std.fmt.allocPrint(gpa, "{s}/kobo.next", .{bin_dir});
     defer gpa.free(next_path);
+    errdefer Io.Dir.cwd().deleteFile(io, next_path) catch {};
 
     if (daemon_io.validateConfig(opts.api_daemon)) |bad_status| {
         return makeUpgradeOutcome(gpa, false, false, m, bad_status, live_path, prev_path, "Invalid API daemon config; aborted upgrade and preserved kobo.live");
@@ -150,7 +151,6 @@ fn promoteAndVerifyLive(
     next_path: []const u8,
 ) !UpgradeOutcome {
     limits.assert(daemon_io.validateConfig(opts.api_daemon) == null);
-    errdefer Io.Dir.cwd().deleteFile(io, next_path) catch {};
     const had_prev_live = try pathExistsStrict(io, live_path);
     if (had_prev_live and !snapshotExecutableAtomic(gpa, io, live_path, prev_path)) {
         _ = m.step(.canary_fail);
