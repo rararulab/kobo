@@ -257,7 +257,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         if (argv.has("--self-upgrade") and !main_ci_red) {
             var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{
                 .state_dir = ctx.state_dir,
-                .api_daemon = parseApiDaemonConfig(argv),
+                .api_daemon = parseApiDaemonConfig(ctx, argv),
             });
             defer up.deinit(ctx.gpa);
             try ctx.out.print("  self-upgrade: promoted={s} rolled_back={s} frozen={s} api_daemon={s} ({s})\n", .{
@@ -272,15 +272,21 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
     }
 }
 
-fn parseApiDaemonConfig(argv: args_mod.ArgView) lifecycle.ApiDaemonConfig {
+fn nonFlagValue(raw: ?[]const u8) ?[]const u8 {
+    const val = raw orelse return null;
+    if (val.len == 0 or std.mem.startsWith(u8, val, "--")) return null;
+    return val;
+}
+
+fn parseApiDaemonConfig(ctx: *const Context, argv: args_mod.ArgView) lifecycle.ApiDaemonConfig {
     var api_daemon: lifecycle.ApiDaemonConfig = .{
         .enabled = !argv.has("--no-api-restart"),
     };
-    if (argv.str("--api-service")) |svc| {
-        if (svc.len > 0) api_daemon.service_label = svc;
+    if (nonFlagValue(argv.str("--api-service")) orelse nonFlagValue(ctx.getEnv("KOBO_API_SERVICE"))) |svc| {
+        api_daemon.service_label = svc;
     }
-    if (argv.str("--healthz-url")) |url| {
-        if (url.len > 0) api_daemon.healthz_url = url;
+    if (nonFlagValue(argv.str("--healthz-url")) orelse nonFlagValue(ctx.getEnv("KOBO_API_HEALTHZ_URL"))) |url| {
+        api_daemon.healthz_url = url;
     }
     return api_daemon;
 }
@@ -294,7 +300,7 @@ fn cmdSelfUpgrade(ctx: *Context, argv: args_mod.ArgView) !void {
         var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{
             .state_dir = ctx.state_dir,
             .canary_cmd = argv.strOr("--canary-cmd", "./holdout/verify.sh"),
-            .api_daemon = parseApiDaemonConfig(argv),
+            .api_daemon = parseApiDaemonConfig(ctx, argv),
         });
         defer up.deinit(ctx.gpa);
         return ctx.out.print("Self-upgrade: promoted={s} rolled_back={s} frozen={s} api_daemon={s}\n  live: {s}\n  prev: {s}\n  note: {s}\n", .{

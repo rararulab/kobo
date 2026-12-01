@@ -15,10 +15,16 @@ HEALTHZ_URL="${KOBO_API_HEALTHZ_URL:-http://127.0.0.1:8787/healthz}"
 NO_API_RESTART=0
 
 require_arg() {
-  if [ "$1" -lt 2 ] || [ -z "${3:-}" ]; then
+  if [ "$1" -lt 2 ]; then
     echo "[self-upgrade] Missing or empty value for option: $2" >&2
     exit 2
   fi
+  case "${3:-}" in
+    ""|--*)
+      echo "[self-upgrade] Missing or empty value for option: $2" >&2
+      exit 2
+      ;;
+  esac
 }
 
 while [ $# -gt 0 ]; do
@@ -52,6 +58,6 @@ else
 fi
 printf '%s\n' "$UPGRADE_OUT"
 case "$UPGRADE_OUT" in
-  *"promoted=true"*) exit 0 ;;
+  "Self-upgrade: promoted=true "*) exit 0 ;;
   *) exit 1 ;;
 esac
