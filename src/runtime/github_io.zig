@@ -118,13 +118,26 @@ pub fn publishTicketPr(
     return makeOutcome(store.gpa, true, true, true, merged, plan.head_sha, pr_url, note);
 }
 
-fn ensurePrExists(gpa: Allocator, io: Io, cwd: []const u8, plan: *const gh_engine.PrReleasePlan, repo_slug: ?[]const u8) ![]u8 {
-    var view_argv: std.ArrayList([]const u8) = .empty;
-    defer view_argv.deinit(gpa);
-    try view_argv.appendSlice(gpa, &.{ "gh", "pr", "view", plan.branch, "--json", "url", "--jq", ".url" });
-    if (repo_slug) |s| if (s.len > 0) try view_argv.appendSlice(gpa, &.{ "-R", s });
+fn buildOpenPrLookupArgv(gpa: Allocator, branch: []const u8, repo_slug: ?[]const u8) !std.ArrayList([]const u8) {
+    limits.assert(branch.len > 0);
+    var argv: std.ArrayList([]const u8) = .empty;
+    errdefer argv.deinit(gpa);
+    try argv.appendSlice(gpa, &.{
+        "gh",      "pr",   "list",              "--head", branch,
+        "--state", "open", "--limit",           "1",      "--json",
+        "url",     "--jq", ".[0].url // empty",
+    });
+    if (trimNonEmpty(repo_slug)) |slug| {
+        try argv.appendSlice(gpa, &.{ "-R", slug });
+    }
+    return argv;
+}
 
-    if (runInDirCapture(gpa, io, cwd, view_argv.items)) |existing| {
+fn ensurePrExists(gpa: Allocator, io: Io, cwd: []const u8, plan: *const gh_engine.PrReleasePlan, repo_slug: ?[]const u8) ![]u8 {
+    var lookup_argv = try buildOpenPrLookupArgv(gpa, plan.branch, repo_slug);
+    defer lookup_argv.deinit(gpa);
+
+    if (runInDirCapture(gpa, io, cwd, lookup_argv.items)) |existing| {
         const trimmed = std.mem.trim(u8, existing, " \r\n\t");
         if (trimmed.len > 0) {
             const out = try gpa.dupe(u8, trimmed);
@@ -142,7 +155,7 @@ fn ensurePrExists(gpa: Allocator, io: Io, cwd: []const u8, plan: *const gh_engin
         plan.branch, "--title",        plan.title,
         "--body",    plan.body,
     });
-    if (repo_slug) |s| if (s.len > 0) try create_argv.appendSlice(gpa, &.{ "-R", s });
+    if (trimNonEmpty(repo_slug)) |s| try create_argv.appendSlice(gpa, &.{ "-R", s });
     const raw = try runInDirCapture(gpa, io, cwd, create_argv.items);
     defer gpa.free(raw);
     return gpa.dupe(u8, std.mem.trim(u8, raw, " \r\n\t"));
@@ -218,6 +231,19 @@ fn effectiveRemoveLabel(add_label: ?[]const u8, remove_label: ?[]const u8) ?[]co
     return clean_rem;
 }
 
+const LabelStyle = struct {
+    color: []const u8,
+    description: []const u8,
+};
+
+const label_styles = std.StaticStringMap(LabelStyle).initComptime(.{
+    .{ gh_engine.label_auto, LabelStyle{ .color = "5E6AD2", .description = "Autonomous Kobo software factory pickup" } },
+    .{ gh_engine.label_in_progress, LabelStyle{ .color = "1D76DB", .description = "Kobo agent actively implementing or verifying" } },
+    .{ gh_engine.label_pr_open, LabelStyle{ .color = "FBCA04", .description = "Kobo release PR opened and awaiting CI/merge" } },
+    .{ gh_engine.label_done, LabelStyle{ .color = "0E8A16", .description = "Kobo released live and verified" } },
+    .{ gh_engine.label_blocked, LabelStyle{ .color = "D93F0B", .description = "Kobo paused awaiting human gate or unblock" } },
+});
+
 pub fn updateIssueLifecycleInDir(
     gpa: Allocator,
     io: Io,
@@ -236,16 +262,58 @@ pub fn updateIssueLifecycleInDir(
     const clean_add = trimNonEmpty(add_label);
     const effective_rem = effectiveRemoveLabel(clean_add, remove_label);
     if (clean_add != null or effective_rem != null) {
-        const edited = editIssueLabels(gpa, io, cwd, clean_repo, num_str, clean_add, effective_rem);
-        if (!edited and clean_add != null and effective_rem != null) {
-            // Fallback: still apply add_label if remove_label was absent on the issue/repo.
-            _ = editIssueLabels(gpa, io, cwd, clean_repo, num_str, clean_add, null);
+        var edited = editIssueLabels(gpa, io, cwd, clean_repo, num_str, clean_add, effective_rem);
+        if (!edited) {
+            if (clean_add) |lbl| {
+                // Best-effort: auto-create missing lifecycle label on the repo before retrying.
+                if (ensureIssueLabel(gpa, io, cwd, clean_repo, lbl)) {
+                    edited = editIssueLabels(gpa, io, cwd, clean_repo, num_str, clean_add, effective_rem);
+                }
+                if (!edited and effective_rem != null) {
+                    // Fallback: still apply add_label if remove_label was absent on the issue/repo.
+                    _ = editIssueLabels(gpa, io, cwd, clean_repo, num_str, clean_add, null);
+                }
+            }
         }
     }
 
     if (trimNonEmpty(comment_body)) |clean_body| {
         _ = commentOnIssue(gpa, io, cwd, clean_repo, num_str, clean_body);
     }
+}
+
+fn buildLabelCreateArgv(
+    gpa: Allocator,
+    repo_slug: ?[]const u8,
+    label: []const u8,
+) !std.ArrayList([]const u8) {
+    limits.assert(label.len > 0);
+    const style = label_styles.get(label) orelse LabelStyle{
+        .color = "5E6AD2",
+        .description = "Kobo autonomous lifecycle status label",
+    };
+    var argv: std.ArrayList([]const u8) = .empty;
+    errdefer argv.deinit(gpa);
+    try argv.appendSlice(gpa, &.{
+        "gh",      "label",     "create",        label,
+        "--color", style.color, "--description", style.description,
+    });
+    if (trimNonEmpty(repo_slug)) |slug| {
+        try argv.appendSlice(gpa, &.{ "-R", slug });
+    }
+    return argv;
+}
+
+fn ensureIssueLabel(
+    gpa: Allocator,
+    io: Io,
+    cwd: ?[]const u8,
+    repo_slug: ?[]const u8,
+    label: []const u8,
+) bool {
+    var argv = buildLabelCreateArgv(gpa, repo_slug, label) catch return false;
+    defer argv.deinit(gpa);
+    return runGhOkInDir(gpa, io, cwd, argv.items);
 }
 
 fn buildIssueEditArgv(
@@ -419,4 +487,33 @@ test "runtime github_io syncGitHubIssues persists ingested tickets with override
     try std.testing.expectEqual(@as(usize, 6), same_label_argv.items.len);
     try std.testing.expectEqualStrings("--add-label", same_label_argv.items[4]);
     try std.testing.expectEqualStrings("kobo:blocked", same_label_argv.items[5]);
+}
+
+test "runtime github_io builds open-only PR lookup and lifecycle label creation argv" {
+    const gpa = std.testing.allocator;
+
+    var pr_lookup = try buildOpenPrLookupArgv(gpa, "factory/META-T3", "rararulab/kobo");
+    defer pr_lookup.deinit(gpa);
+    try std.testing.expectEqualStrings("list", pr_lookup.items[2]);
+    try std.testing.expectEqualStrings("--head", pr_lookup.items[3]);
+    try std.testing.expectEqualStrings("factory/META-T3", pr_lookup.items[4]);
+    try std.testing.expectEqualStrings("--state", pr_lookup.items[5]);
+    try std.testing.expectEqualStrings("open", pr_lookup.items[6]);
+    try std.testing.expectEqualStrings("-R", pr_lookup.items[13]);
+    try std.testing.expectEqualStrings("rararulab/kobo", pr_lookup.items[14]);
+
+    var lbl_argv = try buildLabelCreateArgv(gpa, "rararulab/kobo", gh_engine.label_in_progress);
+    defer lbl_argv.deinit(gpa);
+    try std.testing.expectEqualStrings("label", lbl_argv.items[1]);
+    try std.testing.expectEqualStrings("create", lbl_argv.items[2]);
+    try std.testing.expectEqualStrings(gh_engine.label_in_progress, lbl_argv.items[3]);
+    try std.testing.expectEqualStrings("--color", lbl_argv.items[4]);
+    try std.testing.expectEqualStrings("1D76DB", lbl_argv.items[5]);
+    try std.testing.expectEqualStrings("-R", lbl_argv.items[8]);
+    try std.testing.expectEqualStrings("rararulab/kobo", lbl_argv.items[9]);
+
+    var custom_lbl = try buildLabelCreateArgv(gpa, "  ", "kobo:custom");
+    defer custom_lbl.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 8), custom_lbl.items.len);
+    try std.testing.expectEqualStrings("kobo:custom", custom_lbl.items[3]);
 }
