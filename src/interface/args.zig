@@ -209,20 +209,90 @@ pub fn parseSelfUpgradeArgs(
     };
 }
 
-/// Parses `--no-api-restart`, `--api-service`, and `--healthz-url` with fail-closed CLI validation
-/// and sanitized environment-variable fallback (`KOBO_API_SERVICE`, `KOBO_API_HEALTHZ_URL`).
-pub fn parseApiDaemonConfig(
+pub const LoopSelfUpgradeArgs = struct {
+    enabled: bool = false,
+    api_daemon: lifecycle.ApiDaemonConfig = .{},
+};
+
+const LoopApiToken = enum {
+    self_upgrade,
+    no_api_restart,
+    api_service,
+    healthz_url,
+    other_value_flag,
+};
+
+const loop_api_token_map = std.StaticStringMap(LoopApiToken).initComptime(.{
+    .{ "--self-upgrade", .self_upgrade },
+    .{ "--no-api-restart", .no_api_restart },
+    .{ "--api-service", .api_service },
+    .{ "--healthz-url", .healthz_url },
+    .{ "--project", .other_value_flag },
+    .{ "--max-cycles", .other_value_flag },
+    .{ "--max-steps", .other_value_flag },
+    .{ "--concurrency", .other_value_flag },
+    .{ "--sandbox", .other_value_flag },
+    .{ "--ssh-host", .other_value_flag },
+    .{ "--ssh-dir", .other_value_flag },
+    .{ "--impl-cmd", .other_value_flag },
+    .{ "--verify-cmd", .other_value_flag },
+    .{ "--review-cmd", .other_value_flag },
+    .{ "--holdout-cmd", .other_value_flag },
+    .{ "--research-cmd", .other_value_flag },
+    .{ "--release-cmd", .other_value_flag },
+    .{ "--repo", .other_value_flag },
+    .{ "--label", .other_value_flag },
+});
+
+/// Parses `kobo loop` self-upgrade and API daemon flags token-by-token, skipping payload
+/// values of other loop value flags and failing closed on malformed or orphaned API options.
+pub fn parseLoopSelfUpgradeArgs(
     argv: ArgView,
     env: ?*const std.process.Environ.Map,
-) error{InvalidFlagValue}!lifecycle.ApiDaemonConfig {
-    var api_daemon: lifecycle.ApiDaemonConfig = .{ .enabled = !argv.has("--no-api-restart") };
-    if (try argv.flagOrEnvStrict("--api-service", env, "KOBO_API_SERVICE", lifecycle.isValidServiceLabel)) |svc| {
+) error{InvalidFlagValue}!LoopSelfUpgradeArgs {
+    var has_self_upgrade = false;
+    var has_api_opts = false;
+    var no_api_restart = false;
+    var cli_service: ?[]const u8 = null;
+    var cli_healthz: ?[]const u8 = null;
+
+    var i: usize = 0;
+    while (i < argv.items.len) : (i += 1) {
+        const tok = loop_api_token_map.get(argv.items[i]) orelse continue;
+        switch (tok) {
+            .self_upgrade => has_self_upgrade = true,
+            .no_api_restart => {
+                no_api_restart = true;
+                has_api_opts = true;
+            },
+            .api_service => {
+                cli_service = try nextValidatedValue(argv.items, &i, lifecycle.isValidServiceLabel);
+                has_api_opts = true;
+            },
+            .healthz_url => {
+                cli_healthz = try nextValidatedValue(argv.items, &i, lifecycle.isValidHealthzUrl);
+                has_api_opts = true;
+            },
+            .other_value_flag => {
+                if (i + 1 < argv.items.len) i += 1;
+            },
+        }
+    }
+
+    if (!has_self_upgrade and has_api_opts) return error.InvalidFlagValue;
+    if (!has_self_upgrade) return .{ .enabled = false };
+
+    var api_daemon: lifecycle.ApiDaemonConfig = .{ .enabled = !no_api_restart };
+    if (cli_service orelse envValidatedValue(env, "KOBO_API_SERVICE", lifecycle.isValidServiceLabel)) |svc| {
         api_daemon.service_label = svc;
     }
-    if (try argv.flagOrEnvStrict("--healthz-url", env, "KOBO_API_HEALTHZ_URL", lifecycle.isValidHealthzUrl)) |url| {
+    if (cli_healthz orelse envValidatedValue(env, "KOBO_API_HEALTHZ_URL", lifecycle.isValidHealthzUrl)) |url| {
         api_daemon.healthz_url = url;
     }
-    return api_daemon;
+    return .{
+        .enabled = true,
+        .api_daemon = api_daemon,
+    };
 }
 
 fn isValueFlag(arg: []const u8, value_flags: []const []const u8) bool {
@@ -267,29 +337,46 @@ test "ArgView extracts flags and positionals cleanly" {
     try std.testing.expectError(error.InvalidFlagValue, ArgView.init(&.{ "--svc", "bad/svc" }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash));
 }
 
-test "parseApiDaemonConfig resolves CLI flags, env fallback, and fails closed on invalid CLI args" {
+test "parseLoopSelfUpgradeArgs skips other flag payloads, resolves env fallback, and fails closed" {
     var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
     try env.put("KOBO_API_SERVICE", "com.example.env-api");
     try env.put("KOBO_API_HEALTHZ_URL", "http://127.0.0.1:9999/healthz");
 
-    const from_env = try parseApiDaemonConfig(ArgView.init(&.{"--no-api-restart"}), &env);
-    try std.testing.expect(!from_env.enabled);
-    try std.testing.expectEqualStrings("com.example.env-api", from_env.service_label);
-    try std.testing.expectEqualStrings("http://127.0.0.1:9999/healthz", from_env.healthz_url);
+    const disabled = try parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--project", "--self-upgrade" }), &env);
+    try std.testing.expect(!disabled.enabled);
 
-    const from_cli = try parseApiDaemonConfig(
-        ArgView.init(&.{ "--api-service", "com.example.cli-api", "--healthz-url", "http://127.0.0.1:8888/healthz" }),
+    const from_env = try parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--self-upgrade", "--no-api-restart" }), &env);
+    try std.testing.expect(from_env.enabled);
+    try std.testing.expect(!from_env.api_daemon.enabled);
+    try std.testing.expectEqualStrings("com.example.env-api", from_env.api_daemon.service_label);
+    try std.testing.expectEqualStrings("http://127.0.0.1:9999/healthz", from_env.api_daemon.healthz_url);
+
+    // Payload values of unrelated loop value flags must never toggle or break API daemon parsing.
+    const skip_payloads = try parseLoopSelfUpgradeArgs(
+        ArgView.init(&.{ "--once", "--self-upgrade", "--impl-cmd", "--no-api-restart", "--verify-cmd", "--api-service" }),
+        &env,
+    );
+    try std.testing.expect(skip_payloads.enabled);
+    try std.testing.expect(skip_payloads.api_daemon.enabled);
+    try std.testing.expectEqualStrings("com.example.env-api", skip_payloads.api_daemon.service_label);
+
+    const from_cli = try parseLoopSelfUpgradeArgs(
+        ArgView.init(&.{ "--self-upgrade", "--api-service", "com.example.cli-api", "--healthz-url", "http://127.0.0.1:8888/healthz" }),
         &env,
     );
     try std.testing.expect(from_cli.enabled);
-    try std.testing.expectEqualStrings("com.example.cli-api", from_cli.service_label);
-    try std.testing.expectEqualStrings("http://127.0.0.1:8888/healthz", from_cli.healthz_url);
+    try std.testing.expect(from_cli.api_daemon.enabled);
+    try std.testing.expectEqualStrings("com.example.cli-api", from_cli.api_daemon.service_label);
+    try std.testing.expectEqualStrings("http://127.0.0.1:8888/healthz", from_cli.api_daemon.healthz_url);
 
-    try std.testing.expectError(error.InvalidFlagValue, parseApiDaemonConfig(ArgView.init(&.{ "--api-service", "bad/label" }), &env));
-    try std.testing.expectError(error.InvalidFlagValue, parseApiDaemonConfig(ArgView.init(&.{ "--api-service", "--no-api-restart" }), &env));
-    try std.testing.expectError(error.InvalidFlagValue, parseApiDaemonConfig(ArgView.init(&.{ "--healthz-url", "file:///etc/passwd" }), &env));
-    try std.testing.expectError(error.InvalidFlagValue, parseApiDaemonConfig(ArgView.init(&.{ "--healthz-url", "http://:8787/healthz" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--no-api-restart" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--api-service", "bad/label" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--api-service", "--self-upgrade" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--self-upgrade", "--api-service", "bad/label" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--self-upgrade", "--api-service", "--no-api-restart" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--self-upgrade", "--healthz-url", "file:///etc/passwd" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--self-upgrade", "--healthz-url", "http://:8787/healthz" }), &env));
 }
 
 test "parseSelfUpgradeArgs enforces strict token-by-token validation and rejects malformed flags" {

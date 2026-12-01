@@ -229,7 +229,7 @@ fn cmdRun(ctx: *Context, argv: args_mod.ArgView) !void {
 
 fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
     const hooks = parseStepHooks(ctx, argv, true);
-    const api_daemon = if (argv.has("--self-upgrade")) try args_mod.parseApiDaemonConfig(argv, ctx.env) else lifecycle.ApiDaemonConfig{};
+    const loop_upgrade = try args_mod.parseLoopSelfUpgradeArgs(argv, ctx.env);
     const max_cycles: u32 = if (argv.has("--once")) 1 else argv.intOr(u32, "--max-cycles", 1);
 
     for (0..max_cycles) |cycle| {
@@ -255,10 +255,10 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             defer rep.deinit(ctx.gpa);
             try ctx.out.print("  audit: events={d} graduation_candidates={d} proposals_filed={d} report={s}\n", .{ rep.total_events, rep.graduation_candidates, rep.proposals_filed, rep.report_path });
         }
-        if (argv.has("--self-upgrade") and !main_ci_red) {
+        if (loop_upgrade.enabled and !main_ci_red) {
             var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{
                 .state_dir = ctx.state_dir,
-                .api_daemon = api_daemon,
+                .api_daemon = loop_upgrade.api_daemon,
             });
             defer up.deinit(ctx.gpa);
             try ctx.out.print("  self-upgrade: promoted={s} rolled_back={s} frozen={s} api_daemon={s} ({s})\n", .{
