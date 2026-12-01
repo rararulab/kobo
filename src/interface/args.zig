@@ -67,11 +67,7 @@ pub const ArgView = struct {
         comptime validFn: fn ([]const u8) bool,
     ) error{InvalidFlagValue}!?[]const u8 {
         if (try self.flagStrict(flag, validFn)) |val| return val;
-        const map = env orelse return null;
-        if (cleanValue(map.get(env_key))) |val| {
-            if (validFn(val)) return val;
-        }
-        return null;
+        return envValidatedValue(env, env_key, validFn);
     }
 
     pub fn int(self: ArgView, comptime T: type, flag: []const u8) ?T {
@@ -102,6 +98,115 @@ pub const ArgView = struct {
 
 pub fn isNonEmpty(val: []const u8) bool {
     return val.len > 0;
+}
+
+pub const SelfUpgradeMode = enum { status, run, unfreeze };
+
+pub const SelfUpgradeArgs = struct {
+    mode: SelfUpgradeMode = .status,
+    canary_cmd: []const u8 = "./holdout/verify.sh",
+    api_daemon: lifecycle.ApiDaemonConfig = .{},
+};
+
+const SelfUpgradeFlag = enum {
+    run,
+    unfreeze,
+    no_api_restart,
+    api_service,
+    healthz_url,
+    canary_cmd,
+};
+
+const self_upgrade_flag_map = std.StaticStringMap(SelfUpgradeFlag).initComptime(.{
+    .{ "--run", .run },
+    .{ "--unfreeze", .unfreeze },
+    .{ "--no-api-restart", .no_api_restart },
+    .{ "--api-service", .api_service },
+    .{ "--healthz-url", .healthz_url },
+    .{ "--canary-cmd", .canary_cmd },
+});
+
+fn nextValidatedValue(
+    items: []const []const u8,
+    idx: *usize,
+    comptime validFn: fn ([]const u8) bool,
+) error{InvalidFlagValue}![]const u8 {
+    if (idx.* + 1 >= items.len) return error.InvalidFlagValue;
+    const val = ArgView.cleanValue(items[idx.* + 1]) orelse return error.InvalidFlagValue;
+    if (!validFn(val)) return error.InvalidFlagValue;
+    idx.* += 1;
+    return val;
+}
+
+fn envValidatedValue(
+    env: ?*const std.process.Environ.Map,
+    env_key: []const u8,
+    comptime validFn: fn ([]const u8) bool,
+) ?[]const u8 {
+    const map = env orelse return null;
+    if (ArgView.cleanValue(map.get(env_key))) |val| {
+        if (validFn(val)) return val;
+    }
+    return null;
+}
+
+/// Strictly parses `kobo self-upgrade` arguments token-by-token, failing closed on unknown
+/// flags, missing/invalid values, conflicting `--run`/`--unfreeze`, or run-only options
+/// passed without `--run`.
+pub fn parseSelfUpgradeArgs(
+    argv: ArgView,
+    env: ?*const std.process.Environ.Map,
+) error{InvalidFlagValue}!SelfUpgradeArgs {
+    var has_run = false;
+    var has_unfreeze = false;
+    var has_run_opts = false;
+    var no_api_restart = false;
+    var cli_service: ?[]const u8 = null;
+    var cli_healthz: ?[]const u8 = null;
+    var canary_cmd: []const u8 = "./holdout/verify.sh";
+
+    var i: usize = 0;
+    while (i < argv.items.len) : (i += 1) {
+        const flag = self_upgrade_flag_map.get(argv.items[i]) orelse return error.InvalidFlagValue;
+        switch (flag) {
+            .run => has_run = true,
+            .unfreeze => has_unfreeze = true,
+            .no_api_restart => {
+                no_api_restart = true;
+                has_run_opts = true;
+            },
+            .api_service => {
+                cli_service = try nextValidatedValue(argv.items, &i, lifecycle.isValidServiceLabel);
+                has_run_opts = true;
+            },
+            .healthz_url => {
+                cli_healthz = try nextValidatedValue(argv.items, &i, lifecycle.isValidHealthzUrl);
+                has_run_opts = true;
+            },
+            .canary_cmd => {
+                canary_cmd = try nextValidatedValue(argv.items, &i, isNonEmpty);
+                has_run_opts = true;
+            },
+        }
+    }
+
+    if (has_run and has_unfreeze) return error.InvalidFlagValue;
+    if (!has_run and has_run_opts) return error.InvalidFlagValue;
+    if (has_unfreeze) return .{ .mode = .unfreeze };
+    if (!has_run) return .{ .mode = .status };
+
+    var api_daemon: lifecycle.ApiDaemonConfig = .{ .enabled = !no_api_restart };
+    if (cli_service orelse envValidatedValue(env, "KOBO_API_SERVICE", lifecycle.isValidServiceLabel)) |svc| {
+        api_daemon.service_label = svc;
+    }
+    if (cli_healthz orelse envValidatedValue(env, "KOBO_API_HEALTHZ_URL", lifecycle.isValidHealthzUrl)) |url| {
+        api_daemon.healthz_url = url;
+    }
+    return .{
+        .mode = .run,
+        .canary_cmd = canary_cmd,
+        .api_daemon = api_daemon,
+    };
 }
 
 /// Parses `--no-api-restart`, `--api-service`, and `--healthz-url` with fail-closed CLI validation
@@ -185,4 +290,41 @@ test "parseApiDaemonConfig resolves CLI flags, env fallback, and fails closed on
     try std.testing.expectError(error.InvalidFlagValue, parseApiDaemonConfig(ArgView.init(&.{ "--api-service", "--no-api-restart" }), &env));
     try std.testing.expectError(error.InvalidFlagValue, parseApiDaemonConfig(ArgView.init(&.{ "--healthz-url", "file:///etc/passwd" }), &env));
     try std.testing.expectError(error.InvalidFlagValue, parseApiDaemonConfig(ArgView.init(&.{ "--healthz-url", "http://:8787/healthz" }), &env));
+}
+
+test "parseSelfUpgradeArgs enforces strict token-by-token validation and rejects malformed flags" {
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("KOBO_API_SERVICE", "com.example.env-api");
+    try env.put("KOBO_API_HEALTHZ_URL", "http://127.0.0.1:9999/healthz");
+
+    const status = try parseSelfUpgradeArgs(ArgView.init(&.{}), &env);
+    try std.testing.expectEqual(SelfUpgradeMode.status, status.mode);
+
+    const unfreeze = try parseSelfUpgradeArgs(ArgView.init(&.{"--unfreeze"}), &env);
+    try std.testing.expectEqual(SelfUpgradeMode.unfreeze, unfreeze.mode);
+
+    const run_env = try parseSelfUpgradeArgs(ArgView.init(&.{"--run"}), &env);
+    try std.testing.expectEqual(SelfUpgradeMode.run, run_env.mode);
+    try std.testing.expect(run_env.api_daemon.enabled);
+    try std.testing.expectEqualStrings("com.example.env-api", run_env.api_daemon.service_label);
+    try std.testing.expectEqualStrings("http://127.0.0.1:9999/healthz", run_env.api_daemon.healthz_url);
+
+    const run_cli = try parseSelfUpgradeArgs(
+        ArgView.init(&.{ "--run", "--no-api-restart", "--api-service", "com.example.cli", "--healthz-url", "http://127.0.0.1:8787/healthz", "--canary-cmd", "true" }),
+        &env,
+    );
+    try std.testing.expectEqual(SelfUpgradeMode.run, run_cli.mode);
+    try std.testing.expect(!run_cli.api_daemon.enabled);
+    try std.testing.expectEqualStrings("com.example.cli", run_cli.api_daemon.service_label);
+    try std.testing.expectEqualStrings("true", run_cli.canary_cmd);
+
+    // Malformed flag combinations must fail closed instead of triggering --unfreeze or silent fallback.
+    try std.testing.expectError(error.InvalidFlagValue, parseSelfUpgradeArgs(ArgView.init(&.{ "--run", "--unfreeze" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseSelfUpgradeArgs(ArgView.init(&.{ "--api-service", "--unfreeze" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseSelfUpgradeArgs(ArgView.init(&.{ "--healthz-url", "--unfreeze" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseSelfUpgradeArgs(ArgView.init(&.{ "--canary-cmd", "--unfreeze" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseSelfUpgradeArgs(ArgView.init(&.{ "--unfreeze", "--no-api-restart" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseSelfUpgradeArgs(ArgView.init(&.{ "--api-service", "com.example.cli" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseSelfUpgradeArgs(ArgView.init(&.{ "--run", "--unknown-flag" }), &env));
 }

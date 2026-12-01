@@ -274,30 +274,32 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
 }
 
 fn cmdSelfUpgrade(ctx: *Context, argv: args_mod.ArgView) !void {
-    if (argv.has("--run") and argv.has("--unfreeze")) return error.InvalidFlagValue;
-    if (argv.has("--unfreeze")) {
-        try lifecycle.unfreezeUpgradeState(ctx.gpa, ctx.io, ctx.state_dir);
-        return ctx.out.writeAll("Unfroze Kobo self-evolution state (consecutive_failures reset to 0).\n");
+    const opts = try args_mod.parseSelfUpgradeArgs(argv, ctx.env);
+    switch (opts.mode) {
+        .unfreeze => {
+            try lifecycle.unfreezeUpgradeState(ctx.gpa, ctx.io, ctx.state_dir);
+            return ctx.out.writeAll("Unfroze Kobo self-evolution state (consecutive_failures reset to 0).\n");
+        },
+        .run => {
+            var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{
+                .state_dir = ctx.state_dir,
+                .canary_cmd = opts.canary_cmd,
+                .api_daemon = opts.api_daemon,
+            });
+            defer up.deinit(ctx.gpa);
+            return ctx.out.print("Self-upgrade: promoted={s} rolled_back={s} frozen={s} api_daemon={s}\n  live: {s}\n  prev: {s}\n  note: {s}\n", .{
+                if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", @tagName(up.api_daemon_status), up.live_binary_path, up.prev_binary_path, up.note,
+            });
+        },
+        .status => {
+            var owned = try lifecycle.loadUpgradeState(ctx.gpa, ctx.io, ctx.state_dir);
+            defer owned.deinit();
+            const st = owned.state;
+            try ctx.out.print("Kobo Self-Upgrade Status (state={s})\n  frozen: {s} | consecutive_failures: {d}/{d}\n  succeeded: {d} | rolled_back: {d} | last_good_sha: {s}\n", .{
+                ctx.state_dir, if (st.frozen) "true" else "false", st.consecutive_failures, self_upgrade.max_consecutive_failures, st.upgrades_succeeded, st.upgrades_rolled_back, st.last_good_sha,
+            });
+        },
     }
-    if (argv.has("--run")) {
-        const api_daemon = try args_mod.parseApiDaemonConfig(argv, ctx.env);
-        const canary_cmd = (try argv.flagStrict("--canary-cmd", args_mod.isNonEmpty)) orelse "./holdout/verify.sh";
-        var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{
-            .state_dir = ctx.state_dir,
-            .canary_cmd = canary_cmd,
-            .api_daemon = api_daemon,
-        });
-        defer up.deinit(ctx.gpa);
-        return ctx.out.print("Self-upgrade: promoted={s} rolled_back={s} frozen={s} api_daemon={s}\n  live: {s}\n  prev: {s}\n  note: {s}\n", .{
-            if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", @tagName(up.api_daemon_status), up.live_binary_path, up.prev_binary_path, up.note,
-        });
-    }
-    var owned = try lifecycle.loadUpgradeState(ctx.gpa, ctx.io, ctx.state_dir);
-    defer owned.deinit();
-    const st = owned.state;
-    try ctx.out.print("Kobo Self-Upgrade Status (state={s})\n  frozen: {s} | consecutive_failures: {d}/{d}\n  succeeded: {d} | rolled_back: {d} | last_good_sha: {s}\n", .{
-        ctx.state_dir, if (st.frozen) "true" else "false", st.consecutive_failures, self_upgrade.max_consecutive_failures, st.upgrades_succeeded, st.upgrades_rolled_back, st.last_good_sha,
-    });
 }
 
 fn cmdDaemon(ctx: *Context, argv: args_mod.ArgView) !void {
@@ -564,7 +566,7 @@ fn printUsage(out: *Io.Writer) !void {
     );
 }
 
-test "cmdSelfUpgrade fails closed on conflicting --run and --unfreeze without unfreezing state" {
+test "cmdSelfUpgrade fails closed on malformed or conflicting --unfreeze args without unfreezing state" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     const state_dir = ".factory/test-cli-self-upgrade-failclosed";
@@ -575,8 +577,15 @@ test "cmdSelfUpgrade fails closed on conflicting --run and --unfreeze without un
 
     var sink: Io.Writer.Allocating = .init(gpa);
     defer sink.deinit();
-    const args = [_][]const u8{ "kobo", "--state-dir", state_dir, "self-upgrade", "--run", "--api-service", "--unfreeze" };
-    try std.testing.expectError(error.InvalidFlagValue, execute(gpa, io, &args, &sink.writer));
+    const bad_cases = [_][]const []const u8{
+        &.{ "kobo", "--state-dir", state_dir, "self-upgrade", "--run", "--api-service", "--unfreeze" },
+        &.{ "kobo", "--state-dir", state_dir, "self-upgrade", "--api-service", "--unfreeze" },
+        &.{ "kobo", "--state-dir", state_dir, "self-upgrade", "--healthz-url", "--unfreeze" },
+        &.{ "kobo", "--state-dir", state_dir, "self-upgrade", "--canary-cmd", "--unfreeze" },
+    };
+    for (bad_cases) |args| {
+        try std.testing.expectError(error.InvalidFlagValue, execute(gpa, io, args, &sink.writer));
+    }
 
     var loaded = try lifecycle.loadUpgradeState(gpa, io, state_dir);
     defer loaded.deinit();
