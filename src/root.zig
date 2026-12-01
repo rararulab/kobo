@@ -75,6 +75,7 @@ test {
     _ = @import("runtime/daemon_io_test.zig");
     _ = runtime.self_upgrade_io;
     _ = @import("runtime/self_upgrade_test.zig");
+    _ = @import("runtime/self_upgrade_wrapper_test.zig");
     _ = runtime.lifecycle;
     _ = runtime.pool;
     _ = interface.args;
