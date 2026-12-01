@@ -274,6 +274,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
 }
 
 fn cmdSelfUpgrade(ctx: *Context, argv: args_mod.ArgView) !void {
+    if (argv.has("--run") and argv.has("--unfreeze")) return error.InvalidFlagValue;
     if (argv.has("--unfreeze")) {
         try lifecycle.unfreezeUpgradeState(ctx.gpa, ctx.io, ctx.state_dir);
         return ctx.out.writeAll("Unfroze Kobo self-evolution state (consecutive_failures reset to 0).\n");
@@ -561,4 +562,24 @@ fn printUsage(out: *Io.Writer) !void {
         \\  gateway status|set-magpie|dispatch | serve [--host] [--port] | mcp
         \\
     );
+}
+
+test "cmdSelfUpgrade fails closed on conflicting --run and --unfreeze without unfreezing state" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const state_dir = ".factory/test-cli-self-upgrade-failclosed";
+    Io.Dir.cwd().deleteTree(io, state_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, state_dir) catch {};
+
+    try lifecycle.saveUpgradeState(gpa, io, state_dir, .{ .frozen = true, .consecutive_failures = 2 });
+
+    var sink: Io.Writer.Allocating = .init(gpa);
+    defer sink.deinit();
+    const args = [_][]const u8{ "kobo", "--state-dir", state_dir, "self-upgrade", "--run", "--api-service", "--unfreeze" };
+    try std.testing.expectError(error.InvalidFlagValue, execute(gpa, io, &args, &sink.writer));
+
+    var loaded = try lifecycle.loadUpgradeState(gpa, io, state_dir);
+    defer loaded.deinit();
+    try std.testing.expect(loaded.state.frozen);
+    try std.testing.expectEqual(@as(u32, 2), loaded.state.consecutive_failures);
 }
