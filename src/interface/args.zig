@@ -37,39 +37,6 @@ pub const ArgView = struct {
         return trimmed;
     }
 
-    /// Strictly validates every explicit occurrence of `flag` (failing closed on missing,
-    /// empty, flag-like, or invalid values). Returns the last valid value, or `null` if absent.
-    pub fn flagStrict(
-        self: ArgView,
-        flag: []const u8,
-        comptime validFn: fn ([]const u8) bool,
-    ) error{InvalidFlagValue}!?[]const u8 {
-        var resolved: ?[]const u8 = null;
-        var i: usize = 0;
-        while (i < self.items.len) : (i += 1) {
-            if (!std.mem.eql(u8, self.items[i], flag)) continue;
-            if (i + 1 >= self.items.len) return error.InvalidFlagValue;
-            const val = cleanValue(self.items[i + 1]) orelse return error.InvalidFlagValue;
-            if (!validFn(val)) return error.InvalidFlagValue;
-            resolved = val;
-            i += 1;
-        }
-        return resolved;
-    }
-
-    /// Resolves a CLI flag strictly (failing closed if explicitly passed with an invalid value),
-    /// otherwise falls back to a validated environment variable.
-    pub fn flagOrEnvStrict(
-        self: ArgView,
-        flag: []const u8,
-        env: ?*const std.process.Environ.Map,
-        env_key: []const u8,
-        comptime validFn: fn ([]const u8) bool,
-    ) error{InvalidFlagValue}!?[]const u8 {
-        if (try self.flagStrict(flag, validFn)) |val| return val;
-        return envValidatedValue(env, env_key, validFn);
-    }
-
     pub fn int(self: ArgView, comptime T: type, flag: []const u8) ?T {
         const raw = self.str(flag) orelse return null;
         return std.fmt.parseInt(T, raw, 10) catch null;
@@ -219,6 +186,7 @@ const LoopApiToken = enum {
     no_api_restart,
     api_service,
     healthz_url,
+    other_bool_flag,
     other_value_flag,
 };
 
@@ -227,6 +195,12 @@ const loop_api_token_map = std.StaticStringMap(LoopApiToken).initComptime(.{
     .{ "--no-api-restart", .no_api_restart },
     .{ "--api-service", .api_service },
     .{ "--healthz-url", .healthz_url },
+    .{ "--once", .other_bool_flag },
+    .{ "--ci-sync", .other_bool_flag },
+    .{ "--issue-sync", .other_bool_flag },
+    .{ "--audit", .other_bool_flag },
+    .{ "--propose", .other_bool_flag },
+    .{ "--worktree", .other_bool_flag },
     .{ "--project", .other_value_flag },
     .{ "--max-cycles", .other_value_flag },
     .{ "--max-steps", .other_value_flag },
@@ -244,8 +218,9 @@ const loop_api_token_map = std.StaticStringMap(LoopApiToken).initComptime(.{
     .{ "--label", .other_value_flag },
 });
 
-/// Parses `kobo loop` self-upgrade and API daemon flags token-by-token, skipping payload
-/// values of other loop value flags and failing closed on malformed or orphaned API options.
+/// Strictly parses `kobo loop` self-upgrade and API daemon flags token-by-token, skipping payload
+/// values of known loop value flags and failing closed on unknown, dangling, malformed, or
+/// orphaned API options.
 pub fn parseLoopSelfUpgradeArgs(
     argv: ArgView,
     env: ?*const std.process.Environ.Map,
@@ -258,7 +233,7 @@ pub fn parseLoopSelfUpgradeArgs(
 
     var i: usize = 0;
     while (i < argv.items.len) : (i += 1) {
-        const tok = loop_api_token_map.get(argv.items[i]) orelse continue;
+        const tok = loop_api_token_map.get(argv.items[i]) orelse return error.InvalidFlagValue;
         switch (tok) {
             .self_upgrade => has_self_upgrade = true,
             .no_api_restart => {
@@ -273,8 +248,10 @@ pub fn parseLoopSelfUpgradeArgs(
                 cli_healthz = try nextValidatedValue(argv.items, &i, lifecycle.isValidHealthzUrl);
                 has_api_opts = true;
             },
+            .other_bool_flag => {},
             .other_value_flag => {
-                if (i + 1 < argv.items.len) i += 1;
+                if (i + 1 >= argv.items.len) return error.InvalidFlagValue;
+                i += 1;
             },
         }
     }
@@ -315,26 +292,6 @@ test "ArgView extracts flags and positionals cleanly" {
     try std.testing.expect(ArgView.cleanValue("   \t ") == null);
     try std.testing.expect(ArgView.cleanValue("--no-api-restart") == null);
     try std.testing.expect(ArgView.cleanValue("-k") == null);
-
-    var env = std.process.Environ.Map.init(std.testing.allocator);
-    defer env.deinit();
-    try env.put("TEST_SVC", "  env-svc ");
-    try env.put("TEST_BAD", "--unfreeze");
-    const noSlash = struct {
-        fn ok(v: []const u8) bool {
-            return std.mem.indexOfScalar(u8, v, '/') == null;
-        }
-    }.ok;
-    const absent = ArgView.init(&.{"--other"});
-    try std.testing.expectEqualStrings("env-svc", (try absent.flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash)).?);
-    try std.testing.expect((try absent.flagOrEnvStrict("--svc", &env, "TEST_BAD", noSlash)) == null);
-    try std.testing.expectEqualStrings("cli-svc", (try ArgView.init(&.{ "--svc", " cli-svc " }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash)).?);
-    try std.testing.expectEqualStrings("second-svc", (try ArgView.init(&.{ "--svc", "first-svc", "--svc", "second-svc" }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash)).?);
-    try std.testing.expectError(error.InvalidFlagValue, ArgView.init(&.{ "--svc", "first-svc", "--svc", "bad/svc" }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash));
-    try std.testing.expectError(error.InvalidFlagValue, ArgView.init(&.{ "--svc", "first-svc", "--svc" }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash));
-    try std.testing.expectError(error.InvalidFlagValue, ArgView.init(&.{ "--svc", "--other" }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash));
-    try std.testing.expectError(error.InvalidFlagValue, ArgView.init(&.{"--svc"}).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash));
-    try std.testing.expectError(error.InvalidFlagValue, ArgView.init(&.{ "--svc", "bad/svc" }).flagOrEnvStrict("--svc", &env, "TEST_SVC", noSlash));
 }
 
 test "parseLoopSelfUpgradeArgs skips other flag payloads, resolves env fallback, and fails closed" {
@@ -343,7 +300,7 @@ test "parseLoopSelfUpgradeArgs skips other flag payloads, resolves env fallback,
     try env.put("KOBO_API_SERVICE", "com.example.env-api");
     try env.put("KOBO_API_HEALTHZ_URL", "http://127.0.0.1:9999/healthz");
 
-    const disabled = try parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--project", "--self-upgrade" }), &env);
+    const disabled = try parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--ci-sync", "--issue-sync", "--audit", "--propose", "--worktree", "--project", "--self-upgrade" }), &env);
     try std.testing.expect(!disabled.enabled);
 
     const from_env = try parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--self-upgrade", "--no-api-restart" }), &env);
@@ -377,6 +334,9 @@ test "parseLoopSelfUpgradeArgs skips other flag payloads, resolves env fallback,
     try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--self-upgrade", "--api-service", "--no-api-restart" }), &env));
     try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--self-upgrade", "--healthz-url", "file:///etc/passwd" }), &env));
     try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--self-upgrade", "--healthz-url", "http://:8787/healthz" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--self-upgrade", "--no-api-restar" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--self-upgrade", "--api-servce", "com.example.api" }), &env));
+    try std.testing.expectError(error.InvalidFlagValue, parseLoopSelfUpgradeArgs(ArgView.init(&.{ "--once", "--project" }), &env));
 }
 
 test "parseSelfUpgradeArgs enforces strict token-by-token validation and rejects malformed flags" {

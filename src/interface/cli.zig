@@ -582,6 +582,8 @@ test "cmdSelfUpgrade fails closed on malformed or conflicting --unfreeze args wi
         &.{ "kobo", "--state-dir", state_dir, "self-upgrade", "--api-service", "--unfreeze" },
         &.{ "kobo", "--state-dir", state_dir, "self-upgrade", "--healthz-url", "--unfreeze" },
         &.{ "kobo", "--state-dir", state_dir, "self-upgrade", "--canary-cmd", "--unfreeze" },
+        &.{ "kobo", "--state-dir", state_dir, "loop", "--once", "--self-upgrade", "--no-api-restar" },
+        &.{ "kobo", "--state-dir", state_dir, "loop", "--once", "--no-api-restart" },
     };
     for (bad_cases) |args| {
         try std.testing.expectError(error.InvalidFlagValue, execute(gpa, io, args, &sink.writer));
