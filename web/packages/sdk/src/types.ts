@@ -127,6 +127,15 @@ export interface LedgerEvent {
   payload?: string;
 }
 
+export interface ActiveRunRecord {
+  run_id: string;
+  command: string;
+  started_at: number;
+  elapsed_ms: number;
+  stdout_tail: string;
+  stderr_tail: string;
+}
+
 export interface RunRecord {
   run_id: string;
   command: string;
@@ -185,6 +194,7 @@ export interface TelemetrySnapshot {
   self_upgrade: SelfUpgradeState;
   events: LedgerEvent[];
   usage: UsageRecord[];
+  active_runs: ActiveRunRecord[];
   runs: RunRecord[];
   receipts: ReceiptSummary[];
 }

@@ -52,10 +52,8 @@ export function App() {
 
   const searchRef = useRef<HTMLInputElement | null>(null);
   const { theme, toggleTheme } = useTheme();
-  const { client, auth, nodes, data, loading, error, refresh } = useTelemetry(
-    selectedNode,
-    autoRefresh,
-  );
+  const { client, auth, nodes, data, loading, syncing, pollIntervalMs, error, refresh } =
+    useTelemetry(selectedNode, autoRefresh);
 
   const notify = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -128,6 +126,7 @@ export function App() {
   const incidents = data?.ledger.incidents ?? [];
   const events = data?.events ?? [];
   const usage = data?.usage ?? [];
+  const activeRuns = data?.active_runs ?? [];
   const runs = useMemo(() => extractRuns(data), [data]);
 
   const visibleTickets = useMemo(
@@ -205,6 +204,7 @@ export function App() {
             <TicketDetail
               ticket={selectedTicket}
               runs={runs}
+              activeRuns={activeRuns}
               usage={usage}
               events={events}
               loopTriggering={loopTriggering}
@@ -224,6 +224,8 @@ export function App() {
                 connected={connected}
                 connLabel={connLabel}
                 autoRefresh={autoRefresh}
+                syncing={syncing}
+                pollIntervalMs={pollIntervalMs}
                 onToggleSidebar={() => setSidebarOpen((v) => !v)}
                 onLayoutModeChange={setLayoutMode}
                 onClearProject={() => setSelectedProject("")}
@@ -266,6 +268,7 @@ export function App() {
                       tickets={visibleTickets}
                       usage={usage}
                       runs={runs}
+                      activeRuns={activeRuns}
                       selectedTicketId={selectedTicketId}
                       onSelectTicket={setSelectedTicketId}
                     />

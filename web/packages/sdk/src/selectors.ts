@@ -1,4 +1,5 @@
 import type {
+  ActiveRunRecord,
   AgentProfile,
   LedgerEvent,
   ParsedRunRecord,
@@ -176,6 +177,15 @@ export function selectTicketRuns<T extends Pick<RunRecord, "run_id" | "file_name
   );
 }
 
+export function selectTicketActiveRuns(
+  activeRuns: readonly ActiveRunRecord[],
+  ticketId: string,
+): ActiveRunRecord[] {
+  return activeRuns.filter(
+    (r) => matchesTicketId(r.run_id, ticketId) || matchesTicketId(r.command, ticketId),
+  );
+}
+
 export function selectTicketEvents(
   events: readonly LedgerEvent[],
   ticketId: string,
@@ -324,6 +334,13 @@ export function normalizeTelemetrySnapshot(
     : [];
   const receipts = Array.isArray(raw?.receipts) ? raw.receipts : [];
   const runs = resolveTelemetryRuns({ runs: raw?.runs, receipts });
+  const active_runs = Array.isArray(raw?.active_runs)
+    ? raw.active_runs.map((a) => ({
+        ...a,
+        stdout_tail: stripAnsi(a.stdout_tail ?? ""),
+        stderr_tail: stripAnsi(a.stderr_tail ?? ""),
+      }))
+    : [];
   return {
     node: { ...base.node, ...(raw?.node ?? {}) },
     ledger: { ...base.ledger, ...(raw?.ledger ?? {}) },
@@ -331,6 +348,7 @@ export function normalizeTelemetrySnapshot(
     self_upgrade: { ...base.self_upgrade, ...(raw?.self_upgrade ?? {}) },
     events,
     usage: Array.isArray(raw?.usage) ? raw.usage : [],
+    active_runs,
     runs,
     receipts,
   };
@@ -374,6 +392,7 @@ export function createEmptyTelemetry(nodeName: string, nowUnixSec: number): Tele
     },
     events: [],
     usage: [],
+    active_runs: [],
     runs: [],
     receipts: [],
   };

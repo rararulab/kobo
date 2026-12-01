@@ -1,3 +1,4 @@
+import { MarkdownContent } from "@/components/markdown-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -62,7 +63,7 @@ export function GatesView({ gates, client, onResolved }: GatesViewProps) {
                   {g.id} · {g.project_id}/{g.ticket_id}
                 </span>
               </div>
-              <p className="text-[13px] text-foreground">{g.prompt}</p>
+              <MarkdownContent content={g.prompt} />
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <Button disabled={busyId === g.id} onClick={() => void resolve(g.id, true, 500)}>

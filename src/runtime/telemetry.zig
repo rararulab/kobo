@@ -58,6 +58,30 @@ const RunFileEntry = struct {
     mtime_ns: i96,
 };
 
+pub const ActiveRunRecord = struct {
+    run_id: []u8,
+    command: []u8,
+    started_at: i64,
+    elapsed_ms: i64,
+    stdout_tail: []u8,
+    stderr_tail: []u8,
+
+    pub fn deinit(self: *ActiveRunRecord, gpa: Allocator) void {
+        gpa.free(self.run_id);
+        gpa.free(self.command);
+        gpa.free(self.stdout_tail);
+        gpa.free(self.stderr_tail);
+    }
+};
+
+const RawActiveJson = struct {
+    run_id: ?[]const u8 = null,
+    command: ?[]const u8 = null,
+    started_at: ?i64 = null,
+    stdout_tail: ?[]const u8 = null,
+    stderr_tail: ?[]const u8 = null,
+};
+
 const RawReceiptJson = struct {
     run_id: ?[]const u8 = null,
     command: ?[]const u8 = null,
@@ -96,6 +120,14 @@ pub fn buildTelemetryJsonAlloc(store: *store_mod.Store, node_name: []const u8) !
     const receipts_json = try std.json.Stringify.valueAlloc(gpa, collected.receipts.items, .{});
     defer gpa.free(receipts_json);
 
+    var active = try collectActiveRuns(gpa, store.io, store.state_dir, store.ledger.clock_unix);
+    defer {
+        for (active.items) |*a| a.deinit(gpa);
+        active.deinit(gpa);
+    }
+    const active_json = try std.json.Stringify.valueAlloc(gpa, active.items, .{});
+    defer gpa.free(active_json);
+
     var out: Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
     const w = &out.writer;
@@ -106,10 +138,47 @@ pub fn buildTelemetryJsonAlloc(store: *store_mod.Store, node_name: []const u8) !
         .timestamp = store.ledger.clock_unix,
     }, .{}, w);
     try w.print(
-        ",\n  \"ledger\": {s},\n  \"gateway\": {s},\n  \"self_upgrade\": {s},\n  \"events\": {s},\n  \"usage\": {s},\n  \"runs\": {s},\n  \"receipts\": {s}\n}}\n",
-        .{ ledger_json, gw_json, up_json, events_arr, usage_arr, runs_json, receipts_json },
+        ",\n  \"ledger\": {s},\n  \"gateway\": {s},\n  \"self_upgrade\": {s},\n  \"events\": {s},\n  \"usage\": {s},\n  \"active_runs\": {s},\n  \"runs\": {s},\n  \"receipts\": {s}\n}}\n",
+        .{ ledger_json, gw_json, up_json, events_arr, usage_arr, active_json, runs_json, receipts_json },
     );
     return out.toOwnedSlice();
+}
+
+fn collectActiveRuns(gpa: Allocator, io: Io, state_dir: []const u8, now_unix: i64) !std.ArrayList(ActiveRunRecord) {
+    var out: std.ArrayList(ActiveRunRecord) = .empty;
+    errdefer {
+        for (out.items) |*a| a.deinit(gpa);
+        out.deinit(gpa);
+    }
+    const dir_path = try std.fmt.allocPrint(gpa, "{s}/runs/active", .{state_dir});
+    defer gpa.free(dir_path);
+
+    var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return out;
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".json")) continue;
+        if (out.items.len >= 16) break;
+        const full = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ dir_path, entry.name });
+        defer gpa.free(full);
+        const raw = readFileTailAlloc(gpa, io, full, 32 * 1024) catch continue;
+        defer gpa.free(raw);
+        var parsed = std.json.parseFromSlice(RawActiveJson, gpa, raw, .{ .ignore_unknown_fields = true }) catch continue;
+        defer parsed.deinit();
+        const started = parsed.value.started_at orelse now_unix;
+        // Skip orphaned files older than 2 hours from hard crashes.
+        if (now_unix > started and (now_unix - started) > 7200) continue;
+        const elapsed: i64 = if (now_unix >= started) (now_unix - started) * 1000 else 0;
+        try out.append(gpa, .{
+            .run_id = try gpa.dupe(u8, parsed.value.run_id orelse entry.name),
+            .command = try gpa.dupe(u8, parsed.value.command orelse ""),
+            .started_at = started,
+            .elapsed_ms = elapsed,
+            .stdout_tail = try gpa.dupe(u8, parsed.value.stdout_tail orelse ""),
+            .stderr_tail = try gpa.dupe(u8, parsed.value.stderr_tail orelse ""),
+        });
+    }
+    return out;
 }
 
 pub fn pushTelemetry(store: *store_mod.Store, endpoint_base: []const u8, bearer_token: ?[]const u8, node_name: []const u8) !bool {

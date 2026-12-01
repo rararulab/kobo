@@ -89,12 +89,13 @@ fn executeSubprocess(
     summary_cmd: []const u8,
 ) !RunOutcome {
     const start_ns = Io.Timestamp.now(io, .awake).nanoseconds;
-    const result = std.process.run(gpa, io, .{
-        .argv = argv,
-        .cwd = .{ .path = cwd },
-        .stdout_limit = .limited(limits.max_subprocess_output_bytes),
-        .stderr_limit = .limited(limits.max_subprocess_output_bytes),
-    }) catch |err| {
+    const started_unix: i64 = @intCast(@divTrunc(Io.Clock.now(.real, io).nanoseconds, std.time.ns_per_s));
+    const active_path = try std.fmt.allocPrint(gpa, "{s}/runs/active/{s}.json", .{ state_dir, run_id });
+    defer gpa.free(active_path);
+    writeActiveSnapshotBestEffort(gpa, io, state_dir, active_path, run_id, summary_cmd, started_unix, "", "");
+    defer Io.Dir.cwd().deleteFile(io, active_path) catch {};
+
+    const result = runStreaming(gpa, io, argv, cwd, state_dir, active_path, run_id, summary_cmd, started_unix) catch |err| {
         const dur_ms = elapsedMs(io, start_ns);
         const err_msg = try std.fmt.allocPrint(gpa, "failed to spawn {s}: {s}", .{ argv[0], @errorName(err) });
         const empty_out = try gpa.dupe(u8, "");
@@ -117,6 +118,101 @@ fn executeSubprocess(
         .stdout = result.stdout,
         .stderr = result.stderr,
         .receipt_path = receipt,
+    };
+}
+
+fn runStreaming(
+    gpa: Allocator,
+    io: Io,
+    argv: []const []const u8,
+    cwd: []const u8,
+    state_dir: []const u8,
+    active_path: []const u8,
+    run_id: []const u8,
+    summary_cmd: []const u8,
+    started_unix: i64,
+) !std.process.RunResult {
+    var child = try std.process.spawn(io, .{
+        .argv = argv,
+        .cwd = .{ .path = cwd },
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .pipe,
+    });
+    defer child.kill(io);
+
+    var multi_buf: Io.File.MultiReader.Buffer(2) = undefined;
+    var mr: Io.File.MultiReader = undefined;
+    mr.init(gpa, io, multi_buf.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    defer mr.deinit();
+
+    const out_r = mr.reader(0);
+    const err_r = mr.reader(1);
+    var last_flush_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+    const flush_interval_ns: i96 = 500 * std.time.ns_per_ms;
+
+    while (mr.fill(256, .none)) |_| {
+        if (out_r.buffered().len > limits.max_subprocess_output_bytes or err_r.buffered().len > limits.max_subprocess_output_bytes) {
+            return error.StreamTooLong;
+        }
+        const now_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+        if (now_ns - last_flush_ns >= flush_interval_ns) {
+            last_flush_ns = now_ns;
+            writeActiveSnapshotBestEffort(gpa, io, state_dir, active_path, run_id, summary_cmd, started_unix, tailSlice(out_r.buffered(), 12 * 1024), tailSlice(err_r.buffered(), 8 * 1024));
+        }
+    } else |err| switch (err) {
+        error.EndOfStream => {},
+        else => |e| return e,
+    }
+    try mr.checkAnyError();
+    const term = try child.wait(io);
+    const stdout_slice = try mr.toOwnedSlice(0);
+    errdefer gpa.free(stdout_slice);
+    const stderr_slice = try mr.toOwnedSlice(1);
+    errdefer gpa.free(stderr_slice);
+    return .{ .stdout = stdout_slice, .stderr = stderr_slice, .term = term };
+}
+
+fn tailSlice(data: []const u8, max_bytes: usize) []const u8 {
+    return if (data.len > max_bytes) data[data.len - max_bytes ..] else data;
+}
+
+fn writeActiveSnapshotBestEffort(
+    gpa: Allocator,
+    io: Io,
+    state_dir: []const u8,
+    active_path: []const u8,
+    run_id: []const u8,
+    cmd: []const u8,
+    started_at: i64,
+    stdout_tail: []const u8,
+    stderr_tail: []const u8,
+) void {
+    const active_dir = std.fmt.allocPrint(gpa, "{s}/runs/active", .{state_dir}) catch return;
+    defer gpa.free(active_dir);
+    Io.Dir.cwd().createDirPath(io, active_dir) catch return;
+
+    const ActiveJson = struct {
+        run_id: []const u8,
+        command: []const u8,
+        started_at: i64,
+        stdout_tail: []const u8,
+        stderr_tail: []const u8,
+    };
+    var out: Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    std.json.Stringify.value(ActiveJson{
+        .run_id = run_id,
+        .command = cmd,
+        .started_at = started_at,
+        .stdout_tail = stdout_tail,
+        .stderr_tail = stderr_tail,
+    }, .{}, &out.writer) catch return;
+    const tmp = std.fmt.allocPrint(gpa, "{s}.tmp", .{active_path}) catch return;
+    defer gpa.free(tmp);
+    Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp, .data = out.written() }) catch return;
+    Io.Dir.cwd().rename(tmp, Io.Dir.cwd(), active_path, io) catch {
+        Io.Dir.cwd().deleteFile(io, tmp) catch {};
     };
 }
 

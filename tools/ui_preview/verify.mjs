@@ -62,7 +62,7 @@ const MOCK_TELEMETRY = {
         id: "META-T3",
         project_id: "META",
         title: "[GH#4] Magpie-style GitHub Issue lifecycle, pre-pull & SHA-dedup self-upgrade",
-        brief: "Transition GitHub labels (kobo:in-progress -> kobo:pr-open -> kobo:done) and skip redundant rebuilds when HEAD == last_good_sha.",
+        brief: "## Goals\n- Transition GitHub labels (`kobo:in-progress` -> `kobo:pr-open` -> `kobo:done`)\n- Skip redundant rebuilds when `HEAD == last_good_sha`",
         kind: "feature",
         stage: "implementing",
         priority: 1,
@@ -215,6 +215,16 @@ const MOCK_TELEMETRY = {
       rate_limited: false,
       duration_ms: 11200,
       receipt_path: ".factory/runs/verify-META-T5-42.json",
+    },
+  ],
+  active_runs: [
+    {
+      run_id: "impl-META-T3-43",
+      command: "agy -p Implement ticket META-T3",
+      started_at: nowSec - 84,
+      elapsed_ms: 84000,
+      stdout_tail: "Editing src/engine/github.zig...\nRunning zig build test...",
+      stderr_tail: "",
     },
   ],
   runs: [

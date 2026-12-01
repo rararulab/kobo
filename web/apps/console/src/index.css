@@ -113,6 +113,185 @@
   }
 }
 
+@keyframes kobo-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes kobo-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.kobo-enter {
+  animation: kobo-enter 220ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.kobo-shimmer-bar {
+  position: relative;
+  overflow: hidden;
+}
+
+.kobo-shimmer-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in oklab, var(--state-active) 55%, transparent),
+    transparent
+  );
+  animation: kobo-shimmer 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.kobo-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.kobo-accordion[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.kobo-accordion > div {
+  overflow: hidden;
+}
+
+/* Multica-calibrated Markdown prose inside Ticket Briefs & Gate Prompts */
+.kobo-prose {
+  font-size: var(--text-body);
+  line-height: 1.6;
+  color: var(--foreground);
+}
+
+.kobo-prose > *:first-child {
+  margin-top: 0;
+}
+
+.kobo-prose > *:last-child {
+  margin-bottom: 0;
+}
+
+.kobo-prose h1,
+.kobo-prose h2,
+.kobo-prose h3 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--foreground);
+  margin-top: 1.15em;
+  margin-bottom: 0.45em;
+}
+
+.kobo-prose h1 {
+  font-size: var(--text-title);
+}
+
+.kobo-prose h2 {
+  font-size: var(--text-title-sm);
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--border);
+}
+
+.kobo-prose h3 {
+  font-size: var(--text-body);
+}
+
+.kobo-prose p {
+  margin: 0.55em 0;
+  color: color-mix(in oklab, var(--foreground) 90%, transparent);
+}
+
+.kobo-prose ul,
+.kobo-prose ol {
+  margin: 0.5em 0;
+  padding-left: 1.35em;
+}
+
+.kobo-prose ul {
+  list-style: disc;
+}
+
+.kobo-prose ol {
+  list-style: decimal;
+}
+
+.kobo-prose li {
+  margin: 0.25em 0;
+}
+
+.kobo-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  background: color-mix(in oklab, var(--muted) 80%, transparent);
+  padding: 0.12em 0.38em;
+  border-radius: 5px;
+  color: var(--foreground);
+}
+
+.kobo-prose pre {
+  margin: 0.75em 0;
+  padding: 0.75rem 0.9rem;
+  border-radius: 8px;
+  background: var(--code-bg);
+  border: 0.5px solid var(--surface-border);
+  overflow-x: auto;
+}
+
+.kobo-prose pre code {
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.kobo-prose blockquote {
+  margin: 0.65em 0;
+  padding-left: 0.85rem;
+  border-left: 2px solid var(--surface-border);
+  color: var(--muted-foreground);
+}
+
+.kobo-prose a {
+  color: var(--brand);
+  text-decoration: none;
+}
+
+.kobo-prose a:hover {
+  text-decoration: underline;
+}
+
+.kobo-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75em 0;
+  font-size: var(--text-caption);
+}
+
+.kobo-prose th,
+.kobo-prose td {
+  border-bottom: 1px solid var(--border);
+  padding: 0.4rem 0.6rem;
+  text-align: left;
+}
+
+.kobo-prose th {
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -16,6 +16,8 @@ interface TopbarProps {
   connected: boolean;
   connLabel: string;
   autoRefresh: boolean;
+  syncing: boolean;
+  pollIntervalMs: number;
   onToggleSidebar: () => void;
   onLayoutModeChange: (mode: IssueLayoutMode) => void;
   onClearProject: () => void;
@@ -34,6 +36,8 @@ export function Topbar({
   connected,
   connLabel,
   autoRefresh,
+  syncing,
+  pollIntervalMs,
   onToggleSidebar,
   onLayoutModeChange,
   onClearProject,
@@ -133,9 +137,15 @@ export function Topbar({
           variant={autoRefresh ? "secondary" : "ghost"}
           size="sm"
           onClick={onToggleAutoRefresh}
-          title="Toggle 5s live polling"
+          title={`Toggle live polling (currently every ${Math.round(pollIntervalMs / 1000)}s)`}
         >
-          Live
+          <span
+            className={cn(
+              "h-1.5 w-1.5 rounded-full",
+              autoRefresh ? "bg-[var(--state-live)]" : "bg-faint-foreground",
+            )}
+          />
+          {autoRefresh ? `Live ${Math.round(pollIntervalMs / 1000)}s` : "Paused"}
         </Button>
 
         <Button
@@ -145,7 +155,7 @@ export function Topbar({
           title="Refresh now (R)"
           aria-label="Refresh"
         >
-          <RefreshCw className="h-3.5 w-3.5" />
+          <RefreshCw className={cn("h-3.5 w-3.5", syncing && "animate-spin")} />
         </Button>
       </div>
     </header>

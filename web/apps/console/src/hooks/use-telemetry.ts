@@ -1,5 +1,14 @@
 import { type AuthStatus, KoboClient, type NodeSummary, type TelemetrySnapshot } from "@kobo/sdk";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+const ACTIVE_STAGES = new Set([
+  "implementing",
+  "verifying",
+  "reviewing",
+  "holdout_testing",
+  "releasing",
+  "researching",
+]);
 
 export function useTelemetry(selectedNode: string, autoRefresh: boolean) {
   const client = useMemo(() => new KoboClient(), []);
@@ -7,50 +16,85 @@ export function useTelemetry(selectedNode: string, autoRefresh: boolean) {
   const [nodes, setNodes] = useState<NodeSummary[]>([]);
   const [data, setData] = useState<TelemetrySnapshot | null>(null);
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState("");
+  const authRef = useRef<AuthStatus | null>(null);
 
-  const refresh = useCallback(async () => {
-    try {
-      const authStatus = await client.fetchAuthStatus().catch(
-        (): AuthStatus => ({
-          authenticated: false,
-          oauth_configured: false,
-          mode: "github-oauth",
-          user: null,
-        }),
-      );
-      setAuth(authStatus);
-      if (!authStatus.authenticated) {
-        setData(null);
-        setNodes([]);
+  const hasLiveActivity = useMemo(() => {
+    if (!data) return false;
+    if (data.active_runs.length > 0) return true;
+    return data.ledger.tickets.some((t) => ACTIVE_STAGES.has(t.stage));
+  }, [data]);
+
+  const pollIntervalMs = hasLiveActivity ? 2000 : 5000;
+
+  const refresh = useCallback(
+    async (forceAuthCheck = false) => {
+      setSyncing(true);
+      try {
+        let currentAuth = authRef.current;
+        if (!currentAuth || forceAuthCheck) {
+          currentAuth = await client.fetchAuthStatus().catch(
+            (): AuthStatus => ({
+              authenticated: false,
+              oauth_configured: false,
+              mode: "github-oauth",
+              user: null,
+            }),
+          );
+          authRef.current = currentAuth;
+          setAuth(currentAuth);
+        }
+
+        if (!currentAuth.authenticated) {
+          setData(null);
+          setNodes([]);
+          setError("");
+          return;
+        }
+
+        const fetchedNodes = await client.fetchNodes().catch(() => [] as NodeSummary[]);
+        if (fetchedNodes.length > 0) setNodes(fetchedNodes);
+        const target = selectedNode || fetchedNodes[0]?.name || "";
+        const snap = await client.fetchTelemetry(target || undefined);
+        setData(snap);
         setError("");
-        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Unable to load telemetry";
+        if (msg.includes("401")) {
+          authRef.current = null;
+        }
+        setError(msg);
+      } finally {
+        setLoading(false);
+        setSyncing(false);
       }
-
-      const fetchedNodes = await client.fetchNodes().catch(() => [] as NodeSummary[]);
-      if (fetchedNodes.length > 0) setNodes(fetchedNodes);
-      const target = selectedNode || fetchedNodes[0]?.name || "";
-      const snap = await client.fetchTelemetry(target || undefined);
-      setData(snap);
-      setError("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load telemetry");
-    } finally {
-      setLoading(false);
-    }
-  }, [client, selectedNode]);
+    },
+    [client, selectedNode],
+  );
 
   useEffect(() => {
-    void refresh();
+    void refresh(true);
   }, [refresh]);
 
   useEffect(() => {
     if (!autoRefresh || !auth?.authenticated) return;
     const id = window.setInterval(() => {
-      void refresh();
-    }, 5000);
+      void refresh(false);
+    }, pollIntervalMs);
     return () => window.clearInterval(id);
-  }, [autoRefresh, auth?.authenticated, refresh]);
+  }, [autoRefresh, auth?.authenticated, pollIntervalMs, refresh]);
 
-  return { client, auth, nodes, data, loading, error, refresh };
+  return {
+    client,
+    auth,
+    nodes,
+    data,
+    loading,
+    syncing,
+    hasLiveActivity,
+    pollIntervalMs,
+    error,
+    refresh: () => refresh(false),
+  };
 }

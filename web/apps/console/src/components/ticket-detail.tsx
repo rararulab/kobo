@@ -1,8 +1,11 @@
+import { LiveRunCard } from "@/components/live-run-panel";
+import { MarkdownContent } from "@/components/markdown-content";
 import { AgentAvatar, KindPill, PriorityBars, StageIcon } from "@/components/status-glyphs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
+  type ActiveRunRecord,
   type LedgerEvent,
   PIPELINE_STEPS,
   type ParsedRunRecord,
@@ -13,6 +16,7 @@ import {
   getEventMessage,
   isShaPinned,
   matchesTicketId,
+  selectTicketActiveRuns,
   selectTicketEvents,
   selectTicketRuns,
   shortSha,
@@ -34,6 +38,7 @@ import { useState } from "react";
 interface TicketDetailProps {
   ticket: Ticket;
   runs: ParsedRunRecord[];
+  activeRuns: ActiveRunRecord[];
   usage: UsageRecord[];
   events: LedgerEvent[];
   loopTriggering: boolean;
@@ -102,55 +107,59 @@ function RunTimelineCard({
         </Badge>
       </button>
 
-      {expanded ? (
-        <div className="border-t border-surface-border bg-[var(--code-bg)]">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-surface-border/70 px-3.5 py-2">
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setTab("stdout")}
-                className={cn(
-                  "cursor-pointer rounded-md px-2 py-0.5 font-mono text-[11px] transition-colors",
-                  tab === "stdout"
-                    ? "bg-surface-selected text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                STDOUT ({run.stdout.length}B)
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab("stderr")}
-                className={cn(
-                  "cursor-pointer rounded-md px-2 py-0.5 font-mono text-[11px] transition-colors",
-                  tab === "stderr"
-                    ? "bg-surface-selected text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                STDERR ({run.stderr.length}B)
-              </button>
+      <div className="kobo-accordion" data-open={expanded ? "true" : "false"}>
+        <div>
+          <div className="border-t border-surface-border bg-[var(--code-bg)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-surface-border/70 px-3.5 py-2">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setTab("stdout")}
+                  className={cn(
+                    "cursor-pointer rounded-md px-2 py-0.5 font-mono text-[11px] transition-colors",
+                    tab === "stdout"
+                      ? "bg-surface-selected text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  STDOUT ({run.stdout.length}B)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab("stderr")}
+                  className={cn(
+                    "cursor-pointer rounded-md px-2 py-0.5 font-mono text-[11px] transition-colors",
+                    tab === "stderr"
+                      ? "bg-surface-selected text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  STDERR ({run.stderr.length}B)
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[10.5px] text-faint-foreground">
+                  {run.file_name}
+                </span>
+                <Button variant="ghost" size="sm" onClick={() => void copyOutput()}>
+                  <Copy className="h-3 w-3" />
+                  Copy
+                </Button>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-[10.5px] text-faint-foreground">{run.file_name}</span>
-              <Button variant="ghost" size="sm" onClick={() => void copyOutput()}>
-                <Copy className="h-3 w-3" />
-                Copy
-              </Button>
-            </div>
+
+            {run.command ? (
+              <div className="border-b border-surface-border/50 px-3.5 py-1.5 font-mono text-[11px] text-primary">
+                $ {run.command}
+              </div>
+            ) : null}
+
+            <pre className="scrollbar-slim m-0 max-h-80 overflow-auto whitespace-pre-wrap break-words px-3.5 py-3 font-mono text-[11.5px] leading-relaxed text-muted-foreground">
+              {tab === "stdout" ? run.stdout || "(empty stdout)" : run.stderr || "(empty stderr)"}
+            </pre>
           </div>
-
-          {run.command ? (
-            <div className="border-b border-surface-border/50 px-3.5 py-1.5 font-mono text-[11px] text-primary">
-              $ {run.command}
-            </div>
-          ) : null}
-
-          <pre className="m-0 max-h-80 overflow-auto whitespace-pre-wrap break-words px-3.5 py-3 font-mono text-[11.5px] leading-relaxed text-muted-foreground">
-            {tab === "stdout" ? run.stdout || "(empty stdout)" : run.stderr || "(empty stderr)"}
-          </pre>
         </div>
-      ) : null}
+      </div>
     </div>
   );
 }
@@ -158,6 +167,7 @@ function RunTimelineCard({
 export function TicketDetail({
   ticket,
   runs,
+  activeRuns,
   usage,
   events,
   loopTriggering,
@@ -172,6 +182,7 @@ export function TicketDetail({
       ? Math.min(100, Math.round((ticket.spent_cents / ticket.budget_cents) * 100))
       : 0;
 
+  const ticketActiveRuns = selectTicketActiveRuns(activeRuns, ticket.id);
   const ticketRuns = selectTicketRuns(runs, ticket.id);
   const ticketUsage = usage
     .filter((u) => matchesTicketId(u.run_id, ticket.id))
@@ -224,14 +235,27 @@ export function TicketDetail({
               </h1>
             </div>
 
-            <section aria-label="Specification brief">
-              <h2 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-faint-foreground">
+            <section aria-label="Specification brief" className="kobo-enter">
+              <h2 className="mb-2 text-micro font-medium uppercase tracking-wider text-faint-foreground">
                 Brief
               </h2>
-              <div className="rounded-xl border border-surface-border bg-surface/60 px-4 py-3 text-[13px] leading-relaxed whitespace-pre-wrap text-foreground">
-                {ticket.brief || "No detailed brief provided."}
+              <div className="rounded-xl border-[0.5px] border-surface-border bg-surface/60 px-5 py-4 shadow-[var(--surface-shadow)]">
+                <MarkdownContent content={ticket.brief || "No detailed brief provided."} />
               </div>
             </section>
+
+            {ticketActiveRuns.length > 0 ? (
+              <section aria-label="Live running agent">
+                <h2 className="mb-2.5 text-micro font-medium uppercase tracking-wider text-[var(--state-active)]">
+                  Live Agent Output ({ticketActiveRuns.length})
+                </h2>
+                <div className="flex flex-col gap-3">
+                  {ticketActiveRuns.map((ar) => (
+                    <LiveRunCard key={ar.run_id} run={ar} onCopied={onCopied} />
+                  ))}
+                </div>
+              </section>
+            ) : null}
 
             <section aria-label="Pipeline progress">
               <div className="mb-2 flex items-center justify-between">
