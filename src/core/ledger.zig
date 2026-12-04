@@ -416,6 +416,7 @@ pub const Ledger = struct {
             if (approve) {
                 t.research_rounds = 0;
                 t.verify_retries = 0;
+                t.release_retries = 0;
                 if (gate.category == .compliance_security and t.kind != .bootstrap) {
                     t.kind = .maintenance;
                 }

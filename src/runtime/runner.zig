@@ -95,8 +95,14 @@ fn executeSubprocess(
     writeActiveSnapshotBestEffort(gpa, io, state_dir, active_path, run_id, summary_cmd, started_unix, "", "");
     defer Io.Dir.cwd().deleteFile(io, active_path) catch {};
 
-    const result = runStreaming(gpa, io, argv, cwd, state_dir, active_path, run_id, summary_cmd, started_unix) catch |err| {
+    const result = runStreaming(gpa, io, argv, cwd, state_dir, active_path, run_id, summary_cmd, started_unix, limits.max_subprocess_seconds) catch |err| {
         const dur_ms = elapsedMs(io, start_ns);
+        if (err == error.Timeout) {
+            const empty_out = try gpa.dupe(u8, "");
+            const msg = try std.fmt.allocPrint(gpa, "killed {s}: exceeded {d}s wall-clock limit", .{ argv[0], limits.max_subprocess_seconds });
+            const receipt = try writeReceipt(gpa, io, state_dir, run_id, summary_cmd, 124, dur_ms, empty_out, msg);
+            return .{ .exit_code = 124, .passed = false, .duration_ms = dur_ms, .stdout = empty_out, .stderr = msg, .receipt_path = receipt };
+        }
         const err_msg = try std.fmt.allocPrint(gpa, "failed to spawn {s}: {s}", .{ argv[0], @errorName(err) });
         const empty_out = try gpa.dupe(u8, "");
         const receipt = try writeReceipt(gpa, io, state_dir, run_id, summary_cmd, 127, dur_ms, empty_out, err_msg);
@@ -131,7 +137,9 @@ fn runStreaming(
     run_id: []const u8,
     summary_cmd: []const u8,
     started_unix: i64,
+    timeout_s: i64,
 ) !std.process.RunResult {
+    limits.assert(timeout_s > 0);
     var child = try std.process.spawn(io, .{
         .argv = argv,
         .cwd = .{ .path = cwd },
@@ -150,8 +158,10 @@ fn runStreaming(
     const err_r = mr.reader(1);
     var last_flush_ns = Io.Timestamp.now(io, .awake).nanoseconds;
     const flush_interval_ns: i96 = 500 * std.time.ns_per_ms;
+    // Hard wall-clock bound: a hung agent must never hold loop.lock forever.
+    const deadline: Io.Timeout = .{ .deadline = .fromNow(io, .{ .raw = .fromSeconds(timeout_s), .clock = .awake }) };
 
-    while (mr.fill(256, .none)) |_| {
+    while (mr.fill(256, deadline)) |_| {
         if (out_r.buffered().len > limits.max_subprocess_output_bytes or err_r.buffered().len > limits.max_subprocess_output_bytes) {
             return error.StreamTooLong;
         }
@@ -303,4 +313,19 @@ test "shell runner executes with extra env and persists receipt" {
 
     try std.testing.expect(out.passed);
     try std.testing.expect(std.mem.indexOf(u8, out.stdout, "magpie-wired") != null);
+}
+
+test "streaming runner kills a silent hung child at the wall-clock deadline" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-runner-timeout";
+
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    try Io.Dir.cwd().createDirPath(io, tmp_dir);
+
+    const start_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+    const res = runStreaming(gpa, io, &.{ "/bin/sh", "-c", "sleep 30" }, ".", tmp_dir, tmp_dir ++ "/active.json", "run-timeout-1", "sleep 30", 0, 1);
+    try std.testing.expectError(error.Timeout, res);
+    try std.testing.expect(elapsedMs(io, start_ns) < 10_000);
 }

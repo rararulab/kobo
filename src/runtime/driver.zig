@@ -360,7 +360,8 @@ fn execReleaseStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []
     };
     defer outcome.deinit(store.gpa);
 
-    const res = try blueprint.applyStepOutcome(&store.ledger, tid, .{ .release = .{ .passed = outcome.passed, .exit_code = outcome.exit_code } });
+    const log_tail = if (outcome.stdout.len > 3000) outcome.stdout[outcome.stdout.len - 3000 ..] else outcome.stdout;
+    const res = try blueprint.applyStepOutcome(&store.ledger, tid, .{ .release = .{ .passed = outcome.passed, .exit_code = outcome.exit_code, .failure_summary = log_tail } });
     try store.save();
     return res;
 }

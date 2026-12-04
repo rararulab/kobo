@@ -117,6 +117,7 @@ pub const Ticket = struct {
     owner: []const u8 = "orchestrator",
     priority: u8 = 2,
     verify_retries: u32 = 0,
+    release_retries: u32 = 0,
     research_rounds: u32 = 0,
     budget_cents: u64 = 500,
     spent_cents: u64 = 0,

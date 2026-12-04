@@ -112,6 +112,7 @@ pub const StepOutcome = union(enum) {
     release: struct {
         passed: bool,
         exit_code: i32 = 0,
+        failure_summary: []const u8 = "",
     },
 };
 
@@ -124,7 +125,7 @@ pub fn isLegalTransition(from: model.Stage, to: model.Stage) bool {
         .verifying => to == .reviewing or to == .implementing or to == .researching or to == .waiting_human or to == .failed,
         .reviewing => to == .holdout or to == .implementing or to == .waiting_human or to == .failed,
         .holdout => to == .releasing or to == .implementing or to == .researching or to == .waiting_human or to == .failed,
-        .releasing => to == .live or to == .implementing or to == .waiting_human or to == .failed,
+        .releasing => to == .live or to == .implementing or to == .researching or to == .waiting_human or to == .failed,
         .waiting_human => to == .implementing or to == .researching or to == .cancelled,
         .live, .failed, .cancelled => false,
     };
@@ -198,8 +199,10 @@ pub fn onHoldout(passed: bool, retries: u32, max_retries: u32) TransitionDecisio
     return .{ .next_stage = if (retries + 1 >= max_retries) .researching else .implementing, .increment_verify_retries = true, .note = "Holdout failed; routed back for fix/research" };
 }
 
-pub fn onRelease(passed: bool) TransitionDecision {
+pub fn onRelease(passed: bool, retries: u32, max_retries: u32) TransitionDecision {
     if (passed) return .{ .next_stage = .live, .note = "Released via GitOps and verified live" };
+    // Separate counter: verify/holdout success resets verify_retries, so release failures would loop forever.
+    if (retries + 1 >= max_retries) return .{ .next_stage = .researching, .note = "Release retry breaker tripped -> Research-to-Unblock" };
     return .{ .next_stage = .implementing, .note = "Release rejected; returned to implementation" };
 }
 
@@ -235,7 +238,7 @@ fn buildActionForStage(gpa: Allocator, t: *model.Ticket, p: *const model.Project
             .project_id = p.id,
             .ticket_id = t.id,
             .title = t.title,
-            .prompt = try std.fmt.allocPrint(gpa, "Implement ticket {s} ({s}): {s}. Follow SPEC.md, INVARIANTS.md, LESSONS.md, docs/ZIG_STANDARDS.md, and .agents/skills/zig-0-16 + zig-tiger-style. Keep changes minimal, layered, and tested.", .{ t.id, t.title, t.brief }),
+            .prompt = try buildImplementPrompt(gpa, t),
             .seq = seq,
         } },
         .verifying => .{ .run_verify = .{ .project_id = p.id, .ticket_id = t.id, .verify_cmd = p.verify_cmd, .seq = seq } },
@@ -253,6 +256,12 @@ fn buildActionForStage(gpa: Allocator, t: *model.Ticket, p: *const model.Project
     };
 }
 
+fn buildImplementPrompt(gpa: Allocator, t: *const model.Ticket) ![]u8 {
+    const base = "Implement ticket {s} ({s}): {s}. Follow SPEC.md, INVARIANTS.md, LESSONS.md, docs/ZIG_STANDARDS.md, and .agents/skills/zig-0-16 + zig-tiger-style. Keep changes minimal, layered, and tested.";
+    if (t.last_error.len == 0) return std.fmt.allocPrint(gpa, base, .{ t.id, t.title, t.brief });
+    return std.fmt.allocPrint(gpa, base ++ "\n\n## Previous attempt failed — fix this first\n{s}", .{ t.id, t.title, t.brief, t.last_error });
+}
+
 /// Pure Sans-I/O outcome reducer: applies external execution result to in-memory Ledger with paired assertions.
 pub fn applyStepOutcome(l: *ledger_mod.Ledger, ticket_id: []const u8, outcome: StepOutcome) !TickResult {
     const t = l.findTicket(ticket_id) orelse return error.TicketNotFound;
@@ -265,7 +274,7 @@ pub fn applyStepOutcome(l: *ledger_mod.Ledger, ticket_id: []const u8, outcome: S
         .verify => |o| try applyVerify(l, t, p, o.passed, o.exit_code, o.receipt_path),
         .review => |o| try applyReview(l, t, p, o.passed, o.tamper_violation, o.exit_code, o.receipt_path, o.cost_cents),
         .holdout => |o| try applyHoldout(l, t, p, o.passed, o.failure_summary, o.receipt_path),
-        .release => |o| try applyRelease(l, t, p, o.passed, o.exit_code),
+        .release => |o| try applyRelease(l, t, p, o.passed, o.exit_code, o.failure_summary),
     };
     limits.assert(isLegalTransition(prev, res.new_stage));
     return res;
@@ -304,7 +313,10 @@ fn applyResearch(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, rec
         return .{ .ticket_id = t.id, .previous_stage = .researching, .new_stage = .waiting_human, .note = dec.note };
     }
     t.stage = dec.next_stage;
-    if (dec.reset_verify_retries) t.verify_retries = 0;
+    if (dec.reset_verify_retries) {
+        t.verify_retries = 0;
+        t.release_retries = 0;
+    }
     t.last_error = try l.dupeStr(if (passed) "" else decision);
     t.evidence_url = try l.dupeStr(adr);
     if (passed) t.next_step = try l.fmtStr("Research {s} succeeded; resume implementation", .{rec_id});
@@ -401,14 +413,15 @@ fn applyHoldout(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, pass
     return .{ .ticket_id = t.id, .previous_stage = .holdout, .new_stage = dec.next_stage, .note = dec.note };
 }
 
-fn applyRelease(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, exit_code: i32) !TickResult {
+fn applyRelease(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, exit_code: i32, failure_summary: []const u8) !TickResult {
     const sha = if (t.candidate_sha.len > 0) t.candidate_sha else "HEAD";
-    const dec = onRelease(passed);
+    const dec = onRelease(passed, t.release_retries, p.blueprint.max_verify_retries);
     if (!passed) {
         _ = try l.recordRelease(p.id, t.id, sha, p.active_sha, .rejected, "GitOps deployment failed");
         const t3 = l.findTicket(t.id).?;
         t3.stage = dec.next_stage;
-        t3.last_error = try l.fmtStr("GitOps deploy failed (exit={d})", .{exit_code});
+        t3.release_retries += 1;
+        t3.last_error = try l.fmtStr("GitOps release failed (exit={d}). Release log tail:\n{s}", .{ exit_code, failure_summary });
         t3.updated_at = l.nowUnix();
         return .{ .ticket_id = t3.id, .previous_stage = .releasing, .new_stage = dec.next_stage, .note = dec.note };
     }
@@ -473,4 +486,29 @@ test "Soft budget threshold notifies via advisory event without blocking autonom
     var g0 = try beginStep(&l, gated_tid);
     defer g0.deinit(gpa);
     try std.testing.expectEqual(model.Stage.waiting_human, g0.completed.new_stage);
+}
+
+test "Release failures feed the CI log back to the implementer and trip a breaker despite verify resets" {
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "P1", .name = "Demo", .repo_path = ".", .budget_cents = 5000 });
+    const tid = (try l.createTicket("P1", "Add endpoint", "Implement /healthz", .feature, 1, 2000)).id;
+    var a0 = try beginStep(&l, tid);
+    defer a0.deinit(gpa);
+
+    for (0..2) |i| {
+        _ = try applyStepOutcome(&l, tid, .{ .implement = .{ .passed = true, .candidate_sha = "sha-r" } });
+        _ = try applyStepOutcome(&l, tid, .{ .verify = .{ .passed = true } });
+        _ = try applyStepOutcome(&l, tid, .{ .review = .{ .passed = true } });
+        _ = try applyStepOutcome(&l, tid, .{ .holdout = .{ .passed = true } });
+        _ = try applyStepOutcome(&l, tid, .{ .release = .{ .passed = false, .exit_code = 4, .failure_summary = "error: remote zig build check failed" } });
+        if (i == 0) {
+            try std.testing.expectEqual(model.Stage.implementing, l.findTicket(tid).?.stage);
+            var a1 = try beginStep(&l, tid);
+            defer a1.deinit(gpa);
+            try std.testing.expect(std.mem.indexOf(u8, a1.run_implement.prompt, "remote zig build check failed") != null);
+        }
+    }
+    try std.testing.expectEqual(model.Stage.researching, l.findTicket(tid).?.stage);
 }

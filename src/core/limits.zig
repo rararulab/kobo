@@ -13,6 +13,7 @@ pub const max_routing_members: u32 = 32;
 pub const max_http_body_bytes: u32 = 256 * 1024;
 pub const max_mcp_line_bytes: u32 = 64 * 1024;
 pub const max_subprocess_output_bytes: u32 = 2 * 1024 * 1024;
+pub const max_subprocess_seconds: i64 = 45 * 60; // agent/verify/release wall-clock ceiling
 pub const max_telemetry_runs: u32 = 25;
 pub const max_telemetry_run_scan: u32 = 512;
 pub const max_telemetry_run_output_bytes: u32 = 4096;
