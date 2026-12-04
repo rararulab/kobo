@@ -145,7 +145,16 @@ while [ "$i" -lt 12 ]; do
 done
 
 echo "[pr-release] Watching remote CI checks..."
-gh pr checks "${BRANCH}" --watch --interval 15
+if ! gh pr checks "${BRANCH}" --watch --interval 15; then
+  # Surface the failing job log last: kobo feeds the tail of this output back to the implementer.
+  RUN_ID="$(gh run list --branch "${BRANCH}" --limit 1 --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)"
+  if [ -n "$RUN_ID" ]; then
+    echo "[pr-release] Remote CI failed; failing job log (run ${RUN_ID}):"
+    gh run view "$RUN_ID" --log-failed 2>/dev/null | tail -n 60 || true
+  fi
+  echo "[pr-release] ERROR: remote CI failed for ${PR_URL}" >&2
+  exit 4
+fi
 
 echo "[pr-release] Merging PR with --match-head-commit ${HEAD_SHA}..."
 gh pr merge "${BRANCH}" --squash --match-head-commit "${HEAD_SHA}" --delete-branch
