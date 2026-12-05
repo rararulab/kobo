@@ -15,6 +15,7 @@ const remote_mod = @import("../runtime/remote.zig");
 const telemetry_mod = @import("../runtime/telemetry.zig");
 const driver = @import("../runtime/driver.zig");
 const lifecycle = @import("../runtime/lifecycle.zig");
+const runner = @import("../runtime/runner.zig");
 const pool = @import("../runtime/pool.zig");
 const http_server = @import("http_server.zig");
 const mcp = @import("mcp.zig");
@@ -257,7 +258,9 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             try ctx.out.print("  audit: events={d} graduation_candidates={d} proposals_filed={d} report={s}\n", .{ rep.total_events, rep.graduation_candidates, rep.proposals_filed, rep.report_path });
         }
         if (argv.has("--self-upgrade") and !main_ci_red) {
-            var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir });
+            const head = try runner.gitHeadSha(ctx.gpa, ctx.io, ".");
+            defer ctx.gpa.free(head);
+            var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir, .candidate_sha = head });
             defer up.deinit(ctx.gpa);
             try ctx.out.print("  self-upgrade: promoted={s} rolled_back={s} frozen={s} ({s})\n", .{ if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", up.note });
             if (up.frozen) break;
