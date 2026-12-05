@@ -37,4 +37,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Fast-forward to origin/main so self-upgrade builds merged work (it skips when HEAD is unchanged).
+git pull --ff-only -q origin main >/dev/null 2>&1 || echo "[kobo-loop] git pull --ff-only failed; continuing on local HEAD"
+
 "$BIN" --state-dir "$STATE_DIR" loop --once --ci-sync --issue-sync --audit --self-upgrade

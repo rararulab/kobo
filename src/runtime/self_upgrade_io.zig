@@ -117,6 +117,12 @@ pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutc
     if (m.step(.begin) == .emit_freeze_alert) {
         return makeUpgradeOutcome(gpa, false, false, m, live_path, prev_path, "Self-evolution frozen; run 'kobo self-upgrade --unfreeze' after review");
     }
+    // SHA dedup: HEAD already promoted and kobo.live present -> skip the rebuild + canary every cycle.
+    if (opts.candidate_sha.len > 0 and std.mem.eql(u8, opts.candidate_sha, owned.state.last_good_sha)) {
+        if (Io.Dir.cwd().access(io, live_path, .{})) |_| {
+            return makeUpgradeOutcome(gpa, false, false, m, live_path, prev_path, "kobo.live already built from HEAD; skipped rebuild");
+        } else |_| {}
+    }
 
     if (!try stageCandidateBinary(gpa, io, opts, next_path)) {
         _ = m.step(.build_fail);
@@ -314,6 +320,20 @@ test "self_upgrade_io promotes canary, preserves kobo.prev, rolls back on failur
     try std.testing.expect(!loaded.state.frozen);
     try std.testing.expectEqual(@as(u32, 0), loaded.state.consecutive_failures);
     try std.testing.expectEqualStrings("sha-v2", loaded.state.last_good_sha);
+
+    // SHA dedup: re-running on the already-promoted SHA must not rebuild (build_cmd would fail here).
+    var same = try runSelfUpgrade(gpa, io, .{
+        .repo_path = repo_dir,
+        .state_dir = state_dir,
+        .build_cmd = "false",
+        .built_binary_rel = "candidate.bin",
+        .canary_cmd = "false",
+        .candidate_sha = "sha-v2",
+    });
+    defer same.deinit(gpa);
+    try std.testing.expect(!same.promoted);
+    try std.testing.expect(!same.rolled_back);
+    try std.testing.expectEqual(@as(u32, 0), same.consecutive_failures);
 
     // Fail-closed invariant: corrupt upgrade state JSON freezes self-upgrade instead of resetting.
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = state_dir ++ "/self_upgrade.state.json", .data = "{corrupt" });

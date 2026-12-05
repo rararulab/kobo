@@ -7,7 +7,8 @@ pub fn main(init: std.process.Init) !void {
     const raw_args = try init.minimal.args.toSlice(init.arena.allocator());
 
     var stdout_buf: [8192]u8 = undefined;
-    var stdout_fw: Io.File.Writer = .init(.stdout(), init.io, &stdout_buf);
+    // Streaming (append) mode: positional writes would overwrite launchd log files from offset 0 each run.
+    var stdout_fw: Io.File.Writer = .initStreaming(.stdout(), init.io, &stdout_buf);
     const out = &stdout_fw.interface;
     defer out.flush() catch {};
 
