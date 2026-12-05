@@ -3,6 +3,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const runner = @import("runner.zig");
+const agent_health = @import("../engine/agent_health.zig");
 const sandbox_mod = @import("sandbox.zig");
 
 /// Unified Multi-Agent Gateway (inspired by yetone/magpie):
@@ -39,6 +40,8 @@ pub const AgentProfile = struct {
     shell_cmd: []const u8 = "",
     cooldown_secs: i64 = 120,
     cooldown_until: i64 = 0,
+    /// Non-empty while the agent itself is unusable (quota/auth/missing binary); skipped until cooldown_until.
+    unavailable_reason: []const u8 = "",
     enabled: bool = true,
 };
 
@@ -76,7 +79,6 @@ pub const DispatchResult = struct {
     selected_profile_id: []const u8,
     attempts: u32,
     failovers: u32,
-    all_auth_or_billing_failed: bool = false,
     outcome: runner.RunOutcome,
 
     pub fn deinit(self: *DispatchResult, gpa: Allocator) void {
@@ -284,10 +286,10 @@ pub const Gateway = struct {
 
         var order = try self.collectCandidates(grp);
         defer order.deinit(self.gpa);
-        if (order.items.len == 0) return error.NoEnabledProfiles;
+        if (order.items.len == 0) return self.emptyCandidatesError(grp);
 
         var attempts: u32 = 0;
-        var auth_billing_failures: u32 = 0;
+        var unavailable_failures: u32 = 0;
         var last_outcome: ?runner.RunOutcome = null;
         var last_profile_id: []const u8 = order.items[0];
 
@@ -301,7 +303,6 @@ pub const Gateway = struct {
 
             const outcome = try self.invokeProfile(prof, cwd, prompt, run_id, sb_handle, sb_policy);
             const rate_limited = containsAny(outcome.stdout, outcome.stderr, &rate_limit_markers);
-            if (!outcome.passed and containsAny(outcome.stdout, outcome.stderr, &auth_billing_markers)) auth_billing_failures += 1;
 
             try self.appendUsage(.{
                 .timestamp = self.nowUnix(),
@@ -321,24 +322,64 @@ pub const Gateway = struct {
             if (outcome.passed) {
                 if (last_outcome) |*prev| prev.deinit(self.gpa);
                 prof.cooldown_until = 0;
+                prof.unavailable_reason = "";
                 try self.save();
                 return .{ .group = grp.name, .selected_profile_id = prof.id, .attempts = attempts, .failovers = attempts - 1, .outcome = outcome };
             }
 
-            prof.cooldown_until = self.nowUnix() + prof.cooldown_secs;
+            if (try self.recordFailure(prof, outcome)) unavailable_failures += 1;
             if (last_outcome) |*prev| prev.deinit(self.gpa);
             last_outcome = outcome;
         }
 
         try self.save();
+        if (unavailable_failures == attempts) {
+            // Every agent is unusable: not the ticket's fault, so don't advance/charge it.
+            if (last_outcome) |*prev| prev.deinit(self.gpa);
+            return error.AllAgentsUnavailable;
+        }
         return .{
             .group = grp.name,
             .selected_profile_id = last_profile_id,
             .attempts = attempts,
             .failovers = if (attempts > 0) attempts - 1 else 0,
-            .all_auth_or_billing_failed = attempts > 0 and auth_billing_failures == attempts,
             .outcome = last_outcome.?,
         };
+    }
+
+    fn emptyCandidatesError(self: *Gateway, grp: *const RoutingGroup) error{ AllAgentsUnavailable, NoEnabledProfiles } {
+        for (grp.members) |pid| if (self.findProfile(pid)) |prof| if (prof.enabled) return error.AllAgentsUnavailable;
+        return error.NoEnabledProfiles;
+    }
+
+    /// Places a cooldown; returns true when the agent itself (not the task) is unusable.
+    fn recordFailure(self: *Gateway, prof: *AgentProfile, outcome: runner.RunOutcome) !bool {
+        const health = agent_health.classifyFailure(outcome.exit_code, outcome.stdout, outcome.stderr);
+        const now = self.nowUnix();
+        if (health.kind == .task) {
+            prof.cooldown_until = now + prof.cooldown_secs;
+            return false;
+        }
+        prof.cooldown_until = now + health.cooldown_secs;
+        prof.unavailable_reason = try std.fmt.allocPrint(self.arena.allocator(), "{s}: {s}", .{ @tagName(health.kind), health.evidence });
+        return true;
+    }
+
+    /// Unusable agents in a group with their reasons; empty means at least one agent can run.
+    pub fn unavailableSummaryAlloc(self: *Gateway, gpa: Allocator, group_name: []const u8) ![]u8 {
+        const grp = self.findGroup(group_name) orelse return error.GroupNotFound;
+        var order = try self.collectCandidates(grp);
+        defer order.deinit(self.gpa);
+        if (order.items.len > 0) return gpa.dupe(u8, "");
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        errdefer out.deinit();
+        const now = self.nowUnix();
+        for (grp.members) |pid| {
+            const prof = self.findProfile(pid) orelse continue;
+            if (!prof.enabled) continue;
+            try out.writer.print("\n    - {s}: {s} (retry in {d}m)", .{ prof.id, prof.unavailable_reason, @divTrunc(prof.cooldown_until - now + 59, 60) });
+        }
+        return out.toOwnedSlice();
     }
 
     fn collectCandidates(self: *Gateway, grp: *RoutingGroup) !std.ArrayList([]const u8) {
@@ -356,7 +397,8 @@ pub const Gateway = struct {
                 const pid = grp.members[(start_idx + offset) % grp.members.len];
                 if (self.findProfile(pid)) |prof| {
                     const is_healthy = prof.cooldown_until <= now;
-                    if (prof.enabled and is_healthy == want_healthy) try order.append(self.gpa, pid);
+                    const is_unusable = !is_healthy and prof.unavailable_reason.len > 0;
+                    if (prof.enabled and !is_unusable and is_healthy == want_healthy) try order.append(self.gpa, pid);
                 }
             }
         }
@@ -411,8 +453,6 @@ pub const Gateway = struct {
 };
 
 const rate_limit_markers = [_][]const u8{ "429", "RESOURCE_EXHAUSTED", "rate limit", "Rate limit", "quota", "Quota", "Too Many Requests", "overloaded" };
-const auth_billing_markers = [_][]const u8{ "Please set an Auth method", "GEMINI_API_KEY", "payment is past due", "billing", "Unauthorized", "authentication", "API key" };
-
 fn containsAny(stdout: []const u8, stderr: []const u8, needles: []const []const u8) bool {
     for (needles) |n| {
         if (std.mem.indexOf(u8, stderr, n) != null or std.mem.indexOf(u8, stdout, n) != null) return true;
@@ -450,4 +490,36 @@ test "gateway failover skips rate-limited primary, places cooldown, and succeeds
     var res2 = try gw.dispatch("implement", ".", "fix bug 2", "gw-test-2");
     defer res2.deinit(gpa);
     try std.testing.expectEqual(@as(u32, 0), res2.failovers);
+}
+
+test "gateway refuses to dispatch while every agent is unavailable and reports why" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-gateway-unavailable";
+
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+
+    var gw = try Gateway.init(gpa, io, tmp_dir);
+    defer gw.deinit();
+    const a = gw.arena.allocator();
+    gw.profiles.clearRetainingCapacity();
+    try gw.profiles.appendSlice(gpa, &.{
+        .{ .id = try a.dupe(u8, "quota"), .kind = .shell, .shell_cmd = try a.dupe(u8, "echo 'Individual quota reached. Resets in 2h' >&2; exit 3") },
+        .{ .id = try a.dupe(u8, "auth"), .kind = .shell, .shell_cmd = try a.dupe(u8, "echo 'API Error: 401 authentication_error' ; exit 1") },
+    });
+    gw.groups.clearRetainingCapacity();
+    try gw.addGroup("implement", &.{ "quota", "auth" });
+
+    const none = try gw.unavailableSummaryAlloc(gpa, "implement");
+    defer gpa.free(none);
+    try std.testing.expectEqual(@as(usize, 0), none.len);
+
+    try std.testing.expectError(error.AllAgentsUnavailable, gw.dispatch("implement", ".", "fix", "gw-unavail-1"));
+    try std.testing.expectError(error.AllAgentsUnavailable, gw.dispatch("implement", ".", "fix", "gw-unavail-2"));
+
+    const why = try gw.unavailableSummaryAlloc(gpa, "implement");
+    defer gpa.free(why);
+    try std.testing.expect(std.mem.indexOf(u8, why, "quota: ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, why, "auth: ") != null);
 }

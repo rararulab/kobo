@@ -86,7 +86,6 @@ pub const StepOutcome = union(enum) {
     },
     implement: struct {
         passed: bool,
-        all_auth_billing_failed: bool = false,
         candidate_sha: []const u8 = "",
         exit_code: i32 = 0,
         receipt_path: []const u8 = "",
@@ -176,8 +175,7 @@ pub fn onResearch(poc_passed: bool, rounds: u32, max_rounds: u32) TransitionDeci
     return .{ .next_stage = .researching, .note = "Research PoC failed; will retry research round" };
 }
 
-pub fn onImplement(passed: bool, all_auth_billing_failed: bool, budget_exceeded: bool, retries: u32, max_retries: u32) TransitionDecision {
-    if (!passed and all_auth_billing_failed) return .{ .next_stage = .waiting_human, .open_gate = .external_auth_domain, .note = "All gateway profiles failed auth/billing; escalated to Human Gate" };
+pub fn onImplement(passed: bool, budget_exceeded: bool, retries: u32, max_retries: u32) TransitionDecision {
     if (budget_exceeded) return .{ .next_stage = .waiting_human, .open_gate = .billing_budget, .note = "Budget exceeded after implementation pass" };
     if (!passed) return .{ .next_stage = if (retries + 1 >= max_retries) .researching else .implementing, .increment_verify_retries = true, .note = "Implementation failed" };
     return .{ .next_stage = .verifying, .note = "Candidate produced; advancing to deterministic verification" };
@@ -270,7 +268,7 @@ pub fn applyStepOutcome(l: *ledger_mod.Ledger, ticket_id: []const u8, outcome: S
 
     const res = switch (outcome) {
         .research => |o| try applyResearch(l, t, p, o.record_id, o.poc_passed, o.adr_path, o.decision),
-        .implement => |o| try applyImplement(l, t, p, o.passed, o.all_auth_billing_failed, o.candidate_sha, o.exit_code, o.receipt_path, o.cost_cents),
+        .implement => |o| try applyImplement(l, t, p, o.passed, o.candidate_sha, o.exit_code, o.receipt_path, o.cost_cents),
         .verify => |o| try applyVerify(l, t, p, o.passed, o.exit_code, o.receipt_path),
         .review => |o| try applyReview(l, t, p, o.passed, o.tamper_violation, o.exit_code, o.receipt_path, o.cost_cents),
         .holdout => |o| try applyHoldout(l, t, p, o.passed, o.failure_summary, o.receipt_path),
@@ -325,7 +323,7 @@ fn applyResearch(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, rec
     return .{ .ticket_id = t.id, .previous_stage = .researching, .new_stage = dec.next_stage, .note = dec.note };
 }
 
-fn applyImplement(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, auth_fail: bool, sha: []const u8, exit_code: i32, receipt: []const u8, cost: u64) !TickResult {
+fn applyImplement(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, sha: []const u8, exit_code: i32, receipt: []const u8, cost: u64) !TickResult {
     const exceeded = try l.chargeCost(p.id, t.id, cost);
     if (exceeded and !p.blueprint.hard_budget_cap) {
         const adv = try std.fmt.allocPrint(
@@ -337,7 +335,7 @@ fn applyImplement(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, pa
         try l.appendEvent("budget.threshold_advisory", "budget-monitor", p.id, t.id, adv);
     }
     const hard_exceeded = exceeded and p.blueprint.hard_budget_cap;
-    const dec = onImplement(passed, auth_fail, hard_exceeded, t.verify_retries, p.blueprint.max_verify_retries);
+    const dec = onImplement(passed, hard_exceeded, t.verify_retries, p.blueprint.max_verify_retries);
     if (dec.open_gate) |cat| {
         const msg = try std.fmt.allocPrint(l.gpa, "{s} ({s}, receipt: {s})", .{ dec.note, t.id, receipt });
         defer l.gpa.free(msg);

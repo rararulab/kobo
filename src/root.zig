@@ -8,6 +8,7 @@ pub const core = struct {
 
 pub const engine = struct {
     pub const acceptance = @import("engine/acceptance.zig");
+    pub const agent_health = @import("engine/agent_health.zig");
     pub const audit = @import("engine/audit.zig");
     pub const blueprint = @import("engine/blueprint.zig");
     pub const ci_watch = @import("engine/ci_watch.zig");
