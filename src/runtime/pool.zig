@@ -46,12 +46,6 @@ const SharedPoolState = struct {
         defer self.mutex.unlock(self.io);
         return self.queue.claimNext(&self.store.ledger, self.options.project_filter);
     }
-
-    fn release(self: *SharedPoolState, tid: []const u8) void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        self.queue.releaseTicket(tid);
-    }
 };
 
 pub fn runParallelPool(
@@ -129,7 +123,8 @@ fn workerLoop(shared: *SharedPoolState, worker_id: usize) void {
     for (0..limits.max_tickets) |_| {
         const ticket_id = (shared.claimNext() catch return) orelse break;
         defer shared.gpa.free(ticket_id);
-        defer shared.release(ticket_id);
+        // Claimed tickets stay in `in_flight` for the whole pool run: a ticket that errors or
+        // stays runnable is retried next cycle, never re-claimed in a hot loop up to max_tickets.
 
         shared.mutex.lockUncancelable(shared.io);
         shared.tickets_processed += 1;
@@ -500,4 +495,36 @@ test "runtime parallel worker pool allows concurrent verify when serialize_verif
     try std.testing.expectEqual(@as(usize, 0), summary.tickets_waiting_human);
     try Io.Dir.cwd().access(io, impl_ok_path, .{});
     try Io.Dir.cwd().access(io, verify_ok_path, .{});
+}
+
+test "runtime pool claims an erroring ticket once per run instead of hot-looping to max_tickets" {
+    const gateway_mod = @import("gateway.zig");
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-pool-claim-once";
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+
+    var store = try store_mod.Store.init(gpa, io, tmp_dir);
+    defer store.deinit();
+    {
+        // Only agent is out of quota -> every implement dispatch fails with AllAgentsUnavailable.
+        var gw = try gateway_mod.Gateway.init(gpa, io, tmp_dir);
+        defer gw.deinit();
+        const a = gw.arena.allocator();
+        gw.profiles.clearRetainingCapacity();
+        try gw.profiles.append(gpa, .{ .id = try a.dupe(u8, "dead"), .kind = .shell, .shell_cmd = try a.dupe(u8, "echo 'quota reached' >&2; exit 3") });
+        gw.groups.clearRetainingCapacity();
+        try gw.groups.append(gpa, .{ .name = try a.dupe(u8, "implement"), .members = try a.dupe([]const u8, &.{try a.dupe(u8, "dead")}) });
+        try gw.save();
+    }
+    _ = try store.ledger.registerProject(.{ .id = "ONCE", .name = "Once", .repo_path = ".", .budget_cents = 5000 });
+    _ = try store.ledger.createTicket("ONCE", "Task", "T", .feature, 1, 300);
+
+    var out: Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    const summary = try runParallelPool(&store, .{ .project_filter = "ONCE", .concurrency = 2 }, &out.writer);
+
+    try std.testing.expectEqual(@as(usize, 1), summary.tickets_processed);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "AllAgentsUnavailable") != null);
 }
