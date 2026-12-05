@@ -243,8 +243,10 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             const iss = try github_io.syncGitHubIssues(ctx.store, argv.strOr("--project", "META"), argv.str("--repo"), argv.strOr("--label", "kobo:auto"), null);
             try ctx.out.print("  issue-sync: scanned={d} created={d} dupes={d}\n", .{ iss.issues_scanned, iss.tickets_created, iss.duplicates_skipped });
         }
-        const sum = try pool.runParallelPool(ctx.store, .{ .project_filter = argv.str("--project"), .concurrency = argv.intOr(usize, "--concurrency", 3), .max_steps_per_ticket = argv.intOr(usize, "--max-steps", 15), .hooks = hooks }, ctx.out);
-        try ctx.out.print("  pool: tickets={d} live={d} waiting_human={d}\n", .{ sum.tickets_processed, sum.tickets_live, sum.tickets_waiting_human });
+        if (!try reportUnavailableAgents(ctx)) {
+            const sum = try pool.runParallelPool(ctx.store, .{ .project_filter = argv.str("--project"), .concurrency = argv.intOr(usize, "--concurrency", 3), .max_steps_per_ticket = argv.intOr(usize, "--max-steps", 15), .hooks = hooks }, ctx.out);
+            try ctx.out.print("  pool: tickets={d} live={d} waiting_human={d}\n", .{ sum.tickets_processed, sum.tickets_live, sum.tickets_waiting_human });
+        }
 
         if (argv.has("--audit")) {
             var rep = if (argv.has("--issue-sync") or argv.has("--propose"))
@@ -261,6 +263,20 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             if (up.frozen) break;
         }
     }
+}
+
+/// Skips the pool (no ticket churn, no budget burn) while every implement agent is out of quota/auth.
+fn reportUnavailableAgents(ctx: *Context) !bool {
+    var gw = try gateway_mod.Gateway.init(ctx.gpa, ctx.io, ctx.state_dir);
+    defer gw.deinit();
+    const summary = gw.unavailableSummaryAlloc(ctx.gpa, "implement") catch |err| switch (err) {
+        error.GroupNotFound => return false,
+        else => |e| return e,
+    };
+    defer ctx.gpa.free(summary);
+    if (summary.len == 0) return false;
+    try ctx.out.print("  pool: skipped, all implement agents unavailable (quota/auth/missing):{s}\n", .{summary});
+    return true;
 }
 
 fn cmdSelfUpgrade(ctx: *Context, argv: args_mod.ArgView) !void {

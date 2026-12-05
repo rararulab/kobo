@@ -155,7 +155,6 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
     defer store.gpa.free(run_id);
 
     var outcome: runner.RunOutcome = undefined;
-    var all_auth = false;
     var sha: []u8 = undefined;
     {
         const unlock = ScopedUnlock.enter(hooks.ledger_mutex, store.io);
@@ -168,7 +167,7 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
 
         var env = try ExecEnv.prepare(store.gpa, store.io, repo_path, state_dir, tid, impl_hooks);
         defer env.deinit(store.gpa);
-        outcome = try dispatchOrShell(store.gpa, store.io, &env, impl_hooks, impl_hooks.implement_cmd, "implement", prompt, state_dir, run_id, &all_auth);
+        outcome = try dispatchOrShell(store.gpa, store.io, &env, impl_hooks, impl_hooks.implement_cmd, "implement", prompt, state_dir, run_id);
         errdefer outcome.deinit(store.gpa);
         sha = try resolveCandidateSha(store.gpa, store.io, &env, repo_path, tid, title, impl_hooks);
     }
@@ -182,7 +181,6 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
     };
     const res = try blueprint.applyStepOutcome(&store.ledger, tid, .{ .implement = .{
         .passed = outcome.passed,
-        .all_auth_billing_failed = all_auth,
         .candidate_sha = sha,
         .exit_code = outcome.exit_code,
         .receipt_path = outcome.receipt_path,
@@ -251,7 +249,6 @@ fn execReviewStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []c
     const run_id = try std.fmt.allocPrint(store.gpa, "review-{s}-{d}", .{ tid, seq });
     defer store.gpa.free(run_id);
 
-    var unused_auth = false;
     var tamper_msg: ?[]u8 = null;
     defer if (tamper_msg) |m| store.gpa.free(m);
 
@@ -269,7 +266,7 @@ fn execReviewStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []c
             }
             audit.deinit(store.gpa);
         }
-        break :blk try dispatchOrShell(store.gpa, store.io, &env, hooks, hooks.review_cmd, "review", prompt, state_dir, run_id, &unused_auth);
+        break :blk try dispatchOrShell(store.gpa, store.io, &env, hooks, hooks.review_cmd, "review", prompt, state_dir, run_id);
     };
     defer if (outcome) |*o| o.deinit(store.gpa);
 
@@ -463,13 +460,12 @@ fn runPlannerOrOverride(store: *store_mod.Store, proj: *const model.Project, req
     return .{ .raw = try store.gpa.dupe(u8, disp.outcome.stdout), .receipt = try store.gpa.dupe(u8, disp.outcome.receipt_path), .winner = try store.ledger.dupeStr(disp.selected_profile_id) };
 }
 
-fn dispatchOrShell(gpa: Allocator, io: Io, env: *const ExecEnv, hooks: StepHooks, shell_override: ?[]const u8, group: []const u8, prompt: []const u8, state_dir: []const u8, run_id: []const u8, all_auth_out: *bool) !runner.RunOutcome {
+fn dispatchOrShell(gpa: Allocator, io: Io, env: *const ExecEnv, hooks: StepHooks, shell_override: ?[]const u8, group: []const u8, prompt: []const u8, state_dir: []const u8, run_id: []const u8) !runner.RunOutcome {
     if (shell_override) |cmd| return env.runShell(gpa, io, hooks, cmd, state_dir, run_id);
     var gw = try gateway_mod.Gateway.init(gpa, io, state_dir);
     defer gw.deinit();
     const sb_ptr: ?*const sandbox_mod.SandboxHandle = if (env.sandbox) |*s| s else null;
     const disp = try gw.dispatchWithSandbox(group, env.cwd, prompt, run_id, sb_ptr, hooks.sandbox_policy);
-    all_auth_out.* = disp.all_auth_or_billing_failed;
     return disp.outcome;
 }
 
