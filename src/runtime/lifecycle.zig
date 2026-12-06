@@ -29,6 +29,16 @@ pub const UpgradeOptions = self_upgrade_io.UpgradeOptions;
 pub const UpgradeOutcome = self_upgrade_io.UpgradeOutcome;
 pub const OwnedUpgradeState = self_upgrade_io.OwnedUpgradeState;
 
+/// The audit is a nightly job: due when no report was written in the last `min_interval_s`.
+pub fn auditDue(store: *store_mod.Store, min_interval_s: i64) bool {
+    limits.assert(min_interval_s > 0);
+    const dir = std.fmt.allocPrint(store.gpa, "{s}/audits", .{store.state_dir}) catch return true;
+    defer store.gpa.free(dir);
+    const st = Io.Dir.cwd().statFile(store.io, dir, .{}) catch return true;
+    const now = Io.Clock.now(.real, store.io).nanoseconds;
+    return now - st.mtime.nanoseconds >= @as(i96, min_interval_s) * std.time.ns_per_s;
+}
+
 pub fn runNightlyAudit(store: *store_mod.Store) !AuditReport {
     return runNightlyAuditInternal(store, false, null);
 }
@@ -266,4 +276,18 @@ test "regression META-T10: run 46485813231 on factory/META-T5 (c744d795) never o
     try std.testing.expectEqual(@as(u32, 1), main_sum.incidents_opened);
     try std.testing.expectEqual(@as(usize, 1), store.ledger.incidents.items.len);
     try std.testing.expectEqual(@as(usize, 1), store.ledger.tickets.items.len);
+}
+
+test "lifecycle throttles the nightly audit to once per interval" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const state_dir = ".factory/test-lifecycle-audit-due";
+    Io.Dir.cwd().deleteTree(io, state_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, state_dir) catch {};
+    var store = try store_mod.Store.init(gpa, io, state_dir);
+    defer store.deinit();
+    try std.testing.expect(auditDue(&store, 3600));
+    var rep = try runNightlyAudit(&store);
+    rep.deinit(gpa);
+    try std.testing.expect(!auditDue(&store, 3600));
 }
