@@ -382,7 +382,7 @@ export function createEmptyTelemetry(nodeName: string, nowUnixSec: number): Tele
       knowledge: [],
       releases: [],
     },
-    gateway: { version: 1, default_magpie_endpoint: "", profiles: [], groups: [] },
+    gateway: { version: 1, profiles: [], groups: [] },
     self_upgrade: {
       consecutive_failures: 0,
       frozen: false,

@@ -1,12 +1,12 @@
 # Kobo (`工房`) Living Specification (`SPEC.md`)
 
-> This repository is **Kobo (`rararulab/kobo`, CLI: `kobo` / compat alias `factory`)** — a self-bootstrapping, Zig 0.16 "Factory of Factories" designed for One-Person Companies (OPC). It orchestrates external coding agents (`agy`, `gemini`, `codex`, `claude`, `goose`, optionally backed by `yetone/magpie`) across the full software lifecycle with minimal human intervention.
+> This repository is **Kobo (`rararulab/kobo`, CLI: `kobo` / compat alias `factory`)** — a self-bootstrapping, Zig 0.16 "Factory of Factories" designed for One-Person Companies (OPC). It orchestrates external coding agents (`agy`, `gemini`, `codex`, `claude`, `goose`) across the full software lifecycle with minimal human intervention.
 
 ## 1. Mission & Non-Goals
 
 - **Mission**: Turn raw product ideas, technical goals, and production signals into verified, GitOps-deployed, self-healing software services across multiple clouds with autonomous research-driven unblocking.
 - **Self-Bootstrap ("Factory of Factories")**: `factory` manages itself as Project `META`. It uses its own ledger, blueprint state machine, research engine, independent review, external holdout suite (`holdout/verify.sh`), GitOps release receipts, and Day-2 Ops auto-rollback loop to evolve itself and spawn child factories/services.
-- **Non-Goals**: Re-implementing an LLM coding agent loop from scratch (we orchestrate mature BYOA CLIs via `magpie` / adapters) or managing ad-hoc manual SSH mutations in production (all mutations flow through GitOps).
+- **Non-Goals**: Re-implementing an LLM coding agent loop from scratch (we orchestrate mature BYOA CLIs via our own gateway adapters) or managing ad-hoc manual SSH mutations in production (all mutations flow through GitOps).
 
 ## 2. Lifecycle State Machine (Deterministic Blueprint)
 
@@ -31,7 +31,7 @@ queued -> researching -> implementing -> verifying -> reviewing -> holdout -> re
    - Tracks `Projects`, `Tickets`, `ResearchRecords`, `KnowledgeEntries`, `ReleaseReceipts`, `Incidents`, and `HumanGates`.
 2. **Two-Layer Unified Agent Gateway & Worktree Isolation (`src/gateway.zig`, `src/worktree.zig`, `src/runner.zig`)**:
    - **Above coding agents**: Role-based Routing Groups (`implement`, `review`, `research`, `sre`) dispatch tasks across heterogeneous CLIs (`agy` primary, `gemini`/`codex`/`claude`/`goose` failover) with automatic 429/quota detection, cooldown tracking, and `gateway.usage.jsonl` logging.
-   - **Below coding agents (Magpie bridge)**: Optionally injects `yetone/magpie` local/remote LLM gateway endpoints (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`) so Magpie handles pooled subscriptions, cross-vendor protocol translation, and privacy masking.
+   - **Account pools (inside our gateway)**: Each profile may point at its own login via `account_dir` (`CODEX_HOME` / `CLAUDE_CONFIG_DIR`); several accounts of one agent kind form a failover pool, and quota/auth health is shared per account. No external LLM proxy is used.
    - **Git Worktree Isolation**: Each ticket implementation runs in its own isolated worktree (`.factory/worktrees/<ticket-id>`) on branch `factory/<ticket-id>` so parallel agents never corrupt `main`.
 3. **Research-to-Unblock Engine (`src/research.zig`)**:
    - Frames concrete technical questions, executes research/PoC verification commands or agents, writes structured ADRs (`docs/adr/`), records reusable `Knowledge`, and returns the ticket to `implementing`.

@@ -485,7 +485,7 @@ fn cmdStatus(ctx: *Context, argv: args_mod.ArgView) !void {
 fn cmdGateway(ctx: *Context, argv: args_mod.ArgView) !void {
     var gw = try gateway_mod.Gateway.init(ctx.gpa, ctx.io, ctx.state_dir);
     defer gw.deinit();
-    if (argv.items.len == 0) return ctx.out.writeAll("Usage: kobo gateway status [--json] | set-magpie <url> | dispatch <group> <prompt>\n");
+    if (argv.items.len == 0) return ctx.out.writeAll("Usage: kobo gateway status [--json] | dispatch <group> <prompt>\n");
     const sub = argv.items[0];
     if (std.mem.eql(u8, sub, "status")) {
         if (argv.has("--json")) {
@@ -494,12 +494,7 @@ fn cmdGateway(ctx: *Context, argv: args_mod.ArgView) !void {
             try ctx.out.writeAll(j);
             return ctx.out.writeByte('\n');
         }
-        return ctx.out.print("Unified Agent Gateway: profiles={d} groups={d} magpie={s}\n", .{ gw.profiles.items.len, gw.groups.items.len, gw.default_magpie_endpoint });
-    }
-    if (std.mem.eql(u8, sub, "set-magpie") and argv.items.len >= 2) {
-        gw.default_magpie_endpoint = try gw.arena.allocator().dupe(u8, argv.items[1]);
-        try gw.save();
-        return ctx.out.print("Configured Magpie endpoint: {s}\n", .{gw.default_magpie_endpoint});
+        return ctx.out.print("Unified Agent Gateway: profiles={d} groups={d}\n", .{ gw.profiles.items.len, gw.groups.items.len });
     }
     if (std.mem.eql(u8, sub, "dispatch") and argv.items.len >= 3) {
         const flags = args_mod.ArgView.init(argv.items[3..]);
@@ -560,7 +555,7 @@ fn printUsage(out: *Io.Writer) !void {
         \\  remote status|bootstrap|exec <host> [...]
         \\  self-upgrade [--run|--unfreeze] | daemon [--interval 300] [--out plist]
         \\  holdout list|add ... | audit | ci sync [--repo o/r] | ops ingest ... | gate list|resolve
-        \\  gateway status|set-magpie|dispatch | serve [--host] [--port] | mcp
+        \\  gateway status|dispatch | serve [--host] [--port] | mcp
         \\
     );
 }
