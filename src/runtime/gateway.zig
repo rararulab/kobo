@@ -6,7 +6,7 @@ const runner = @import("runner.zig");
 const agent_health = @import("../engine/agent_health.zig");
 const sandbox_mod = @import("sandbox.zig");
 
-/// Unified Multi-Agent Gateway (inspired by yetone/magpie):
+/// Unified Multi-Agent Gateway:
 /// Comptime AgentAdapter table decouples CLI protocol differences from routing/failover logic.
 pub const AgentKind = enum {
     agy,
@@ -36,7 +36,6 @@ pub const AgentProfile = struct {
     model: []const u8 = "",
     approval_mode: ApprovalMode = .default,
     print_timeout: []const u8 = "5m",
-    magpie_endpoint: []const u8 = "",
     /// Account pool: the agent's config dir (absolute, under ~/.kobo/accounts/ so the sandbox can write
     /// refreshed tokens). Injected as the adapter's account_env_key; "" uses the CLI's default login.
     /// Profiles sharing (kind, account_dir) share quota/auth health.
@@ -58,7 +57,6 @@ pub const RoutingGroup = struct {
 
 pub const GatewaySnapshot = struct {
     version: u32 = 1,
-    default_magpie_endpoint: []const u8 = "",
     profiles: []const AgentProfile = &.{},
     groups: []const RoutingGroup = &.{},
 };
@@ -93,19 +91,18 @@ pub const DispatchResult = struct {
 /// Declarative per-CLI adapter contract (replaces inline switch monoliths).
 const AgentAdapter = struct {
     default_bin: []const u8,
-    magpie_env_key: []const u8,
     account_env_key: []const u8 = "",
     appendArgsFn: *const fn (gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void,
 };
 
 fn adapterFor(kind: AgentKind) AgentAdapter {
     return switch (kind) {
-        .agy => .{ .default_bin = "agy", .magpie_env_key = "MAGPIE_BASE_URL", .appendArgsFn = appendAgyArgs },
-        .gemini => .{ .default_bin = "gemini", .magpie_env_key = "GOOGLE_GEMINI_BASE_URL", .appendArgsFn = appendGeminiArgs },
-        .codex => .{ .default_bin = "codex", .magpie_env_key = "OPENAI_BASE_URL", .account_env_key = "CODEX_HOME", .appendArgsFn = appendCodexArgs },
-        .claude => .{ .default_bin = "claude", .magpie_env_key = "ANTHROPIC_BASE_URL", .account_env_key = "CLAUDE_CONFIG_DIR", .appendArgsFn = appendClaudeArgs },
-        .goose => .{ .default_bin = "goose", .magpie_env_key = "OPENAI_BASE_URL", .appendArgsFn = appendGooseArgs },
-        .shell => .{ .default_bin = "/bin/sh", .magpie_env_key = "MAGPIE_BASE_URL", .appendArgsFn = appendShellArgs },
+        .agy => .{ .default_bin = "agy", .appendArgsFn = appendAgyArgs },
+        .gemini => .{ .default_bin = "gemini", .appendArgsFn = appendGeminiArgs },
+        .codex => .{ .default_bin = "codex", .account_env_key = "CODEX_HOME", .appendArgsFn = appendCodexArgs },
+        .claude => .{ .default_bin = "claude", .account_env_key = "CLAUDE_CONFIG_DIR", .appendArgsFn = appendClaudeArgs },
+        .goose => .{ .default_bin = "goose", .appendArgsFn = appendGooseArgs },
+        .shell => .{ .default_bin = "/bin/sh", .appendArgsFn = appendShellArgs },
     };
 }
 
@@ -151,7 +148,6 @@ pub const Gateway = struct {
     arena: std.heap.ArenaAllocator,
     io: Io,
     state_dir: []const u8,
-    default_magpie_endpoint: []const u8 = "",
     profiles: std.ArrayList(AgentProfile) = .empty,
     groups: std.ArrayList(RoutingGroup) = .empty,
 
@@ -229,7 +225,6 @@ pub const Gateway = struct {
             .allocate = .alloc_always,
             .ignore_unknown_fields = true,
         });
-        self.default_magpie_endpoint = snap.default_magpie_endpoint;
         self.profiles.clearRetainingCapacity();
         try self.profiles.appendSlice(self.gpa, snap.profiles);
         self.groups.clearRetainingCapacity();
@@ -238,7 +233,7 @@ pub const Gateway = struct {
     }
 
     pub fn snapshot(self: *const Gateway) GatewaySnapshot {
-        return .{ .version = 1, .default_magpie_endpoint = self.default_magpie_endpoint, .profiles = self.profiles.items, .groups = self.groups.items };
+        return .{ .version = 1, .profiles = self.profiles.items, .groups = self.groups.items };
     }
 
     pub fn save(self: *const Gateway) !void {
@@ -441,18 +436,8 @@ pub const Gateway = struct {
         defer argv.deinit(self.gpa);
         try adapter.appendArgsFn(self.gpa, &argv, prof, bin, prompt);
 
-        const endpoint = if (prof.magpie_endpoint.len > 0) prof.magpie_endpoint else self.default_magpie_endpoint;
-        var env_buf: [2]runner.EnvKV = undefined;
-        var env_len: usize = 0;
-        if (endpoint.len > 0) {
-            env_buf[env_len] = .{ .key = adapter.magpie_env_key, .value = endpoint };
-            env_len += 1;
-        }
-        if (prof.account_dir.len > 0 and adapter.account_env_key.len > 0) {
-            env_buf[env_len] = .{ .key = adapter.account_env_key, .value = prof.account_dir };
-            env_len += 1;
-        }
-        const envs = env_buf[0..env_len];
+        const env_buf = [_]runner.EnvKV{.{ .key = adapter.account_env_key, .value = prof.account_dir }};
+        const envs: []const runner.EnvKV = if (prof.account_dir.len > 0 and adapter.account_env_key.len > 0) &env_buf else &.{};
 
         if (sb_handle) |h| {
             return sandbox_mod.execInSandbox(self.gpa, self.io, h, sb_policy, argv.items, self.state_dir, run_id, prompt, envs);

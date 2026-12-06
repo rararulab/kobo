@@ -87,7 +87,6 @@ export interface AgentProfile {
   model: string;
   approval_mode: string;
   print_timeout: string;
-  magpie_endpoint: string;
   cooldown_secs: number;
   cooldown_until: number;
   enabled: boolean;
@@ -102,7 +101,6 @@ export interface RoutingGroup {
 
 export interface GatewaySnapshot {
   version: number;
-  default_magpie_endpoint: string;
   profiles: AgentProfile[];
   groups: RoutingGroup[];
 }

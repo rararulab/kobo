@@ -307,12 +307,12 @@ test "shell runner executes with extra env and persists receipt" {
         tmp_dir,
         "run-env-1",
         "echo env",
-        &.{.{ .key = "FACTORY_TEST_ENV", .value = "magpie-wired" }},
+        &.{.{ .key = "FACTORY_TEST_ENV", .value = "env-wired" }},
     );
     defer out.deinit(gpa);
 
     try std.testing.expect(out.passed);
-    try std.testing.expect(std.mem.indexOf(u8, out.stdout, "magpie-wired") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.stdout, "env-wired") != null);
 }
 
 test "streaming runner kills a silent hung child at the wall-clock deadline" {

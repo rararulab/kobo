@@ -128,7 +128,6 @@ const MOCK_TELEMETRY = {
   },
   gateway: {
     version: 1,
-    default_magpie_endpoint: "",
     profiles: [
       {
         id: "agy-primary",
@@ -137,7 +136,6 @@ const MOCK_TELEMETRY = {
         model: "auto",
         approval_mode: "auto",
         print_timeout: "10m",
-        magpie_endpoint: "",
         cooldown_secs: 300,
         cooldown_until: 0,
         enabled: true,
@@ -149,7 +147,6 @@ const MOCK_TELEMETRY = {
         model: "gpt-5.4",
         approval_mode: "auto",
         print_timeout: "10m",
-        magpie_endpoint: "",
         cooldown_secs: 300,
         cooldown_until: 0,
         enabled: true,

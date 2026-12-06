@@ -39,7 +39,6 @@ pub const Stage = enum {
 
 pub const RunnerKind = enum {
     agy,
-    magpie,
     codex,
     claude,
     gemini,
@@ -85,9 +84,9 @@ pub const BlueprintConfig = struct {
     max_research_rounds: u32 = 2,
     default_ticket_budget_cents: u64 = 5000,
     hard_budget_cap: bool = false,
-    implementer_runner: RunnerKind = .magpie,
+    implementer_runner: RunnerKind = .agy,
     reviewer_runner: RunnerKind = .codex,
-    researcher_runner: RunnerKind = .magpie,
+    researcher_runner: RunnerKind = .agy,
 };
 
 pub const Project = struct {
