@@ -37,6 +37,10 @@ pub const AgentProfile = struct {
     approval_mode: ApprovalMode = .default,
     print_timeout: []const u8 = "5m",
     magpie_endpoint: []const u8 = "",
+    /// Account pool: the agent's config dir (absolute, under ~/.kobo/accounts/ so the sandbox can write
+    /// refreshed tokens). Injected as the adapter's account_env_key; "" uses the CLI's default login.
+    /// Profiles sharing (kind, account_dir) share quota/auth health.
+    account_dir: []const u8 = "",
     shell_cmd: []const u8 = "",
     cooldown_secs: i64 = 120,
     cooldown_until: i64 = 0,
@@ -90,6 +94,7 @@ pub const DispatchResult = struct {
 const AgentAdapter = struct {
     default_bin: []const u8,
     magpie_env_key: []const u8,
+    account_env_key: []const u8 = "",
     appendArgsFn: *const fn (gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void,
 };
 
@@ -97,8 +102,8 @@ fn adapterFor(kind: AgentKind) AgentAdapter {
     return switch (kind) {
         .agy => .{ .default_bin = "agy", .magpie_env_key = "MAGPIE_BASE_URL", .appendArgsFn = appendAgyArgs },
         .gemini => .{ .default_bin = "gemini", .magpie_env_key = "GOOGLE_GEMINI_BASE_URL", .appendArgsFn = appendGeminiArgs },
-        .codex => .{ .default_bin = "codex", .magpie_env_key = "OPENAI_BASE_URL", .appendArgsFn = appendCodexArgs },
-        .claude => .{ .default_bin = "claude", .magpie_env_key = "ANTHROPIC_BASE_URL", .appendArgsFn = appendClaudeArgs },
+        .codex => .{ .default_bin = "codex", .magpie_env_key = "OPENAI_BASE_URL", .account_env_key = "CODEX_HOME", .appendArgsFn = appendCodexArgs },
+        .claude => .{ .default_bin = "claude", .magpie_env_key = "ANTHROPIC_BASE_URL", .account_env_key = "CLAUDE_CONFIG_DIR", .appendArgsFn = appendClaudeArgs },
         .goose => .{ .default_bin = "goose", .magpie_env_key = "OPENAI_BASE_URL", .appendArgsFn = appendGooseArgs },
         .shell => .{ .default_bin = "/bin/sh", .magpie_env_key = "MAGPIE_BASE_URL", .appendArgsFn = appendShellArgs },
     };
@@ -295,6 +300,8 @@ pub const Gateway = struct {
 
         for (order.items) |pid| {
             const prof = self.findProfile(pid) orelse continue;
+            // A sibling on the same account may have just hit quota/auth in this dispatch.
+            if (prof.unavailable_reason.len > 0 and prof.cooldown_until > self.nowUnix()) continue;
             attempts += 1;
             last_profile_id = prof.id;
 
@@ -302,22 +309,7 @@ pub const Gateway = struct {
             defer self.gpa.free(run_id);
 
             const outcome = try self.invokeProfile(prof, cwd, prompt, run_id, sb_handle, sb_policy);
-            const rate_limited = containsAny(outcome.stdout, outcome.stderr, &rate_limit_markers);
-
-            try self.appendUsage(.{
-                .timestamp = self.nowUnix(),
-                .run_id = run_id,
-                .group = grp.name,
-                .profile_id = prof.id,
-                .agent_kind = @tagName(prof.kind),
-                .model = prof.model,
-                .attempt = attempts,
-                .exit_code = outcome.exit_code,
-                .passed = outcome.passed,
-                .rate_limited = rate_limited,
-                .duration_ms = outcome.duration_ms,
-                .receipt_path = outcome.receipt_path,
-            });
+            try self.recordUsage(grp.name, prof, run_id, attempts, outcome);
 
             if (outcome.passed) {
                 if (last_outcome) |*prev| prev.deinit(self.gpa);
@@ -347,6 +339,23 @@ pub const Gateway = struct {
         };
     }
 
+    fn recordUsage(self: *const Gateway, group: []const u8, prof: *const AgentProfile, run_id: []const u8, attempt: u32, outcome: runner.RunOutcome) !void {
+        try self.appendUsage(.{
+            .timestamp = self.nowUnix(),
+            .run_id = run_id,
+            .group = group,
+            .profile_id = prof.id,
+            .agent_kind = @tagName(prof.kind),
+            .model = prof.model,
+            .attempt = attempt,
+            .exit_code = outcome.exit_code,
+            .passed = outcome.passed,
+            .rate_limited = containsAny(outcome.stdout, outcome.stderr, &rate_limit_markers),
+            .duration_ms = outcome.duration_ms,
+            .receipt_path = outcome.receipt_path,
+        });
+    }
+
     fn emptyCandidatesError(self: *Gateway, grp: *const RoutingGroup) error{ AllAgentsUnavailable, NoEnabledProfiles } {
         for (grp.members) |pid| if (self.findProfile(pid)) |prof| if (prof.enabled) return error.AllAgentsUnavailable;
         return error.NoEnabledProfiles;
@@ -360,8 +369,13 @@ pub const Gateway = struct {
             prof.cooldown_until = now + prof.cooldown_secs;
             return false;
         }
-        prof.cooldown_until = now + health.cooldown_secs;
-        prof.unavailable_reason = try std.fmt.allocPrint(self.arena.allocator(), "{s}: {s}", .{ @tagName(health.kind), health.evidence });
+        const reason = try std.fmt.allocPrint(self.arena.allocator(), "{s}: {s}", .{ @tagName(health.kind), health.evidence });
+        // Quota/auth/missing belong to the account+binary, so every profile on it cools down together.
+        for (self.profiles.items) |*sib| {
+            if (sib.kind != prof.kind or !std.mem.eql(u8, sib.account_dir, prof.account_dir) or !std.mem.eql(u8, sib.bin, prof.bin)) continue;
+            sib.cooldown_until = now + health.cooldown_secs;
+            sib.unavailable_reason = reason;
+        }
         return true;
     }
 
@@ -428,8 +442,17 @@ pub const Gateway = struct {
         try adapter.appendArgsFn(self.gpa, &argv, prof, bin, prompt);
 
         const endpoint = if (prof.magpie_endpoint.len > 0) prof.magpie_endpoint else self.default_magpie_endpoint;
-        const env_buf = [_]runner.EnvKV{.{ .key = adapter.magpie_env_key, .value = endpoint }};
-        const envs: []const runner.EnvKV = if (endpoint.len > 0) &env_buf else &.{};
+        var env_buf: [2]runner.EnvKV = undefined;
+        var env_len: usize = 0;
+        if (endpoint.len > 0) {
+            env_buf[env_len] = .{ .key = adapter.magpie_env_key, .value = endpoint };
+            env_len += 1;
+        }
+        if (prof.account_dir.len > 0 and adapter.account_env_key.len > 0) {
+            env_buf[env_len] = .{ .key = adapter.account_env_key, .value = prof.account_dir };
+            env_len += 1;
+        }
+        const envs = env_buf[0..env_len];
 
         if (sb_handle) |h| {
             return sandbox_mod.execInSandbox(self.gpa, self.io, h, sb_policy, argv.items, self.state_dir, run_id, prompt, envs);
@@ -522,4 +545,33 @@ test "gateway refuses to dispatch while every agent is unavailable and reports w
     defer gpa.free(why);
     try std.testing.expect(std.mem.indexOf(u8, why, "quota: ") != null);
     try std.testing.expect(std.mem.indexOf(u8, why, "auth: ") != null);
+}
+
+test "gateway shares quota/auth health across profiles on the same account" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-gateway-accounts";
+
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+
+    var gw = try Gateway.init(gpa, io, tmp_dir);
+    defer gw.deinit();
+    const a = gw.arena.allocator();
+    const quota_cmd = try a.dupe(u8, "echo 'Individual quota reached. Resets in 2h' >&2; exit 3");
+    gw.profiles.clearRetainingCapacity();
+    try gw.profiles.appendSlice(gpa, &.{
+        .{ .id = try a.dupe(u8, "acct1-impl"), .kind = .shell, .account_dir = try a.dupe(u8, "/acct1"), .shell_cmd = quota_cmd },
+        .{ .id = try a.dupe(u8, "acct1-plan"), .kind = .shell, .account_dir = try a.dupe(u8, "/acct1"), .shell_cmd = quota_cmd },
+        .{ .id = try a.dupe(u8, "acct2-impl"), .kind = .shell, .account_dir = try a.dupe(u8, "/acct2"), .shell_cmd = try a.dupe(u8, "echo done") },
+    });
+    gw.groups.clearRetainingCapacity();
+    try gw.addGroup("implement", &.{ "acct1-impl", "acct1-plan", "acct2-impl" });
+
+    var res = try gw.dispatch("implement", ".", "fix", "gw-acct-1");
+    defer res.deinit(gpa);
+    // acct1-plan is skipped (its account already hit quota), so the pool fails over straight to acct2.
+    try std.testing.expectEqualStrings("acct2-impl", res.selected_profile_id);
+    try std.testing.expectEqual(@as(u32, 2), res.attempts);
+    try std.testing.expect(gw.findProfile("acct1-plan").?.unavailable_reason.len > 0);
 }
