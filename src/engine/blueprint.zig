@@ -170,7 +170,9 @@ pub fn onQueued(kind: model.TicketKind) TransitionDecision {
 }
 
 pub fn onResearch(poc_passed: bool, rounds: u32, max_rounds: u32) TransitionDecision {
-    if (poc_passed) return .{ .next_stage = .implementing, .reset_verify_retries = true, .note = "Research PoC passed; unblocked implementation" };
+    // A passing PoC only resets retries while rounds remain: a ticket that keeps bouncing back to research
+    // is not converging (META-T3 looped 336 "passed" rounds), so it escalates like a failed round.
+    if (poc_passed and rounds <= max_rounds) return .{ .next_stage = .implementing, .reset_verify_retries = true, .note = "Research PoC passed; unblocked implementation" };
     if (rounds >= max_rounds) return .{ .next_stage = .waiting_human, .open_gate = .strategic_decision, .note = "Research breaker tripped; escalated to Human Gate" };
     return .{ .next_stage = .researching, .note = "Research PoC failed; will retry research round" };
 }
@@ -509,4 +511,12 @@ test "Release failures feed the CI log back to the implementer and trip a breake
         }
     }
     try std.testing.expectEqual(model.Stage.researching, l.findTicket(tid).?.stage);
+}
+
+test "research breaker trips on non-converging tickets even when every PoC passes" {
+    try std.testing.expectEqual(model.Stage.implementing, onResearch(true, 1, 2).next_stage);
+    try std.testing.expectEqual(model.Stage.implementing, onResearch(true, 2, 2).next_stage);
+    const tripped = onResearch(true, 3, 2);
+    try std.testing.expectEqual(model.Stage.waiting_human, tripped.next_stage);
+    try std.testing.expect(tripped.open_gate != null);
 }
