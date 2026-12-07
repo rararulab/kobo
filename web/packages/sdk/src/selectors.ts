@@ -1,6 +1,8 @@
 import type {
   ActiveRunRecord,
+  AgentAlert,
   AgentProfile,
+  GatewaySnapshot,
   LedgerEvent,
   ParsedRunRecord,
   ReceiptSummary,
@@ -400,4 +402,48 @@ export function createEmptyTelemetry(nodeName: string, nowUnixSec: number): Tele
     leases: [],
     intake_jobs: [],
   };
+}
+
+const LOGIN_FIX: Record<string, string> = {
+  claude: "run `claude` then `/login` (or `claude setup-token`) as the node user",
+  codex: "run `codex login` as the node user",
+  gemini: "run `gemini` and sign in as the node user",
+  agy: "sign in to agy as the node user",
+};
+
+/** Agents the gateway cannot use until something changes: the console's health banner. */
+export function selectAgentAlerts(
+  gw: Pick<GatewaySnapshot, "profiles">,
+  nowSec: number,
+): AgentAlert[] {
+  const out: AgentAlert[] = [];
+  // Login, install, and quota belong to the CLI on the node, so a profile that has not run yet
+  // shares the health of another profile using the same binary.
+  const byCli = new Map<string, string>();
+  for (const p of gw.profiles) {
+    if (p.enabled && p.unavailable_reason) byCli.set(`${p.kind}|${p.bin}`, p.unavailable_reason);
+  }
+  for (const p of gw.profiles) {
+    const reason = p.unavailable_reason || byCli.get(`${p.kind}|${p.bin}`) || "";
+    if (!p.enabled || !reason) continue;
+    const sep = reason.indexOf(":");
+    const head = sep > 0 ? reason.slice(0, sep) : "";
+    const category: AgentAlert["category"] =
+      head === "auth" || head === "quota" || head === "missing" ? head : "other";
+    const fix =
+      category === "auth"
+        ? (LOGIN_FIX[p.kind] ?? "re-authenticate the agent CLI as the node user")
+        : category === "missing"
+          ? `install \`${p.bin || p.kind}\` on the node's PATH`
+          : "";
+    out.push({
+      profile_id: p.id,
+      kind: p.kind,
+      category,
+      detail: stripAnsi(sep > 0 ? reason.slice(sep + 1).trim() : reason).slice(0, 200),
+      fix,
+      retry_at: p.cooldown_until > nowSec ? p.cooldown_until : 0,
+    });
+  }
+  return out;
 }
