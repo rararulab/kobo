@@ -63,6 +63,7 @@ const command_table = std.StaticStringMap(CommandFn).initComptime(.{
     .{ "gate", cmdGate },
     .{ "status", cmdStatus },
     .{ "gateway", cmdGateway },
+    .{ "db", cmdDb },
     .{ "serve", cmdServe },
     .{ "mcp", cmdMcp },
 });
@@ -488,6 +489,20 @@ fn cmdStatus(ctx: *Context, argv: args_mod.ArgView) !void {
     for (ctx.store.ledger.tickets.items) |t| try ctx.out.print("  - {s} [{s}] P{d} {s}: {s}\n", .{ t.id, @tagName(t.stage), t.priority, @tagName(t.kind), t.title });
 }
 
+fn cmdDb(ctx: *Context, argv: args_mod.ArgView) !void {
+    const sub = if (argv.items.len > 0) argv.items[0] else "";
+    if (std.mem.eql(u8, sub, "stats")) {
+        const s = try ctx.store.statsAlloc(ctx.gpa);
+        defer ctx.gpa.free(s);
+        return ctx.out.print("{s}\n", .{s});
+    }
+    if (std.mem.eql(u8, sub, "backup") and argv.items.len > 1) {
+        try ctx.store.backupTo(argv.items[1]);
+        return ctx.out.print("Backed up kobo.db to {s}\n", .{argv.items[1]});
+    }
+    return ctx.out.writeAll("Usage: kobo db stats | backup <dest.db>\n");
+}
+
 fn cmdGateway(ctx: *Context, argv: args_mod.ArgView) !void {
     var gw = try gateway_mod.Gateway.init(ctx.gpa, ctx.io, ctx.state_dir);
     defer gw.deinit();
@@ -556,6 +571,7 @@ fn printUsage(out: *Io.Writer) !void {
         \\  spawn <id> <name> <dir> [--stack zig|rust|go|typescript]
         \\  project register <id> <name> <repo> [...]
         \\  ask <pid> "<req>" [--run] | ticket create ... | tick | run
+        \\  db stats | backup <dest.db>
         \\  loop [--once] [--ci-sync] [--issue-sync] [--audit] [--self-upgrade]
         \\  issue sync [--label kobo:auto] | pr publish <tid> [--no-merge]
         \\  remote status|bootstrap|exec <host> [...]

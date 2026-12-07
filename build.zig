@@ -4,10 +4,26 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    // Vendored SQLite amalgamation (vendor/sqlite, 3.54.1): the ledger store. Zig ships libc for
+    // every target, so the static x86_64-linux cross-compile keeps working.
+    const sqlite_c = b.addTranslateC(.{
+        .root_source_file = b.path("vendor/sqlite/sqlite3.h"),
+        .target = target,
+        .optimize = optimize,
+    });
     const mod = b.addModule("factory", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "sqlite_c", .module = sqlite_c.createModule() },
+        },
+    });
+    mod.addIncludePath(b.path("vendor/sqlite"));
+    mod.addCSourceFile(.{
+        .file = b.path("vendor/sqlite/sqlite3.c"),
+        .flags = &.{ "-DSQLITE_THREADSAFE=1", "-DSQLITE_DQS=0", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_DEFAULT_FOREIGN_KEYS=1" },
     });
 
     const exe_root = b.createModule(.{

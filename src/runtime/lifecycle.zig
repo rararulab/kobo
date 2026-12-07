@@ -47,15 +47,14 @@ pub fn runNightlyAuditWithProposals(store: *store_mod.Store, repo_slug: ?[]const
     return runNightlyAuditInternal(store, true, repo_slug);
 }
 
+/// The audit reads the newest events only; older friction already graduated or aged out.
+const audit_event_window: u32 = 20_000;
+
 fn runNightlyAuditInternal(store: *store_mod.Store, publish_proposals: bool, repo_slug: ?[]const u8) !AuditReport {
     var machine: audit_mod.AuditMachine = .{};
-    const events_path = try std.fmt.allocPrint(store.gpa, "{s}/ledger.events.jsonl", .{store.state_dir});
-    defer store.gpa.free(events_path);
-
-    if (readFileAlloc(store.gpa, store.io, events_path, limits.max_subprocess_output_bytes)) |raw| {
-        defer store.gpa.free(raw);
-        machine.ingestJsonl(raw);
-    } else |_| {}
+    const raw = try store.recentEventsJsonlAlloc(store.gpa, audit_event_window);
+    defer store.gpa.free(raw);
+    machine.ingestJsonl(raw);
 
     const audits_dir = try std.fmt.allocPrint(store.gpa, "{s}/audits", .{store.state_dir});
     defer store.gpa.free(audits_dir);
@@ -138,17 +137,6 @@ pub const unfreezeUpgradeState = self_upgrade_io.unfreezeUpgradeState;
 pub const runSelfUpgrade = self_upgrade_io.runSelfUpgrade;
 pub const spawnQualityProject = bootstrap_io.spawnQualityProject;
 pub const runSelfBootstrap = bootstrap_io.runSelfBootstrap;
-
-fn readFileAlloc(gpa: Allocator, io: Io, path: []const u8, max_bytes: usize) ![]u8 {
-    var file = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const stat = try file.stat(io);
-    const size: usize = @intCast(@min(stat.size, max_bytes));
-    const buf = try gpa.alloc(u8, size);
-    errdefer gpa.free(buf);
-    const n = try file.readPositionalAll(io, buf, 0);
-    return buf[0..n];
-}
 
 fn countSourceLines(src: []const u8) u32 {
     var lines: u32 = 1;

@@ -108,7 +108,7 @@ pub fn buildTelemetryJsonAlloc(store: *store_mod.Store, node_name: []const u8) !
     const up_json = try self_upgrade.serializeStateJsonAlloc(gpa, up.state);
     defer gpa.free(up_json);
 
-    const events_arr = try readJsonlTailArrayAlloc(gpa, store.io, store.state_dir, "ledger.events.jsonl", 80);
+    const events_arr = try store.recentEventsJsonArrayAlloc(gpa, 80);
     defer gpa.free(events_arr);
     const usage_arr = try readJsonlTailArrayAlloc(gpa, store.io, store.state_dir, "gateway.usage.jsonl", 50);
     defer gpa.free(usage_arr);
