@@ -353,6 +353,7 @@ export function normalizeTelemetrySnapshot(
     active_runs,
     runs,
     receipts,
+    ...(raw?.source ? { source: raw.source } : {}),
     leases: Array.isArray(raw?.leases) ? raw.leases : [],
     intake_jobs: Array.isArray(raw?.intake_jobs) ? raw.intake_jobs : [],
   };

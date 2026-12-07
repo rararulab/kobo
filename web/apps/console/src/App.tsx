@@ -258,6 +258,13 @@ export function App() {
                 />
               ) : null}
 
+              {data?.source?.mode === "snapshot" ? (
+                <output className="block mx-4 mt-3 rounded-lg border border-[var(--state-warn)] px-3 py-2 text-xs text-[var(--state-warn)]">
+                  Read-only: {data.source.reason}. Showing {activeNodeName}'s last pushed snapshot (
+                  {fmtTime(data.node.timestamp)}); actions fail until the live API is back.
+                </output>
+              ) : null}
+
               <AgentHealthBanner
                 alerts={agentAlerts}
                 enabledCount={enabledAgents}
