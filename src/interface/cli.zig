@@ -255,7 +255,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         const sum = try pool.runParallelPool(ctx.store, .{ .project_filter = argv.str("--project"), .concurrency = argv.intOr(usize, "--concurrency", 3), .max_steps_per_ticket = argv.intOr(usize, "--max-steps", 15), .hooks = hooks }, ctx.out);
         try ctx.out.print("  pool: tickets={d} live={d} waiting_human={d}\n", .{ sum.tickets_processed, sum.tickets_live, sum.tickets_waiting_human });
         const pruned = try sandbox_mod.pruneTerminal(ctx.gpa, ctx.io, ctx.state_dir, ctx.store.ledger.tickets.items);
-        if (pruned > 0) try ctx.out.print("  gc: pruned {d} terminal ticket sandbox(es)\n", .{pruned});
+        if (pruned > 0) try ctx.out.print("  gc: pruned {d} sandbox(es) or parked build caches\n", .{pruned});
 
         if (argv.has("--audit") and lifecycle.auditDue(ctx.store, 20 * 3600)) {
             var rep = if (argv.has("--issue-sync") or argv.has("--propose"))

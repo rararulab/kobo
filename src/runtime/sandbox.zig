@@ -150,13 +150,17 @@ pub fn provision(
     return .{ .ticket_id = try gpa.dupe(u8, ticket_id), .root_dir = root_dir, .workspace_dir = workspace_dir, .effective_backend = effective, .isolated_clone = cloned };
 }
 
-/// Deletes sandboxes of terminal tickets (live/failed/cancelled): each is a full repo clone (GBs).
-/// waiting_human sandboxes are kept since an approved gate resumes in them.
+/// Deletes sandboxes of terminal tickets (live/failed/cancelled). A ticket parked at a human gate
+/// keeps its workspace (an approved gate resumes there) but drops `.zig-cache`: it is rebuildable
+/// and is nearly all of a sandbox's size (~4 GB of a 4.2 GB sandbox on local-rara).
 pub fn pruneTerminal(gpa: Allocator, io: Io, state_dir: []const u8, tickets: []const model.Ticket) !u32 {
     var pruned: u32 = 0;
     for (tickets) |t| {
-        if (!t.stage.isTerminal()) continue;
-        const dir = try std.fmt.allocPrint(gpa, "{s}/sandboxes/{s}", .{ state_dir, t.id });
+        if (!t.stage.isTerminal() and t.stage != .waiting_human) continue;
+        const dir = if (t.stage == .waiting_human)
+            try std.fmt.allocPrint(gpa, "{s}/sandboxes/{s}/workspace/.zig-cache", .{ state_dir, t.id })
+        else
+            try std.fmt.allocPrint(gpa, "{s}/sandboxes/{s}", .{ state_dir, t.id });
         defer gpa.free(dir);
         Io.Dir.cwd().access(io, dir, .{}) catch continue;
         try Io.Dir.cwd().deleteTree(io, dir);
@@ -405,7 +409,7 @@ test "sandbox driver isolates workspace and renders hardened K8s Job" {
     try std.testing.expect(std.mem.indexOf(u8, k8s_yaml, "name: factory-meta-t42") != null);
 }
 
-test "sandbox GC prunes terminal tickets and keeps ones awaiting a human" {
+test "sandbox GC prunes terminal tickets and only the build cache of ones awaiting a human" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     const state_dir = ".factory/test-sandbox-gc";
@@ -416,9 +420,10 @@ test "sandbox GC prunes terminal tickets and keeps ones awaiting a human" {
         .{ .id = "T-gate", .project_id = "P", .title = "", .brief = "", .stage = .waiting_human },
     };
     try Io.Dir.cwd().createDirPath(io, state_dir ++ "/sandboxes/T-live/workspace");
-    try Io.Dir.cwd().createDirPath(io, state_dir ++ "/sandboxes/T-gate/workspace");
+    try Io.Dir.cwd().createDirPath(io, state_dir ++ "/sandboxes/T-gate/workspace/.zig-cache/o");
 
-    try std.testing.expectEqual(@as(u32, 1), try pruneTerminal(gpa, io, state_dir, &tickets));
+    try std.testing.expectEqual(@as(u32, 2), try pruneTerminal(gpa, io, state_dir, &tickets));
     try std.testing.expectEqual(@as(u32, 0), try pruneTerminal(gpa, io, state_dir, &tickets));
-    try Io.Dir.cwd().access(io, state_dir ++ "/sandboxes/T-gate", .{});
+    try Io.Dir.cwd().access(io, state_dir ++ "/sandboxes/T-gate/workspace", .{});
+    try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, state_dir ++ "/sandboxes/T-gate/workspace/.zig-cache", .{}));
 }
