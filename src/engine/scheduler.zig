@@ -12,6 +12,9 @@ pub const ScheduleQueue = struct {
     in_flight: std.StringHashMapUnmanaged(void) = .empty,
     active_verify_slots: u32 = 0,
     max_verify_slots: u32 = 1,
+    /// Stages whose next step needs an agent group that is entirely cooling down (quota/auth).
+    /// Tickets there are left untouched this cycle instead of failing with AllAgentsUnavailable.
+    skip_stages: std.EnumSet(model.Stage) = .initEmpty(),
 
     pub fn init(gpa: Allocator, max_verify_slots: u32) ScheduleQueue {
         limits.assert(max_verify_slots >= 1);
@@ -27,14 +30,28 @@ pub const ScheduleQueue = struct {
     pub fn claimNext(self: *ScheduleQueue, l: *ledger_mod.Ledger, project_filter: ?[]const u8) !?[]u8 {
         var best: ?*model.Ticket = null;
         for (l.tickets.items) |*t| {
-            if (!t.stage.isRunnable()) continue;
-            if (project_filter) |pf| if (!std.mem.eql(u8, t.project_id, pf)) continue;
+            if (!self.isClaimable(t, project_filter)) continue;
             if (self.in_flight.contains(t.id)) continue;
             if (best == null or t.priority < best.?.priority) best = t;
         }
         const b = best orelse return null;
         try self.in_flight.put(self.gpa, try self.gpa.dupe(u8, b.id), {});
         return try self.gpa.dupe(u8, b.id);
+    }
+
+    pub fn isClaimable(self: *const ScheduleQueue, t: *const model.Ticket, project_filter: ?[]const u8) bool {
+        if (!t.stage.isRunnable()) return false;
+        if (self.skip_stages.contains(t.stage)) return false;
+        if (project_filter) |pf| if (!std.mem.eql(u8, t.project_id, pf)) return false;
+        return true;
+    }
+
+    pub fn countClaimable(self: *const ScheduleQueue, l: *const ledger_mod.Ledger, project_filter: ?[]const u8) usize {
+        var n: usize = 0;
+        for (l.tickets.items) |*t| {
+            if (self.isClaimable(t, project_filter)) n += 1;
+        }
+        return n;
     }
 
     pub fn releaseTicket(self: *ScheduleQueue, ticket_id: []const u8) void {
@@ -96,4 +113,24 @@ test "Sans-I/O ScheduleQueue claims priority order without overlap and bounds ve
     try std.testing.expect(!q.tryAcquireVerifySlot());
     q.releaseVerifySlot();
     try std.testing.expect(q.tryAcquireVerifySlot());
+}
+
+test "Sans-I/O ScheduleQueue leaves tickets alone when their stage's agent group is cooling down" {
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "P1", .name = "P1", .repo_path = "." });
+    _ = try l.createTicket("P1", "Impl", "I", .feature, 0, null);
+    _ = try l.createTicket("P1", "Verify", "V", .feature, 1, null);
+    l.findTicket("P1-T1").?.stage = .implementing;
+    l.findTicket("P1-T2").?.stage = .verifying;
+
+    var q = ScheduleQueue.init(gpa, 1);
+    defer q.deinit();
+    q.skip_stages.insert(.implementing);
+    try std.testing.expectEqual(@as(usize, 1), q.countClaimable(&l, null));
+    const only = (try q.claimNext(&l, null)).?;
+    defer gpa.free(only);
+    try std.testing.expectEqualStrings("P1-T2", only);
+    try std.testing.expect((try q.claimNext(&l, null)) == null);
 }

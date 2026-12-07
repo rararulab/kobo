@@ -5,6 +5,8 @@ const limits = @import("../core/limits.zig");
 const scheduler = @import("../engine/scheduler.zig");
 const store_mod = @import("store.zig");
 const driver = @import("driver.zig");
+const gateway_mod = @import("gateway.zig");
+const model = @import("../core/model.zig");
 
 /// Imperative Multi-Threaded Worker Pool driving pure Sans-I/O `engine/scheduler.ScheduleQueue`.
 /// Parallelizes isolated sandbox coding while serializing heavy `verify_mutex` suites.
@@ -58,9 +60,15 @@ pub fn runParallelPool(
     limits.assert(worker_count >= 1);
     limits.assert(worker_count <= limits.max_workers);
 
-    const runnable_count = scheduler.countRunnable(&store.ledger, opts.project_filter);
+    // Allocation-free until the first claim, so it moves into `shared` below without a deinit here.
+    var queue = scheduler.ScheduleQueue.init(store.gpa, 1);
+    queue.skip_stages = try agentStarvedStages(store, opts.hooks);
+    const runnable_count = queue.countClaimable(&store.ledger, opts.project_filter);
     if (runnable_count == 0) {
-        try out.writeAll("No runnable tickets.\n");
+        const starved = scheduler.countRunnable(&store.ledger, opts.project_filter);
+        if (starved > 0) {
+            try out.print("All agents cooling down (quota/auth); {d} ticket(s) wait for the next cycle.\n", .{starved});
+        } else try out.writeAll("No runnable tickets.\n");
         return .{
             .workers_spawned = 0,
             .tickets_processed = 0,
@@ -84,7 +92,7 @@ pub fn runParallelPool(
         .gpa = store.gpa,
         .io = store.io,
         .store = store,
-        .queue = scheduler.ScheduleQueue.init(store.gpa, 1),
+        .queue = queue,
         .options = bounded_opts,
     };
     defer shared.deinit();
@@ -108,6 +116,21 @@ pub fn runParallelPool(
         .tickets_live = scheduler.countStage(&store.ledger, .live),
         .tickets_waiting_human = scheduler.countStage(&store.ledger, .waiting_human),
     };
+}
+
+/// Stages to skip because the agent group their next step dispatches to is entirely cooling down.
+/// Shell overrides (tests, local commands) never starve. `queued` may route to implement, so it
+/// follows the implement group.
+fn agentStarvedStages(store: *store_mod.Store, hooks: driver.StepHooks) !std.EnumSet(model.Stage) {
+    var set: std.EnumSet(model.Stage) = .initEmpty();
+    var gw = try gateway_mod.Gateway.init(store.gpa, store.io, store.state_dir);
+    defer gw.deinit();
+    if (hooks.implement_cmd == null and !gw.groupAvailable("implement")) {
+        set.insert(.implementing);
+        set.insert(.queued);
+    }
+    if (hooks.review_cmd == null and !gw.groupAvailable("review")) set.insert(.reviewing);
+    return set;
 }
 
 fn workerLoop(shared: *SharedPoolState, worker_id: usize) void {
@@ -498,7 +521,6 @@ test "runtime parallel worker pool allows concurrent verify when serialize_verif
 }
 
 test "runtime pool claims an erroring ticket once per run instead of hot-looping to max_tickets" {
-    const gateway_mod = @import("gateway.zig");
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     const tmp_dir = ".factory/test-pool-claim-once";
@@ -527,4 +549,11 @@ test "runtime pool claims an erroring ticket once per run instead of hot-looping
 
     try std.testing.expectEqual(@as(usize, 1), summary.tickets_processed);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "AllAgentsUnavailable") != null);
+
+    // Next cycle: the only agent is cooling down, so the ticket is left alone without a dispatch.
+    var out2: Io.Writer.Allocating = .init(gpa);
+    defer out2.deinit();
+    const again = try runParallelPool(&store, .{ .project_filter = "ONCE", .concurrency = 2 }, &out2.writer);
+    try std.testing.expectEqual(@as(usize, 0), again.tickets_processed);
+    try std.testing.expect(std.mem.indexOf(u8, out2.written(), "All agents cooling down") != null);
 }
