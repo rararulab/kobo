@@ -36,3 +36,13 @@ Node prerequisites (local-rara): OrbStack with k8s enabled, `orb config set netw
 (LESSONS #18), and `app.start_at_login true`. The pre-k8s launchd jobs are parked in
 `~/Library/LaunchAgents/disabled-pre-k8s/`; to roll back, scale the deployments to 0, move the
 plists back, and `launchctl bootstrap` them (state: `.factory/backups/kobo.pre-k8s-*.db`).
+
+### Database (Postgres via CloudNativePG)
+
+`deploy/k8s/postgres.yaml`: CNPG `Cluster kobo-pg` (PG 17, one instance) and a nightly `pg_dump`
+CronJob to `/work/backups`. Every Kobo pod gets `KOBO_DATABASE_URL` from CNPG's `kobo-pg-app`
+secret; without it Kobo keeps using `<state_dir>/kobo.db` (SQLite).
+
+Moving an existing SQLite ledger: scale Kobo to 0, then from a pod with the volume run
+`kobo --state-dir /work/repo/.factory db copy-to "$KOBO_DATABASE_URL"` (refuses a non-empty
+database). Store tests against a live Postgres: `zig build test -Dpg-test-url=postgres://...`.

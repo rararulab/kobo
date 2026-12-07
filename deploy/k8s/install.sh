@@ -25,4 +25,10 @@ kubectl -n kobo create secret generic kobo-env --from-env-file="$envfile" --dry-
 kubectl -n kobo create secret generic kobo-tunnel --from-file=token="$C/tunnel.token" --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n kobo create secret docker-registry ghcr --docker-server=ghcr.io --docker-username=crrowbot \
   --docker-password="$GH" --dry-run=client -o yaml | kubectl apply -f -
+# CloudNativePG operator (cluster-wide, idempotent), then Kobo's database before Kobo itself.
+CNPG_VERSION=1.30.2
+kubectl apply --server-side -f "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-${CNPG_VERSION%.*}/releases/cnpg-${CNPG_VERSION}.yaml" >/dev/null
+kubectl -n cnpg-system rollout status deploy/cnpg-controller-manager --timeout=300s
+kubectl apply -f "$HERE/postgres.yaml"
+kubectl -n kobo wait --for=condition=Ready cluster/kobo-pg --timeout=600s
 kubectl apply -f "$HERE/kobo.yaml"

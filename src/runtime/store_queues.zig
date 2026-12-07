@@ -2,6 +2,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const db_mod = @import("db.zig");
+const entity_tables = @import("store_schema.zig").entity_tables;
 
 /// SQL for the two non-ledger tables (`leases`, `intake_jobs`). Only `store.zig` calls these, so
 /// every query against kobo.db lives in the store files.
@@ -30,10 +31,13 @@ pub fn leaseRelease(db: *db_mod.Db, ticket_id: []const u8, owner: []const u8) !v
 }
 
 pub fn leasesActiveJsonAlloc(db: *db_mod.Db, gpa: Allocator, now: i64) ![]u8 {
-    var st = try db.prepare(
+    var st = try db.prepare(db.pick(
         \\SELECT coalesce(json_group_array(json_object('ticket_id', ticket_id, 'owner', owner, 'expires_at', expires_at)), '[]')
         \\FROM (SELECT * FROM leases WHERE expires_at > ?1 ORDER BY ticket_id)
-    );
+    ,
+        \\SELECT coalesce(json_agg(json_build_object('ticket_id', ticket_id, 'owner', owner, 'expires_at', expires_at)
+        \\  ORDER BY ticket_id), '[]')::text FROM leases WHERE expires_at > ?1
+    ));
     defer st.deinit();
     try st.bindInt(1, now);
     _ = try st.step();
@@ -92,11 +96,15 @@ pub fn intakeFinish(db: *db_mod.Db, id: i64, status: []const u8, result: []const
 
 /// Newest 20 jobs as a JSON array.
 pub fn intakeRecentJsonAlloc(db: *db_mod.Db, gpa: Allocator) ![]u8 {
-    var st = try db.prepare(
+    var st = try db.prepare(db.pick(
         \\SELECT coalesce(json_group_array(json_object('id', id, 'project_id', project_id, 'requirement', requirement,
         \\  'actor', actor, 'status', status, 'result', result, 'created_at', created_at)), '[]')
         \\FROM (SELECT * FROM intake_jobs ORDER BY id DESC LIMIT 20)
-    );
+    ,
+        \\SELECT coalesce(json_agg(json_build_object('id', id, 'project_id', project_id, 'requirement', requirement,
+        \\  'actor', actor, 'status', status, 'result', result, 'created_at', created_at) ORDER BY id DESC), '[]')::text
+        \\FROM (SELECT * FROM intake_jobs ORDER BY id DESC LIMIT 20) j
+    ));
     defer st.deinit();
     _ = try st.step();
     return gpa.dupe(u8, st.columnText(0));
@@ -104,13 +112,29 @@ pub fn intakeRecentJsonAlloc(db: *db_mod.Db, gpa: Allocator) ![]u8 {
 
 /// One entity's newest `limit` events, oldest first, as a JSON array (uses `events_by_entity`).
 pub fn entityEventsJsonAlloc(db: *db_mod.Db, gpa: Allocator, entity_id: []const u8, limit: u32) ![]u8 {
-    var st = try db.prepare(
+    var st = try db.prepare(db.pick(
         \\SELECT coalesce(json_group_array(json(doc)), '[]')
         \\FROM (SELECT id, doc FROM (SELECT id, doc FROM events WHERE entity_id = ?1 ORDER BY id DESC LIMIT ?2) ORDER BY id)
-    );
+    ,
+        \\SELECT coalesce(json_agg(doc::json ORDER BY id), '[]')::text
+        \\FROM (SELECT id, doc FROM events WHERE entity_id = ?1 ORDER BY id DESC LIMIT ?2) e
+    ));
     defer st.deinit();
     try st.bindText(1, entity_id);
     try st.bindInt(2, limit);
     _ = try st.step();
     return gpa.dupe(u8, st.columnText(0));
+}
+
+/// "projects=1 tickets=3 ... events=12" for `kobo db stats`.
+pub fn statsAlloc(db: *db_mod.Db, gpa: Allocator) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    inline for (entity_tables ++ .{.{ "events", "" }}) |et| {
+        var st = try db.prepare("SELECT count(*) FROM " ++ et[0]);
+        defer st.deinit();
+        _ = try st.step();
+        try out.print(gpa, "{s}{s}={d}", .{ if (out.items.len > 0) " " else "", et[0], st.columnInt(0) });
+    }
+    return out.toOwnedSlice(gpa);
 }
