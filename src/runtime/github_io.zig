@@ -73,6 +73,67 @@ pub fn syncIssueFeedback(store: *store_mod.Store, repo_slug: ?[]const u8) !feedb
     return total;
 }
 
+pub const LifecycleSummary = struct { updated: u32 = 0, failed: u32 = 0 };
+
+/// Mirrors ticket progress onto its GitHub issue: one lifecycle label (`gh_engine.lifecycleLabel`)
+/// plus a short comment each time the stage group moves. Best-effort: a failed `gh` call leaves
+/// the ticket's `issue_label` unchanged, so the next cycle retries.
+pub fn syncIssueLifecycle(store: *store_mod.Store, repo_slug: ?[]const u8) !LifecycleSummary {
+    const gpa = store.gpa;
+    const plan = try gh_engine.planIssueLifecycle(gpa, &store.ledger, 10);
+    defer gpa.free(plan);
+    var sum: LifecycleSummary = .{};
+    var labels_ensured = false;
+    for (plan) |u| {
+        var ok = try editIssueLabel(gpa, store.io, repo_slug, u);
+        if (!ok and !labels_ensured) {
+            // First use on a repo: the labels do not exist yet.
+            ensureLifecycleLabels(gpa, store.io, repo_slug);
+            labels_ensured = true;
+            ok = try editIssueLabel(gpa, store.io, repo_slug, u);
+        }
+        if (!ok) {
+            sum.failed += 1;
+            continue;
+        }
+        const t = store.ledger.findTicket(u.ticket_id).?;
+        const body = try std.fmt.allocPrint(gpa, feedback_mod.bot_marker ++ "Kobo: `{s}` is now **{s}** (`{s}`).", .{ t.id, @tagName(t.stage), u.add });
+        defer gpa.free(body);
+        var num_buf: [24]u8 = undefined;
+        _ = runGh(gpa, store.io, repo_slug, &.{ "issue", "comment", try std.fmt.bufPrint(&num_buf, "{d}", .{u.issue}), "--body", body });
+        t.issue_label = u.add;
+        sum.updated += 1;
+    }
+    if (sum.updated > 0) try store.save();
+    return sum;
+}
+
+fn editIssueLabel(gpa: Allocator, io: Io, repo_slug: ?[]const u8, u: gh_engine.IssueUpdate) !bool {
+    var num_buf: [24]u8 = undefined;
+    const num = try std.fmt.bufPrint(&num_buf, "{d}", .{u.issue});
+    if (u.remove.len > 0) return runGh(gpa, io, repo_slug, &.{ "issue", "edit", num, "--add-label", u.add, "--remove-label", u.remove });
+    return runGh(gpa, io, repo_slug, &.{ "issue", "edit", num, "--add-label", u.add });
+}
+
+fn ensureLifecycleLabels(gpa: Allocator, io: Io, repo_slug: ?[]const u8) void {
+    for (gh_engine.lifecycle_labels) |name| {
+        _ = runGh(gpa, io, repo_slug, &.{ "label", "create", name, "--force", "--color", "5319e7", "--description", "Kobo ticket status" });
+    }
+}
+
+/// `gh <args> [-R slug]`; true on exit 0.
+fn runGh(gpa: Allocator, io: Io, repo_slug: ?[]const u8, args: []const []const u8) bool {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    argv.append(gpa, "gh") catch return false;
+    argv.appendSlice(gpa, args) catch return false;
+    if (repo_slug) |slug| if (slug.len > 0) argv.appendSlice(gpa, &.{ "-R", slug }) catch return false;
+    const res = std.process.run(gpa, io, .{ .argv = argv.items }) catch return false;
+    gpa.free(res.stdout);
+    gpa.free(res.stderr);
+    return exitOk(res.term);
+}
+
 fn fetchIssueCommentsJson(gpa: Allocator, io: Io, repo_slug: ?[]const u8, num: u64) ![]u8 {
     var num_buf: [24]u8 = undefined;
     const num_str = try std.fmt.bufPrint(&num_buf, "{d}", .{num});

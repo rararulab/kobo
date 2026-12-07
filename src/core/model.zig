@@ -133,6 +133,9 @@ pub const Ticket = struct {
     human_feedback: []const u8 = "",
     /// createdAt (ISO-8601) of the newest GitHub comment already applied to this ticket.
     feedback_cursor: []const u8 = "",
+    /// Lifecycle label last applied to the ticket's GitHub issue (`engine/github.zig`), so a label
+    /// is changed and a progress comment posted only when the stage group moves.
+    issue_label: []const u8 = "",
     created_at: i64 = 0,
     updated_at: i64 = 0,
 };

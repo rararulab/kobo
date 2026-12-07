@@ -53,8 +53,9 @@ jobs:
         run: |
           ok=0
           for i in 1 2 3 4 5 6; do
-            root=$(curl -s -o /dev/null -w '%{http_code}' https://kobo.crownni.com/)
-            me=$(curl -s https://kobo.crownni.com/auth/me || true)
+            root=$(curl -s -A kobo-deploy-smoke -o /dev/null -w '%{http_code}' https://kobo.crownni.com/)
+            me=$(curl -s -A kobo-deploy-smoke https://kobo.crownni.com/auth/me || true)
+            echo "probe $i: root=$root me=${me:0:160}"
             if [ "$root" = "200" ] && echo "$me" | grep -q '"oauth_configured":true'; then ok=1; break; fi
             sleep 10
           done
