@@ -41,3 +41,14 @@ trap cleanup EXIT
 git pull --ff-only -q origin main >/dev/null 2>&1 || echo "[kobo-loop] git pull --ff-only failed; continuing on local HEAD"
 
 "$BIN" --state-dir "$STATE_DIR" loop --once --ci-sync --issue-sync --audit --self-upgrade
+
+# Restart `kobo serve` once per promoted kobo.live so the API never runs stale code. Skipped when this
+# cycle was kicked by the API itself: launchd would kill this wrapper along with the API job.
+LIVE="${STATE_DIR}/bin/kobo.live"
+STAMP="${STATE_DIR}/api.restarted_for"
+if [ -x "$LIVE" ] && [ "${XPC_SERVICE_NAME:-}" != "com.rararulab.kobo-api" ]; then
+  CUR="$(stat -f %m "$LIVE" 2>/dev/null || stat -c %Y "$LIVE" 2>/dev/null || echo 0)"
+  if [ "$CUR" != "$(cat "$STAMP" 2>/dev/null)" ] && launchctl print "gui/$(id -u)/com.rararulab.kobo-api" >/dev/null 2>&1; then
+    launchctl kickstart -k "gui/$(id -u)/com.rararulab.kobo-api" && echo "$CUR" > "$STAMP" && echo "[kobo-loop] restarted kobo-api for new kobo.live"
+  fi
+fi
