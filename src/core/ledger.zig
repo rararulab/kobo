@@ -120,6 +120,16 @@ pub const Ledger = struct {
         return std.json.Stringify.valueAlloc(gpa, self.snapshot(), .{ .whitespace = .indent_2 });
     }
 
+    /// Compact snapshot for telemetry: only the newest `keep` research/knowledge/release records
+    /// (the console never lists history; they were 2/3 of a 600 KB push).
+    pub fn serializeTelemetryJsonAlloc(self: *const Ledger, gpa: Allocator, keep: usize) ![]u8 {
+        var snap = self.snapshot();
+        snap.research = snap.research[snap.research.len -| keep..];
+        snap.knowledge = snap.knowledge[snap.knowledge.len -| keep..];
+        snap.releases = snap.releases[snap.releases.len -| keep..];
+        return std.json.Stringify.valueAlloc(gpa, snap, .{});
+    }
+
     pub fn appendEvent(
         self: *Ledger,
         kind: []const u8,
@@ -500,4 +510,20 @@ test "Sans-I/O in-memory ledger serializes, reloads, and resolves gates with zer
     _ = try l2.resolveHumanGate(sec_gate.id, true, "Founder authorized protected path", 0);
     try std.testing.expectEqual(model.TicketKind.maintenance, l2.findTicket(feat.id).?.kind);
     try std.testing.expectEqual(@TypeOf(l2.findTicket(feat.id).?.stage).implementing, l2.findTicket(feat.id).?.stage);
+}
+
+test "telemetry snapshot keeps only the newest history records" {
+    const gpa = std.testing.allocator;
+    var l = Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "P", .name = "P", .repo_path = "." });
+    for (0..5) |i| {
+        var buf: [16]u8 = undefined;
+        _ = try l.recordRelease("P", "P-T1", "sha", "sha", .released, try std.fmt.bufPrint(&buf, "note-{d}", .{i}));
+    }
+    const j = try l.serializeTelemetryJsonAlloc(gpa, 2);
+    defer gpa.free(j);
+    try std.testing.expect(std.mem.indexOf(u8, j, "\"note-4\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, j, "\"note-3\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, j, "\"note-2\"") == null);
 }
