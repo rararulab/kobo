@@ -258,8 +258,13 @@ fn buildActionForStage(gpa: Allocator, t: *model.Ticket, p: *const model.Project
 
 fn buildImplementPrompt(gpa: Allocator, t: *const model.Ticket) ![]u8 {
     const base = "Implement ticket {s} ({s}): {s}. Follow SPEC.md, INVARIANTS.md, LESSONS.md, docs/ZIG_STANDARDS.md, and .agents/skills/zig-0-16 + zig-tiger-style. Keep changes minimal, layered, and tested.";
-    if (t.last_error.len == 0) return std.fmt.allocPrint(gpa, base, .{ t.id, t.title, t.brief });
-    return std.fmt.allocPrint(gpa, base ++ "\n\n## Previous attempt failed — fix this first\n{s}", .{ t.id, t.title, t.brief, t.last_error });
+    const fb = "\n\n## Human feedback (newest last; follow it over the brief)\n";
+    const err = "\n\n## Previous attempt failed — fix this first\n";
+    return std.fmt.allocPrint(gpa, base ++ "{s}{s}{s}{s}", .{
+        t.id,                                     t.title,          t.brief,
+        if (t.human_feedback.len > 0) fb else "", t.human_feedback, if (t.last_error.len > 0) err else "",
+        t.last_error,
+    });
 }
 
 /// Pure Sans-I/O outcome reducer: applies external execution result to in-memory Ledger with paired assertions.

@@ -3,6 +3,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const gh_engine = @import("../engine/github.zig");
 const audit_mod = @import("../engine/audit.zig");
+const feedback_mod = @import("../engine/feedback.zig");
 const store_mod = @import("store.zig");
 
 /// Imperative I/O Shell for GitHub Issue Sync & PR Release Automation (`gh` + `git`).
@@ -46,6 +47,44 @@ pub fn syncGitHubIssues(
     const sum = try gh_engine.applyIssuesJson(&store.ledger, project_id, raw_json);
     try store.save();
     return sum;
+}
+
+/// Pulls comments on the GitHub issue behind every non-terminal `[GH#N]` ticket into the ledger.
+/// One `gh issue view` per open ticket per cycle; a failed fetch skips that ticket, never the loop.
+pub fn syncIssueFeedback(store: *store_mod.Store, repo_slug: ?[]const u8) !feedback_mod.FeedbackSummary {
+    var total: feedback_mod.FeedbackSummary = .{};
+    var ids: std.ArrayList([]const u8) = .empty;
+    defer ids.deinit(store.gpa);
+    for (store.ledger.tickets.items) |t| {
+        if (t.stage.isTerminal() or gh_engine.extractIssueNumber(t.title) == null) continue;
+        try ids.append(store.gpa, t.id);
+    }
+    for (ids.items) |tid| {
+        const num = gh_engine.extractIssueNumber(store.ledger.findTicket(tid).?.title).?;
+        const raw = fetchIssueCommentsJson(store.gpa, store.io, repo_slug, num) catch continue;
+        defer store.gpa.free(raw);
+        const s = feedback_mod.applyComments(&store.ledger, tid, raw) catch continue;
+        total.comments_seen += s.comments_seen;
+        total.untrusted_skipped += s.untrusted_skipped;
+        total.commands_applied += s.commands_applied;
+        total.notes_added += s.notes_added;
+    }
+    try store.save();
+    return total;
+}
+
+fn fetchIssueCommentsJson(gpa: Allocator, io: Io, repo_slug: ?[]const u8, num: u64) ![]u8 {
+    var num_buf: [24]u8 = undefined;
+    const num_str = try std.fmt.bufPrint(&num_buf, "{d}", .{num});
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    try argv.appendSlice(gpa, &.{ "gh", "issue", "view", num_str, "--json", "comments" });
+    if (repo_slug) |slug| if (slug.len > 0) try argv.appendSlice(gpa, &.{ "-R", slug });
+    const res = try std.process.run(gpa, io, .{ .argv = argv.items });
+    defer gpa.free(res.stderr);
+    errdefer gpa.free(res.stdout);
+    if (!exitOk(res.term)) return error.GhIssueViewFailed;
+    return res.stdout;
 }
 
 fn fetchOpenIssuesJson(gpa: Allocator, io: Io, repo_slug: ?[]const u8, label: []const u8) ![]u8 {

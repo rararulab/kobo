@@ -200,11 +200,13 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
     return res;
 }
 
+const feedback_marker = @import("../engine/feedback.zig").bot_marker;
+
 fn notifyBudgetAdvisoryBestEffort(gpa: Allocator, io: Io, repo_path: []const u8, t: *const model.Ticket, p: *const model.Project) void {
     const issue_num = gh_engine.extractIssueNumber(t.title) orelse gh_engine.extractIssueNumber(t.brief);
     const body = std.fmt.allocPrint(
         gpa,
-        "Heads-up from **Kobo**: `{s}` reached its soft budget threshold (`{d}/{d}c`, project `{d}/{d}c`). Continuing autonomously without blocking.",
+        feedback_marker ++ "Heads-up from **Kobo**: `{s}` reached its soft budget threshold (`{d}/{d}c`, project `{d}/{d}c`). Continuing autonomously without blocking.",
         .{ t.id, t.spent_cents, t.budget_cents, p.spent_cents, p.budget_cents },
     ) catch return;
     defer gpa.free(body);
