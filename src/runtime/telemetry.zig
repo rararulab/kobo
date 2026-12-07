@@ -199,7 +199,8 @@ pub fn pushTelemetry(store: *store_mod.Store, endpoint_base: []const u8, bearer_
 
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
-    try argv.appendSlice(gpa, &.{ "curl", "-sf", "--max-time", "10", "-X", "POST", "-H", "Content-Type: application/json" });
+    // ponytail: ~700KB payload over a slow uplink takes ~17s; slim the payload if pushes grow further.
+    try argv.appendSlice(gpa, &.{ "curl", "-sf", "--max-time", "60", "-X", "POST", "-H", "Content-Type: application/json" });
     var auth_hdr: ?[]u8 = null;
     defer if (auth_hdr) |h| gpa.free(h);
     if (bearer_token) |tok| {
