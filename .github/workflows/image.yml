@@ -21,8 +21,13 @@ permissions:
   packages: write
 
 jobs:
-  image:
-    runs-on: ubuntu-latest
+  build:
+    strategy:
+      matrix:
+        include:
+          - { platform: linux/amd64, runner: ubuntu-latest, arch: amd64 }
+          - { platform: linux/arm64, runner: ubuntu-24.04-arm, arch: arm64 } # local-rara (Apple Silicon)
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -36,12 +41,27 @@ jobs:
         with:
           context: .
           file: deploy/Dockerfile
-          platforms: linux/amd64
+          platforms: ${{ matrix.platform }}
+          build-args: GIT_SHA=${{ github.sha }}
           push: true
-          tags: |
-            ghcr.io/rararulab/kobo:latest
-            ghcr.io/rararulab/kobo:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ghcr.io/rararulab/kobo:${{ github.sha }}-${{ matrix.arch }}
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
       - name: Smoke the image
-        run: docker run --rm --entrypoint kobo ghcr.io/rararulab/kobo:${{ github.sha }} --help | head -3
+        run: docker run --rm --entrypoint kobo ghcr.io/rararulab/kobo:${{ github.sha }}-${{ matrix.arch }} --help | head -3
+
+  manifest:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish multi-arch tags
+        run: |
+          docker buildx imagetools create \
+            -t ghcr.io/rararulab/kobo:${{ github.sha }} -t ghcr.io/rararulab/kobo:latest \
+            ghcr.io/rararulab/kobo:${{ github.sha }}-amd64 ghcr.io/rararulab/kobo:${{ github.sha }}-arm64

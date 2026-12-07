@@ -21,3 +21,13 @@ touches the binary or `deploy/`. Containers do not self-upgrade; pull a new imag
 Limits: SQLite needs every role on one host (or one volume with working POSIX locks). Agent
 logins come from env (`CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`); sandboxes use backend `none`
 because the container is the isolation boundary.
+
+## Kubernetes (local-rara)
+
+`deploy/k8s/kobo.yaml`: namespace `kobo`, one RWO volume, `kobo-api` (with the cloudflared
+sidecar, http2), `kobo-coordinator` (exactly one), `kobo-worker` (scale freely). Install or
+update on the node with `deploy/k8s/install.sh` (secrets come from `~/.config/kobo/*`).
+
+CD: the image workflow publishes multi-arch `ghcr.io/rararulab/kobo:<sha>`. Each coordinator cycle
+runs `kobo-rollout`, which moves all three deployments to the newest main image whose `verify` CI
+job passed. RBAC only allows patching those three deployments.

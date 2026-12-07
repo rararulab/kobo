@@ -39,6 +39,8 @@ case "$role" in
     while :; do
       git pull --ff-only -q origin main || echo "[kobo] git pull failed; continuing on local HEAD"
       kobo --state-dir "$STATE" loop --once --ci-sync --issue-sync --audit --concurrency "${KOBO_CONCURRENCY:-2}" || true
+      # In k8s the coordinator also rolls the deployment forward to newer green images.
+      if [ -n "${KUBERNETES_SERVICE_HOST:-}" ]; then kobo-rollout || true; fi
       if [ -n "${KOBO_TELEMETRY_URL:-}" ]; then
         kobo --state-dir "$STATE" telemetry push --node "${KOBO_NODE_NAME:-cloud}" || true
       fi
