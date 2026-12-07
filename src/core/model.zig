@@ -127,6 +127,8 @@ pub const Ticket = struct {
     last_error: []const u8 = "",
     next_step: []const u8 = "",
     evidence_url: []const u8 = "",
+    /// Ticket ids that must reach `.live` before the scheduler claims this ticket.
+    blocked_by: []const []const u8 = &.{},
     created_at: i64 = 0,
     updated_at: i64 = 0,
 };

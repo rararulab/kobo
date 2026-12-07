@@ -175,6 +175,22 @@ pub const Ledger = struct {
         return null;
     }
 
+    pub fn findTicketConst(self: *const Ledger, id: []const u8) ?*const model.Ticket {
+        for (self.tickets.items) |*t| if (std.mem.eql(u8, t.id, id)) return t;
+        return null;
+    }
+
+    pub fn setBlockedBy(self: *Ledger, ticket_id: []const u8, deps: []const []const u8) !void {
+        limits.assert(deps.len <= limits.max_ticket_deps);
+        const t = self.findTicket(ticket_id) orelse return error.TicketNotFound;
+        const owned = try self.arena.allocator().alloc([]const u8, deps.len);
+        for (deps, owned) |d, *o| {
+            limits.assert(!std.mem.eql(u8, d, ticket_id));
+            o.* = try self.dupeStr(d);
+        }
+        t.blocked_by = owned;
+    }
+
     pub fn findGate(self: *Ledger, id: []const u8) ?*model.HumanGate {
         for (self.gates.items) |*g| {
             if (std.mem.eql(u8, g.id, id)) return g;
