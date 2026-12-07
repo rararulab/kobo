@@ -46,6 +46,8 @@ pub const AgentAdapter = struct {
     /// Inserted right after the binary to continue the newest session in the cwd. Each ticket has
     /// its own sandbox workspace, so "newest in cwd" is that ticket's previous implement session.
     resume_flags: []const []const u8 = &.{},
+    /// stdout is a JSON envelope with the final text and the billed cost (`agent_usage`).
+    cost_envelope: bool = false,
     appendArgsFn: *const fn (gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void,
 };
 
@@ -55,7 +57,7 @@ pub fn adapterFor(kind: AgentKind) AgentAdapter {
         .gemini => .{ .default_bin = "gemini", .resume_flags = &.{ "--resume", "latest" }, .appendArgsFn = appendGeminiArgs },
         .codex => .{ .default_bin = "codex", .account_env_key = "CODEX_HOME", .appendArgsFn = appendCodexArgs },
         // ponytail: codex `exec resume` drops --full-auto and agy's --continue scope is unclear; both start fresh.
-        .claude => .{ .default_bin = "claude", .account_env_key = "CLAUDE_CONFIG_DIR", .resume_flags = &.{"-c"}, .appendArgsFn = appendClaudeArgs },
+        .claude => .{ .default_bin = "claude", .account_env_key = "CLAUDE_CONFIG_DIR", .resume_flags = &.{"-c"}, .cost_envelope = true, .appendArgsFn = appendClaudeArgs },
         .goose => .{ .default_bin = "goose", .appendArgsFn = appendGooseArgs },
         .shell => .{ .default_bin = "/bin/sh", .appendArgsFn = appendShellArgs },
     };
@@ -85,7 +87,7 @@ fn appendCodexArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *cons
 }
 
 fn appendClaudeArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void {
-    try argv.appendSlice(gpa, &.{ bin, "-p", prompt });
+    try argv.appendSlice(gpa, &.{ bin, "-p", prompt, "--output-format", "json" });
     if (prof.model.len > 0) try argv.appendSlice(gpa, &.{ "--model", prof.model });
 }
 
