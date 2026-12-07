@@ -22,7 +22,8 @@ WORKDIR /src
 COPY build.zig build.zig.zon ./
 COPY src ./src
 COPY vendor ./vendor
-RUN zig build -Doptimize=ReleaseSafe && install -m 0755 zig-out/bin/kobo /usr/local/bin/kobo \
+# Baseline CPU: the build runner (e.g. Graviton) has features the node (Apple M-series) lacks.
+RUN zig build -Doptimize=ReleaseSafe -Dcpu=baseline && install -m 0755 zig-out/bin/kobo /usr/local/bin/kobo \
     && rm -rf /src/.zig-cache /root/.cache/zig
 
 COPY deploy/entrypoint.sh /usr/local/bin/kobo-entrypoint
