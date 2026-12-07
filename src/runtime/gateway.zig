@@ -391,6 +391,18 @@ pub const Gateway = struct {
         return out.toOwnedSlice();
     }
 
+    /// True when at least one enabled member of `group_name` is not in a quota/auth cooldown,
+    /// i.e. a dispatch could reach a real agent. Unknown groups count as unavailable.
+    pub fn groupAvailable(self: *Gateway, group_name: []const u8) bool {
+        const grp = self.findGroup(group_name) orelse return false;
+        const now = self.nowUnix();
+        for (grp.members) |pid| if (self.findProfile(pid)) |prof| {
+            const unusable = prof.cooldown_until > now and prof.unavailable_reason.len > 0;
+            if (prof.enabled and !unusable) return true;
+        };
+        return false;
+    }
+
     fn collectCandidates(self: *Gateway, grp: *RoutingGroup) !std.ArrayList([]const u8) {
         const now = self.nowUnix();
         var order: std.ArrayList([]const u8) = .empty;
