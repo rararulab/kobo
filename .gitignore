@@ -9,3 +9,4 @@ web/apps/console/dist/
 .wrangler/
 web/**/.wrangler/
 artifacts/
+deploy/kobo.env
