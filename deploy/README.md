@@ -1,0 +1,23 @@
+# Running Kobo in containers
+
+One image, three roles, one shared volume (`/work`: the repo checkout, its `.factory` state, and
+`kobo.db`). Leases keep any number of workers off each other's tickets; planner jobs are claimed
+atomically.
+
+| Role | Count | Does |
+|---|---|---|
+| `api` | 1 | `kobo serve` on :8787: the console's upstream (`KOBO_UPSTREAM_URL`) |
+| `coordinator` | exactly 1 | git pull, CI/issue sync, audit, a pool cycle, telemetry push |
+| `worker` | N | pool cycles only |
+
+```sh
+cp deploy/kobo.env.example deploy/kobo.env   # fill in tokens; never commit it
+docker compose -f deploy/compose.yml up -d --scale worker=4
+```
+
+The image is published as `ghcr.io/rararulab/kobo:latest` (and `:<sha>`) on every main push that
+touches the binary or `deploy/`. Containers do not self-upgrade; pull a new image instead.
+
+Limits: SQLite needs every role on one host (or one volume with working POSIX locks). Agent
+logins come from env (`CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`); sandboxes use backend `none`
+because the container is the isolation boundary.

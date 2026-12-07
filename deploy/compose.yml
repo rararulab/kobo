@@ -1,0 +1,27 @@
+# Kobo on one host: `docker compose -f deploy/compose.yml up -d --scale worker=4`
+# Secrets come from deploy/kobo.env (see kobo.env.example); never commit it.
+services:
+  api:
+    build: { context: .., dockerfile: deploy/Dockerfile }
+    image: ghcr.io/rararulab/kobo:latest
+    command: ["api"]
+    env_file: kobo.env
+    ports: ["127.0.0.1:8787:8787"]
+    volumes: [kobo-work:/work]
+    restart: unless-stopped
+  coordinator:
+    image: ghcr.io/rararulab/kobo:latest
+    command: ["coordinator"]
+    env_file: kobo.env
+    volumes: [kobo-work:/work]
+    restart: unless-stopped
+    depends_on: [api]
+  worker:
+    image: ghcr.io/rararulab/kobo:latest
+    command: ["worker"]
+    env_file: kobo.env
+    volumes: [kobo-work:/work]
+    restart: unless-stopped
+    depends_on: [coordinator]
+volumes:
+  kobo-work: {}
