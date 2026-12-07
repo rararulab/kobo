@@ -4,8 +4,10 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const ledger_mod = @import("../core/ledger.zig");
 const db_mod = @import("db.zig");
-const row_merge = @import("row_merge.zig");
+const row_merge = @import("../engine/row_merge.zig");
 const schema = @import("store_schema.zig");
+const queues = @import("store_queues.zig");
+pub const IntakeJob = queues.IntakeJob;
 const entity_tables = schema.entity_tables;
 const counter_fields = schema.counter_fields;
 
@@ -58,6 +60,33 @@ pub const Store = struct {
         self.db.close();
         self.ledger.deinit();
         self.gpa.free(self.state_dir);
+    }
+
+    // Lease and intake-job rows (SQL in `store_queues.zig`); times come from the ledger clock.
+    pub fn leaseAcquire(self: *Store, ticket_id: []const u8, owner: []const u8, ttl_s: i64) !bool {
+        self.syncClock();
+        return queues.leaseAcquire(&self.db, ticket_id, owner, self.ledger.clock_unix, ttl_s);
+    }
+    pub fn leaseRelease(self: *Store, ticket_id: []const u8, owner: []const u8) !void {
+        return queues.leaseRelease(&self.db, ticket_id, owner);
+    }
+    pub fn leasesActiveJsonAlloc(self: *Store, gpa: Allocator) ![]u8 {
+        self.syncClock();
+        return queues.leasesActiveJsonAlloc(&self.db, gpa, self.ledger.clock_unix);
+    }
+    pub fn intakeInsert(self: *Store, project_id: []const u8, requirement: []const u8, actor: []const u8) !i64 {
+        self.syncClock();
+        return queues.intakeInsert(&self.db, project_id, requirement, actor, self.ledger.clock_unix);
+    }
+    pub fn intakePending(self: *Store, max: u32) ![]IntakeJob {
+        return queues.intakePending(&self.db, self.gpa, max);
+    }
+    pub fn intakeFinish(self: *Store, id: i64, status: []const u8, result: []const u8) !void {
+        self.syncClock();
+        return queues.intakeFinish(&self.db, id, status, result, self.ledger.clock_unix);
+    }
+    pub fn intakeRecentJsonAlloc(self: *Store, gpa: Allocator) ![]u8 {
+        return queues.intakeRecentJsonAlloc(&self.db, gpa);
     }
 
     pub fn syncClock(self: *Store) void {

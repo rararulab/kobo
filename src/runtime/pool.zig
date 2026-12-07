@@ -176,6 +176,13 @@ fn workerLoop(shared: *SharedPoolState, worker_id: usize) void {
             shared.mutex.lockUncancelable(shared.io);
             defer shared.mutex.unlock(shared.io);
 
+            // Renew before every step; a lost lease (expired, then taken by another worker) means
+            // this worker must stop, or two workers would run the same ticket.
+            const held = leases.tryAcquire(shared.store, ticket_id, shared.owner, leases.default_ttl_s) catch false;
+            if (!held) {
+                appendLog(shared, "[worker-{d}] {s}: lease lost, stopping\n", .{ worker_id, ticket_id });
+                break;
+            }
             const res = driver.tickTicket(shared.store, ticket_id, hooks) catch |err| {
                 appendLog(
                     shared,
@@ -185,8 +192,6 @@ fn workerLoop(shared: *SharedPoolState, worker_id: usize) void {
                 break;
             };
             shared.steps_executed += 1;
-            // Renew: a long ticket must not lose its lease between steps.
-            _ = leases.tryAcquire(shared.store, ticket_id, shared.owner, leases.default_ttl_s) catch {};
             appendLog(
                 shared,
                 "[worker-{d}] {s}: {s} -> {s} ({s})\n",

@@ -1,15 +1,12 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const limits = @import("../core/limits.zig");
 const store_mod = @import("store.zig");
 
 /// Worker leases (`leases` table): a worker owns a ticket while its lease is unexpired, so several
 /// worker processes never run the same ticket, and a crashed worker's tickets free up on expiry.
 /// Renewed after every step; released when the worker is done with the ticket for this cycle.
 pub const default_ttl_s: i64 = 30 * 60;
-
-pub const Lease = struct { ticket_id: []const u8, owner: []const u8, expires_at: i64 };
 
 /// "<host>:<random>" — unique per process, readable in the console.
 pub fn newOwnerId(gpa: Allocator, io: Io) ![]u8 {
@@ -22,50 +19,16 @@ pub fn newOwnerId(gpa: Allocator, io: Io) ![]u8 {
 
 /// Takes or renews the lease. False when another live owner holds it.
 pub fn tryAcquire(store: *store_mod.Store, ticket_id: []const u8, owner: []const u8, ttl_s: i64) !bool {
-    limits.assert(ttl_s > 0);
-    store.syncClock();
-    const now = store.ledger.clock_unix;
-    var st = try store.db.prepare(
-        \\INSERT INTO leases(ticket_id, owner, expires_at) VALUES(?1, ?2, ?3)
-        \\ON CONFLICT(ticket_id) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at
-        \\WHERE leases.owner = excluded.owner OR leases.expires_at <= ?4
-    );
-    defer st.deinit();
-    try st.bindText(1, ticket_id);
-    try st.bindText(2, owner);
-    try st.bindInt(3, now + ttl_s);
-    try st.bindInt(4, now);
-    _ = try st.step();
-    return store.db.changes() == 1;
+    return store.leaseAcquire(ticket_id, owner, ttl_s);
 }
 
 pub fn release(store: *store_mod.Store, ticket_id: []const u8, owner: []const u8) !void {
-    var st = try store.db.prepare("DELETE FROM leases WHERE ticket_id = ?1 AND owner = ?2");
-    defer st.deinit();
-    try st.bindText(1, ticket_id);
-    try st.bindText(2, owner);
-    _ = try st.step();
+    return store.leaseRelease(ticket_id, owner);
 }
 
 /// Unexpired leases as a JSON array for telemetry/console.
 pub fn activeJsonAlloc(store: *store_mod.Store, gpa: Allocator) ![]u8 {
-    store.syncClock();
-    var st = try store.db.prepare("SELECT ticket_id, owner, expires_at FROM leases WHERE expires_at > ?1 ORDER BY ticket_id");
-    defer st.deinit();
-    try st.bindInt(1, store.ledger.clock_unix);
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    try out.append(gpa, '[');
-    var n: usize = 0;
-    while (try st.step()) : (n += 1) {
-        if (n > 0) try out.append(gpa, ',');
-        const l: Lease = .{ .ticket_id = st.columnText(0), .owner = st.columnText(1), .expires_at = st.columnInt(2) };
-        const j = try std.json.Stringify.valueAlloc(gpa, l, .{});
-        defer gpa.free(j);
-        try out.appendSlice(gpa, j);
-    }
-    try out.append(gpa, ']');
-    return out.toOwnedSlice(gpa);
+    return store.leasesActiveJsonAlloc(gpa);
 }
 
 test "leases are exclusive per ticket, renewable by the owner, and free on release or expiry" {
