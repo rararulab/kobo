@@ -90,3 +90,7 @@ Inspired by `yetone/magpie`'s autonomous engineering loop: Meta-Factory code is 
 - **Why**: Running `git checkout main` after `gh pr merge --delete-branch` inside a sandbox worktree failed because `main` was already checked out in the parent repo, causing an already-merged ticket (`META-T7` / PR #14) to retry release and fail forever with `git push --force-with-lease (stale info)`; conflicting PRs (`META-T3` / PR #12) also hung waiting for CI checks GitHub never schedules.
 - **Mechanical Guard (Graduated)**: `tools/pr_release.sh` short-circuits cleanly if the branch's PR is already `MERGED`, runs `git fetch --prune` before pushing, fails fast on `mergeable == CONFLICTING`, and skips `git checkout main` inside worktrees.
 - **Seen**: 1× (Caught morning after overnight run on `META-T7` / `META-T3`; fixed in `tools/pr_release.sh`).
+
+### 18. Behind a fake-ip proxy, Cloudflare Tunnel must use `--protocol http2`, and the console must survive origin loss
+- **Symptom**: `kobo.crownni.com` returned 530 for ~4h (2026-12-07). `kobo serve` and `cloudflared` were both up, but every QUIC dial to the edge (resolved to 198.18.x.x fake IPs by the local proxy) timed out.
+- **Fix**: `cloudflared tunnel --protocol http2 run` (TCP; in `~/.config/kobo/run_tunnel.sh` on the node). The loop wrapper restarts cloudflared when the public health check fails but the local one passes. The worker now serves the last pushed snapshot, marked read-only, instead of passing an origin error to the browser.

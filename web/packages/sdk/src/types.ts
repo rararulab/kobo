@@ -217,6 +217,8 @@ export interface TelemetrySnapshot {
   leases: TicketLease[];
   /** Newest planner requests ("Ask Planner"), pending until an agent runs them. */
   intake_jobs: IntakeJob[];
+  /** Set by the worker when the live API is down and this is the node's last pushed snapshot. */
+  source?: { mode: "snapshot"; reason: string };
 }
 
 /** `GET /api/v1/tickets/:id`: the ticket and its own newest events (up to 200). */

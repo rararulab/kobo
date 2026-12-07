@@ -253,15 +253,29 @@ async function handleTelemetryGet(request: Request, env: Env): Promise<Response>
   const url = new URL(request.url);
   const requestedNode = url.searchParams.get("node")?.trim() ?? "";
 
+  // Live from kobo serve when the tunnel is up; otherwise the node's last pushed snapshot, marked
+  // as such, so an origin outage (530) degrades to read-only instead of an error page.
+  let fallbackReason = "";
   if (env.KOBO_UPSTREAM_URL) {
     const upstream = `${env.KOBO_UPSTREAM_URL.replace(/\/$/, "")}/api/v1/telemetry`;
     const headers = new Headers({ accept: "application/json" });
     if (env.KOBO_UPSTREAM_TOKEN) headers.set("authorization", `Bearer ${env.KOBO_UPSTREAM_TOKEN}`);
-    const res = await fetch(upstream, { headers });
-    return new Response(res.body, {
-      status: res.status,
-      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
-    });
+    try {
+      const res = await fetch(upstream, { headers, signal: AbortSignal.timeout(8000) });
+      if (res.ok) {
+        return new Response(res.body, {
+          status: res.status,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+          },
+        });
+      }
+      fallbackReason = `live API returned ${res.status}`;
+    } catch (err) {
+      fallbackReason = `live API unreachable (${err instanceof Error ? err.name : "error"})`;
+    }
+    console.error(JSON.stringify({ event: "kobo.upstream_fallback", reason: fallbackReason }));
   }
 
   if (env.KOBO_STATE) {
@@ -273,7 +287,13 @@ async function handleTelemetryGet(request: Request, env: Env): Promise<Response>
     if (targetNode) {
       const raw = await env.KOBO_STATE.get(`${SNAPSHOT_PREFIX}${targetNode}`);
       if (raw) {
-        return new Response(raw, {
+        const body = fallbackReason
+          ? JSON.stringify({
+              ...JSON.parse(raw),
+              source: { mode: "snapshot", reason: fallbackReason },
+            })
+          : raw;
+        return new Response(body, {
           status: 200,
           headers: {
             "content-type": "application/json; charset=utf-8",

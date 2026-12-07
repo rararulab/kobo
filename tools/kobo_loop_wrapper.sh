@@ -52,3 +52,15 @@ if [ -x "$LIVE" ] && [ "${XPC_SERVICE_NAME:-}" != "com.rararulab.kobo-api" ]; th
     launchctl kickstart -k "gui/$(id -u)/com.rararulab.kobo-api" && echo "$CUR" > "$STAMP" && echo "[kobo-loop] restarted kobo-api for new kobo.live"
   fi
 fi
+
+# Self-heal the Cloudflare Tunnel: the console's live API was down for 4h on 2026-12-07 while
+# kobo serve was healthy (QUIC to the edge timed out behind a local fake-ip proxy). If the public
+# health check fails but the local one passes, restart cloudflared; the next cycle re-checks.
+TUNNEL_SVC="gui/$(id -u)/com.rararulab.cloudflared"
+if launchctl print "$TUNNEL_SVC" >/dev/null 2>&1; then
+  pub="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${KOBO_TUNNEL_HEALTH_URL:-https://api-kobo.crownni.com/healthz}" || echo 000)"
+  loc="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8787/healthz || echo 000)"
+  if [ "$pub" != "200" ] && [ "$loc" = "200" ]; then
+    launchctl kickstart -k "$TUNNEL_SVC" && echo "[kobo-loop] tunnel unhealthy (public=$pub local=$loc); restarted cloudflared"
+  fi
+fi
