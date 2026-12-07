@@ -236,7 +236,7 @@ export interface IntakeJob {
   project_id: string;
   requirement: string;
   actor: string;
-  status: "pending" | "done" | "failed";
+  status: "pending" | "running" | "done" | "failed";
   /** Comma-separated created ticket ids when done, error name when failed. */
   result: string;
   created_at: number;

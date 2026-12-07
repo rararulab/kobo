@@ -39,20 +39,21 @@ pub fn enqueueIntake(store: *store_mod.Store, body: []const u8) !i64 {
 
 pub const IntakeRunSummary = struct { done: u32 = 0, failed: u32 = 0, waiting: u32 = 0 };
 const max_jobs_per_cycle: u32 = 8;
+/// A `running` job untouched this long belongs to a dead worker and is retried.
+const intake_stale_s: i64 = 60 * 60;
 
 /// Runs pending planner intakes oldest first. No available agent leaves the job pending.
 pub fn runIntakeJobs(store: *store_mod.Store) !IntakeRunSummary {
-    const jobs = try store.intakePending(max_jobs_per_cycle);
-    defer {
-        for (jobs) |j| j.deinit(store.gpa);
-        store.gpa.free(jobs);
-    }
     var sum: IntakeRunSummary = .{};
-    for (jobs) |j| {
+    for (0..max_jobs_per_cycle) |_| {
+        const j = (try store.intakeClaim(intake_stale_s)) orelse break;
+        defer j.deinit(store.gpa);
         var res = driver.intakeRequirement(store, j.project_id, j.requirement, null) catch |err| {
             if (err == error.AllAgentsUnavailable or err == error.NoEnabledProfiles) {
+                // Hand it back; no point trying the rest of the queue this cycle either.
+                try store.intakeFinish(j.id, "pending", "");
                 sum.waiting += 1;
-                continue;
+                break;
             }
             sum.failed += 1;
             try store.intakeFinish(j.id, "failed", @errorName(err));
@@ -64,7 +65,6 @@ pub fn runIntakeJobs(store: *store_mod.Store) !IntakeRunSummary {
         try store.intakeFinish(j.id, "done", ids);
         sum.done += 1;
     }
-    limits.assert(sum.done + sum.failed + sum.waiting == jobs.len);
     return sum;
 }
 
@@ -111,6 +111,12 @@ test "platform commands write straight to the ledger and survive a concurrent st
 
     const job = try enqueueIntake(&api, "{\"project_id\":\"P\",\"requirement\":\"Add auth\",\"actor\":\"boss\"}");
     try std.testing.expect(job > 0);
+    // Two workers: the first claims the job, the second finds nothing to run.
+    const claimed = (try loop.intakeClaim(intake_stale_s)).?;
+    defer claimed.deinit(gpa);
+    try std.testing.expectEqual(job, claimed.id);
+    try std.testing.expect((try api.intakeClaim(intake_stale_s)) == null);
+    try loop.intakeFinish(claimed.id, "pending", ""); // handed back when no agent is free
     const recent = try recentIntakeJobsJsonAlloc(&api, gpa);
     defer gpa.free(recent);
     try std.testing.expect(std.mem.indexOf(u8, recent, "\"status\":\"pending\"") != null);

@@ -78,8 +78,9 @@ pub const Store = struct {
         self.syncClock();
         return queues.intakeInsert(&self.db, project_id, requirement, actor, self.ledger.clock_unix);
     }
-    pub fn intakePending(self: *Store, max: u32) ![]IntakeJob {
-        return queues.intakePending(&self.db, self.gpa, max);
+    pub fn intakeClaim(self: *Store, stale_s: i64) !?IntakeJob {
+        self.syncClock();
+        return queues.intakeClaim(&self.db, self.gpa, self.ledger.clock_unix, stale_s);
     }
     pub fn intakeFinish(self: *Store, id: i64, status: []const u8, result: []const u8) !void {
         self.syncClock();

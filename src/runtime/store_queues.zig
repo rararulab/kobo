@@ -62,23 +62,22 @@ pub const IntakeJob = struct {
     }
 };
 
-/// Oldest pending jobs first, at most `max`. Caller frees each job and the slice.
-pub fn intakePending(db: *db_mod.Db, gpa: Allocator, max: u32) ![]IntakeJob {
-    var jobs: std.ArrayList(IntakeJob) = .empty;
-    errdefer {
-        for (jobs.items) |j| j.deinit(gpa);
-        jobs.deinit(gpa);
-    }
-    var st = try db.prepare("SELECT id, project_id, requirement FROM intake_jobs WHERE status = 'pending' ORDER BY id LIMIT ?1");
+/// Atomically claims the oldest runnable job (pending, or `running` but untouched for
+/// `stale_s` because its worker died) so two workers never run the same intake. Caller frees.
+pub fn intakeClaim(db: *db_mod.Db, gpa: Allocator, now: i64, stale_s: i64) !?IntakeJob {
+    var st = try db.prepare(
+        \\UPDATE intake_jobs SET status = 'running', updated_at = ?1
+        \\WHERE id = (SELECT id FROM intake_jobs
+        \\  WHERE status = 'pending' OR (status = 'running' AND updated_at <= ?2) ORDER BY id LIMIT 1)
+        \\RETURNING id, project_id, requirement
+    );
     defer st.deinit();
-    try st.bindInt(1, max);
-    for (0..max) |_| {
-        if (!try st.step()) break;
-        const pid = try gpa.dupe(u8, st.columnText(1));
-        errdefer gpa.free(pid);
-        try jobs.append(gpa, .{ .id = st.columnInt(0), .project_id = pid, .requirement = try gpa.dupe(u8, st.columnText(2)) });
-    }
-    return jobs.toOwnedSlice(gpa);
+    try st.bindInt(1, now);
+    try st.bindInt(2, now - stale_s);
+    if (!try st.step()) return null;
+    const pid = try gpa.dupe(u8, st.columnText(1));
+    errdefer gpa.free(pid);
+    return .{ .id = st.columnInt(0), .project_id = pid, .requirement = try gpa.dupe(u8, st.columnText(2)) };
 }
 
 pub fn intakeFinish(db: *db_mod.Db, id: i64, status: []const u8, result: []const u8, now: i64) !void {
