@@ -31,3 +31,8 @@ update on the node with `deploy/k8s/install.sh` (secrets come from `~/.config/ko
 CD: the image workflow publishes multi-arch `ghcr.io/rararulab/kobo:<sha>`. Each coordinator cycle
 runs `kobo-rollout`, which moves all three deployments to the newest main image whose `verify` CI
 job passed. RBAC only allows patching those three deployments.
+
+Node prerequisites (local-rara): OrbStack with k8s enabled, `orb config set network_proxy none`
+(LESSONS #18), and `app.start_at_login true`. The pre-k8s launchd jobs are parked in
+`~/Library/LaunchAgents/disabled-pre-k8s/`; to roll back, scale the deployments to 0, move the
+plists back, and `launchctl bootstrap` them (state: `.factory/backups/kobo.pre-k8s-*.db`).
