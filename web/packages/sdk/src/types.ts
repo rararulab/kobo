@@ -102,7 +102,7 @@ export interface AgentProfile {
 export interface AgentAlert {
   profile_id: string;
   kind: string;
-  category: "auth" | "quota" | "missing" | "other";
+  category: "auth" | "quota" | "missing" | "misconfigured" | "other";
   detail: string;
   /** What a human has to do on the node; empty when it heals on its own (quota). */
   fix: string;

@@ -429,13 +429,17 @@ export function selectAgentAlerts(
     const sep = reason.indexOf(":");
     const head = sep > 0 ? reason.slice(0, sep) : "";
     const category: AgentAlert["category"] =
-      head === "auth" || head === "quota" || head === "missing" ? head : "other";
+      head === "auth" || head === "quota" || head === "missing" || head === "misconfigured"
+        ? head
+        : "other";
     const fix =
       category === "auth"
         ? (LOGIN_FIX[p.kind] ?? "re-authenticate the agent CLI as the node user")
         : category === "missing"
           ? `install \`${p.bin || p.kind}\` on the node's PATH`
-          : "";
+          : category === "misconfigured"
+            ? `the installed ${p.kind} CLI rejects Kobo's flags: update src/runtime/agent_cli.zig or pin the CLI version`
+            : "";
     out.push({
       profile_id: p.id,
       kind: p.kind,

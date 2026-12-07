@@ -7,8 +7,11 @@ const limits = @import("../core/limits.zig");
 const quota_markers = [_][]const u8{ "quota", "Quota", "usage limit", "Usage limit", "insufficient_quota", "payment is past due", "billing" };
 const auth_markers = [_][]const u8{ "Please set an Auth method", "GEMINI_API_KEY", "Unauthorized", "authentication", "API key", "access token", "sign in again", "Not logged in" };
 const missing_markers = [_][]const u8{ "No such file or directory", "command not found" };
+/// The CLI rejected Kobo's own argv (it changed flags under us): no ticket can succeed until the
+/// adapter in `runtime/agent_cli.zig` is updated, so it must not burn ticket retries.
+const misconfigured_markers = [_][]const u8{ "unexpected argument", "unrecognized argument", "unknown option", "Unknown argument", "unknown flag" };
 
-pub const FailureKind = enum { task, quota, auth, missing };
+pub const FailureKind = enum { task, quota, auth, missing, misconfigured };
 pub const AgentHealth = struct { kind: FailureKind, cooldown_secs: i64 = 0, evidence: []const u8 = "" };
 
 const default_unavailable_cooldown_secs: i64 = 60 * 60;
@@ -19,6 +22,12 @@ pub fn classifyFailure(exit_code: u8, stdout: []const u8, stderr: []const u8) Ag
     if (exit_code == 127 or (exit_code != 0 and stdout.len == 0 and findLine(stderr, &missing_markers) != null)) {
         return .{ .kind = .missing, .cooldown_secs = default_unavailable_cooldown_secs, .evidence = findLine(stderr, &missing_markers) orelse "agent binary not found" };
     }
+    // Requires the CLI's usage dump too, so a test failure that merely says "unexpected argument"
+    // stays a task failure.
+    const usage_dump = std.mem.indexOf(u8, stderr, "Usage:") != null or std.mem.indexOf(u8, stderr, "usage:") != null;
+    if (exit_code != 0 and usage_dump) if (findLine(stderr, &misconfigured_markers)) |line| {
+        return .{ .kind = .misconfigured, .cooldown_secs = default_unavailable_cooldown_secs, .evidence = line };
+    };
     if (findLine(stderr, &quota_markers) orelse findLine(stdout, &quota_markers)) |line| {
         const reset = parseResetSecs(stderr) orelse parseResetSecs(stdout) orelse default_unavailable_cooldown_secs;
         limits.assert(reset > 0);
@@ -82,4 +91,11 @@ test "classifyFailure separates quota/auth/missing agents from ordinary task fai
 
     try std.testing.expectEqual(FailureKind.task, classifyFailure(1, "", "error: zig build check failed\n").kind);
     try std.testing.expectEqual(FailureKind.task, classifyFailure(1, "", "HTTP 429 RESOURCE_EXHAUSTED\n").kind);
+}
+
+test "a CLI that rejects Kobo's flags is an unusable agent, not a failed ticket" {
+    const h = classifyFailure(2, "Implement ticket META-T1 ...", "error: unexpected argument '--full-auto' found\n\nUsage: codex exec [OPTIONS] [PROMPT]\n");
+    try std.testing.expectEqual(FailureKind.misconfigured, h.kind);
+    try std.testing.expect(std.mem.indexOf(u8, h.evidence, "--full-auto") != null);
+    try std.testing.expectEqual(FailureKind.task, classifyFailure(1, "", "test failed: unexpected argument in parser").kind);
 }

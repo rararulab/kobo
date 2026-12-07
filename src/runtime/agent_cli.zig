@@ -56,7 +56,7 @@ pub fn adapterFor(kind: AgentKind) AgentAdapter {
         .agy => .{ .default_bin = "agy", .appendArgsFn = appendAgyArgs },
         .gemini => .{ .default_bin = "gemini", .resume_flags = &.{ "--resume", "latest" }, .appendArgsFn = appendGeminiArgs },
         .codex => .{ .default_bin = "codex", .account_env_key = "CODEX_HOME", .appendArgsFn = appendCodexArgs },
-        // ponytail: codex `exec resume` drops --full-auto and agy's --continue scope is unclear; both start fresh.
+        // ponytail: codex `exec resume` may not take --sandbox and agy's --continue scope is unclear; both start fresh.
         .claude => .{ .default_bin = "claude", .account_env_key = "CLAUDE_CONFIG_DIR", .resume_flags = &.{"-c"}, .cost_envelope = true, .appendArgsFn = appendClaudeArgs },
         .goose => .{ .default_bin = "goose", .appendArgsFn = appendGooseArgs },
         .shell => .{ .default_bin = "/bin/sh", .appendArgsFn = appendShellArgs },
@@ -81,7 +81,9 @@ fn appendGeminiArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *con
 
 fn appendCodexArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void {
     try argv.appendSlice(gpa, &.{ bin, "exec" });
-    if (prof.approval_mode == .yolo or prof.approval_mode == .auto_edit) try argv.append(gpa, "--full-auto");
+    // `--full-auto` is gone from codex (0.139+); `exec` never prompts, so the sandbox mode is the
+    // whole policy. Present in every codex version Kobo has run.
+    if (prof.approval_mode == .yolo or prof.approval_mode == .auto_edit) try argv.appendSlice(gpa, &.{ "--sandbox", "workspace-write" });
     if (prof.model.len > 0) try argv.appendSlice(gpa, &.{ "-m", prof.model });
     try argv.append(gpa, prompt);
 }
