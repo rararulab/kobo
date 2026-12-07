@@ -28,6 +28,7 @@ pub const runtime = struct {
     pub const remote = @import("runtime/remote.zig");
     pub const sandbox = @import("runtime/sandbox.zig");
     pub const gateway = @import("runtime/gateway.zig");
+    pub const agent_cli = @import("runtime/agent_cli.zig");
     pub const holdout_io = @import("runtime/holdout_io.zig");
     pub const github_io = @import("runtime/github_io.zig");
     pub const telemetry = @import("runtime/telemetry.zig");
@@ -66,6 +67,7 @@ test {
     _ = runtime.remote;
     _ = runtime.sandbox;
     _ = runtime.gateway;
+    _ = runtime.agent_cli;
     _ = runtime.holdout_io;
     _ = runtime.github_io;
     _ = runtime.telemetry;

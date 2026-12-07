@@ -5,47 +5,17 @@ const limits = @import("../core/limits.zig");
 const runner = @import("runner.zig");
 const agent_health = @import("../engine/agent_health.zig");
 const sandbox_mod = @import("sandbox.zig");
+const agent_cli = @import("agent_cli.zig");
 
 /// Unified Multi-Agent Gateway:
 /// Comptime AgentAdapter table decouples CLI protocol differences from routing/failover logic.
-pub const AgentKind = enum {
-    agy,
-    gemini,
-    codex,
-    claude,
-    goose,
-    shell,
-};
-
-pub const ApprovalMode = enum {
-    default,
-    plan,
-    auto_edit,
-    yolo,
-};
+pub const AgentKind = agent_cli.AgentKind;
+pub const ApprovalMode = agent_cli.ApprovalMode;
+pub const AgentProfile = agent_cli.AgentProfile;
 
 pub const RoutingStrategy = enum {
     failover,
     round_robin,
-};
-
-pub const AgentProfile = struct {
-    id: []const u8,
-    kind: AgentKind,
-    bin: []const u8 = "",
-    model: []const u8 = "",
-    approval_mode: ApprovalMode = .default,
-    print_timeout: []const u8 = "5m",
-    /// Account pool: the agent's config dir (absolute, under ~/.kobo/accounts/ so the sandbox can write
-    /// refreshed tokens). Injected as the adapter's account_env_key; "" uses the CLI's default login.
-    /// Profiles sharing (kind, account_dir) share quota/auth health.
-    account_dir: []const u8 = "",
-    shell_cmd: []const u8 = "",
-    cooldown_secs: i64 = 120,
-    cooldown_until: i64 = 0,
-    /// Non-empty while the agent itself is unusable (quota/auth/missing binary); skipped until cooldown_until.
-    unavailable_reason: []const u8 = "",
-    enabled: bool = true,
 };
 
 pub const RoutingGroup = struct {
@@ -87,61 +57,6 @@ pub const DispatchResult = struct {
         self.outcome.deinit(gpa);
     }
 };
-
-/// Declarative per-CLI adapter contract (replaces inline switch monoliths).
-const AgentAdapter = struct {
-    default_bin: []const u8,
-    account_env_key: []const u8 = "",
-    appendArgsFn: *const fn (gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void,
-};
-
-fn adapterFor(kind: AgentKind) AgentAdapter {
-    return switch (kind) {
-        .agy => .{ .default_bin = "agy", .appendArgsFn = appendAgyArgs },
-        .gemini => .{ .default_bin = "gemini", .appendArgsFn = appendGeminiArgs },
-        .codex => .{ .default_bin = "codex", .account_env_key = "CODEX_HOME", .appendArgsFn = appendCodexArgs },
-        .claude => .{ .default_bin = "claude", .account_env_key = "CLAUDE_CONFIG_DIR", .appendArgsFn = appendClaudeArgs },
-        .goose => .{ .default_bin = "goose", .appendArgsFn = appendGooseArgs },
-        .shell => .{ .default_bin = "/bin/sh", .appendArgsFn = appendShellArgs },
-    };
-}
-
-fn appendAgyArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void {
-    try argv.appendSlice(gpa, &.{ bin, "-p", prompt, "--output-format", "text" });
-    if (prof.print_timeout.len > 0) try argv.appendSlice(gpa, &.{ "--print-timeout", prof.print_timeout });
-    switch (prof.approval_mode) {
-        .plan => try argv.appendSlice(gpa, &.{ "--mode", "plan", "--dangerously-skip-permissions" }),
-        .yolo => try argv.appendSlice(gpa, &.{ "--mode", "auto", "--dangerously-skip-permissions" }),
-        .auto_edit, .default => try argv.appendSlice(gpa, &.{ "--mode", "accept-edits" }),
-    }
-    if (prof.model.len > 0) try argv.appendSlice(gpa, &.{ "--model", prof.model });
-}
-
-fn appendGeminiArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void {
-    try argv.appendSlice(gpa, &.{ bin, "--skip-trust", "-p", prompt, "--approval-mode", @tagName(prof.approval_mode), "-o", "text" });
-    if (prof.model.len > 0) try argv.appendSlice(gpa, &.{ "-m", prof.model });
-}
-
-fn appendCodexArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void {
-    try argv.appendSlice(gpa, &.{ bin, "exec" });
-    if (prof.approval_mode == .yolo or prof.approval_mode == .auto_edit) try argv.append(gpa, "--full-auto");
-    if (prof.model.len > 0) try argv.appendSlice(gpa, &.{ "-m", prof.model });
-    try argv.append(gpa, prompt);
-}
-
-fn appendClaudeArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void {
-    try argv.appendSlice(gpa, &.{ bin, "-p", prompt });
-    if (prof.model.len > 0) try argv.appendSlice(gpa, &.{ "--model", prof.model });
-}
-
-fn appendGooseArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), _: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void {
-    try argv.appendSlice(gpa, &.{ bin, "run", "-t", prompt });
-}
-
-fn appendShellArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, _: []const u8, prompt: []const u8) Allocator.Error!void {
-    const cmd = if (prof.shell_cmd.len > 0) prof.shell_cmd else prompt;
-    try argv.appendSlice(gpa, &.{ "/bin/sh", "-c", cmd });
-}
 
 pub const Gateway = struct {
     gpa: Allocator,
@@ -303,10 +218,12 @@ pub const Gateway = struct {
             const run_id = try std.fmt.allocPrint(self.gpa, "{s}-try{d}-{s}", .{ base_run_id, attempts, prof.id });
             defer self.gpa.free(run_id);
 
-            const outcome = try self.invokeProfile(prof, cwd, prompt, run_id, sb_handle, sb_policy);
+            const resume_session = try agent_cli.canResume(self.gpa, self.io, sb_handle, grp.name, prof);
+            const outcome = try self.invokeProfile(prof, resume_session, cwd, prompt, run_id, sb_handle, sb_policy);
             try self.recordUsage(grp.name, prof, run_id, attempts, outcome);
 
             if (outcome.passed) {
+                try agent_cli.markSession(self.gpa, self.io, sb_handle, grp.name, prof);
                 if (last_outcome) |*prev| prev.deinit(self.gpa);
                 prof.cooldown_until = 0;
                 prof.unavailable_reason = "";
@@ -314,7 +231,9 @@ pub const Gateway = struct {
                 return .{ .group = grp.name, .selected_profile_id = prof.id, .attempts = attempts, .failovers = attempts - 1, .outcome = outcome };
             }
 
-            if (try self.recordFailure(prof, outcome)) unavailable_failures += 1;
+            const unavailable = try self.recordFailure(prof, outcome);
+            if (unavailable) unavailable_failures += 1;
+            if (!unavailable) try agent_cli.markSession(self.gpa, self.io, sb_handle, grp.name, prof);
             if (last_outcome) |*prev| prev.deinit(self.gpa);
             last_outcome = outcome;
         }
@@ -434,19 +353,21 @@ pub const Gateway = struct {
     fn invokeProfile(
         self: *const Gateway,
         prof: *const AgentProfile,
+        resume_session: bool,
         cwd: []const u8,
         prompt: []const u8,
         run_id: []const u8,
         sb_handle: ?*const sandbox_mod.SandboxHandle,
         sb_policy: sandbox_mod.SandboxPolicy,
     ) !runner.RunOutcome {
-        const adapter = adapterFor(prof.kind);
+        const adapter = agent_cli.adapterFor(prof.kind);
         const bin = try self.resolveBinaryAlloc(prof, adapter.default_bin);
         defer self.gpa.free(bin);
 
         var argv: std.ArrayList([]const u8) = .empty;
         defer argv.deinit(self.gpa);
         try adapter.appendArgsFn(self.gpa, &argv, prof, bin, prompt);
+        if (resume_session) try argv.insertSlice(self.gpa, 1, adapter.resume_flags);
 
         const env_buf = [_]runner.EnvKV{.{ .key = adapter.account_env_key, .value = prof.account_dir }};
         const envs: []const runner.EnvKV = if (prof.account_dir.len > 0 and adapter.account_env_key.len > 0) &env_buf else &.{};
