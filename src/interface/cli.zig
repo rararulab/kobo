@@ -243,11 +243,13 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         if (argv.has("--issue-sync")) {
             const iss = try github_io.syncGitHubIssues(ctx.store, argv.strOr("--project", "META"), argv.str("--repo"), argv.strOr("--label", "kobo:auto"), null);
             try ctx.out.print("  issue-sync: scanned={d} created={d} dupes={d}\n", .{ iss.issues_scanned, iss.tickets_created, iss.duplicates_skipped });
+            const fb = try github_io.syncIssueFeedback(ctx.store, argv.str("--repo"));
+            try ctx.out.print("  feedback: comments={d} commands={d} notes={d} untrusted={d}\n", .{ fb.comments_seen, fb.commands_applied, fb.notes_added, fb.untrusted_skipped });
         }
-        if (!try reportUnavailableAgents(ctx)) {
-            const sum = try pool.runParallelPool(ctx.store, .{ .project_filter = argv.str("--project"), .concurrency = argv.intOr(usize, "--concurrency", 3), .max_steps_per_ticket = argv.intOr(usize, "--max-steps", 15), .hooks = hooks }, ctx.out);
-            try ctx.out.print("  pool: tickets={d} live={d} waiting_human={d}\n", .{ sum.tickets_processed, sum.tickets_live, sum.tickets_waiting_human });
-        }
+        // The pool skips only the stages whose agent group is cooling down; verify/holdout/release keep moving.
+        try reportUnavailableAgents(ctx);
+        const sum = try pool.runParallelPool(ctx.store, .{ .project_filter = argv.str("--project"), .concurrency = argv.intOr(usize, "--concurrency", 3), .max_steps_per_ticket = argv.intOr(usize, "--max-steps", 15), .hooks = hooks }, ctx.out);
+        try ctx.out.print("  pool: tickets={d} live={d} waiting_human={d}\n", .{ sum.tickets_processed, sum.tickets_live, sum.tickets_waiting_human });
         const pruned = try sandbox_mod.pruneTerminal(ctx.gpa, ctx.io, ctx.state_dir, ctx.store.ledger.tickets.items);
         if (pruned > 0) try ctx.out.print("  gc: pruned {d} terminal ticket sandbox(es)\n", .{pruned});
 
@@ -271,17 +273,16 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
 }
 
 /// Skips the pool (no ticket churn, no budget burn) while every implement agent is out of quota/auth.
-fn reportUnavailableAgents(ctx: *Context) !bool {
+fn reportUnavailableAgents(ctx: *Context) !void {
     var gw = try gateway_mod.Gateway.init(ctx.gpa, ctx.io, ctx.state_dir);
     defer gw.deinit();
     const summary = gw.unavailableSummaryAlloc(ctx.gpa, "implement") catch |err| switch (err) {
-        error.GroupNotFound => return false,
+        error.GroupNotFound => return,
         else => |e| return e,
     };
     defer ctx.gpa.free(summary);
-    if (summary.len == 0) return false;
-    try ctx.out.print("  pool: skipped, all implement agents unavailable (quota/auth/missing):{s}\n", .{summary});
-    return true;
+    if (summary.len == 0) return;
+    try ctx.out.print("  agents: all implement agents unavailable (quota/auth/missing):{s}\n", .{summary});
 }
 
 fn cmdSelfUpgrade(ctx: *Context, argv: args_mod.ArgView) !void {

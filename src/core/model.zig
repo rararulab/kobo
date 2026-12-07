@@ -129,6 +129,10 @@ pub const Ticket = struct {
     evidence_url: []const u8 = "",
     /// Ticket ids that must reach `.live` before the scheduler claims this ticket.
     blocked_by: []const []const u8 = &.{},
+    /// Trusted human comments (GitHub) carried into the next implement prompt; newest last, capped.
+    human_feedback: []const u8 = "",
+    /// createdAt (ISO-8601) of the newest GitHub comment already applied to this ticket.
+    feedback_cursor: []const u8 = "",
     created_at: i64 = 0,
     updated_at: i64 = 0,
 };

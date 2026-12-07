@@ -12,6 +12,7 @@ pub const engine = struct {
     pub const audit = @import("engine/audit.zig");
     pub const blueprint = @import("engine/blueprint.zig");
     pub const ci_watch = @import("engine/ci_watch.zig");
+    pub const feedback = @import("engine/feedback.zig");
     pub const github = @import("engine/github.zig");
     pub const ops = @import("engine/ops.zig");
     pub const planner = @import("engine/planner.zig");
@@ -54,6 +55,7 @@ test {
     _ = engine.audit;
     _ = engine.blueprint;
     _ = engine.ci_watch;
+    _ = engine.feedback;
     _ = engine.github;
     _ = engine.ops;
     _ = engine.planner;
