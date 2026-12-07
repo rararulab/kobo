@@ -11,6 +11,8 @@ pub const RunOutcome = struct {
     stdout: []u8,
     stderr: []u8,
     receipt_path: []u8,
+    /// Billed cost reported by the agent CLI, when it reports one (see `engine/agent_usage.zig`).
+    cost_cents: ?u64 = null,
 
     pub fn deinit(self: *RunOutcome, gpa: Allocator) void {
         gpa.free(self.stdout);

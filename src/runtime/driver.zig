@@ -183,7 +183,7 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
         .candidate_sha = sha,
         .exit_code = outcome.exit_code,
         .receipt_path = outcome.receipt_path,
-        .cost_cents = hooks.step_cost_cents,
+        .cost_cents = outcome.cost_cents orelse hooks.step_cost_cents,
     } });
 
     if (!was_over) {
@@ -274,7 +274,7 @@ fn execReviewStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []c
         .tamper_violation = tamper_msg,
         .exit_code = if (outcome) |o| o.exit_code else 1,
         .receipt_path = if (outcome) |o| o.receipt_path else "",
-        .cost_cents = hooks.step_cost_cents,
+        .cost_cents = if (outcome) |o| o.cost_cents orelse hooks.step_cost_cents else hooks.step_cost_cents,
     } });
     return res;
 }

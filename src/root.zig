@@ -15,6 +15,7 @@ pub const engine = struct {
     pub const feedback = @import("engine/feedback.zig");
     pub const row_merge = @import("engine/row_merge.zig");
     pub const commands = @import("engine/commands.zig");
+    pub const agent_usage = @import("engine/agent_usage.zig");
     pub const github = @import("engine/github.zig");
     pub const ops = @import("engine/ops.zig");
     pub const planner = @import("engine/planner.zig");
@@ -65,6 +66,7 @@ test {
     _ = engine.feedback;
     _ = engine.row_merge;
     _ = engine.commands;
+    _ = engine.agent_usage;
     _ = engine.github;
     _ = engine.ops;
     _ = engine.planner;

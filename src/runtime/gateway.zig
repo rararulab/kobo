@@ -6,6 +6,7 @@ const runner = @import("runner.zig");
 const agent_health = @import("../engine/agent_health.zig");
 const sandbox_mod = @import("sandbox.zig");
 const agent_cli = @import("agent_cli.zig");
+const agent_usage = @import("../engine/agent_usage.zig");
 
 /// Unified Multi-Agent Gateway:
 /// Comptime AgentAdapter table decouples CLI protocol differences from routing/failover logic.
@@ -44,6 +45,8 @@ pub const UsageRecord = struct {
     rate_limited: bool,
     duration_ms: i64,
     receipt_path: []const u8,
+    /// Billed cost of this attempt; 0 when the CLI does not report one.
+    cost_cents: u64 = 0,
 };
 
 pub const DispatchResult = struct {
@@ -207,6 +210,8 @@ pub const Gateway = struct {
         var unavailable_failures: u32 = 0;
         var last_outcome: ?runner.RunOutcome = null;
         var last_profile_id: []const u8 = order.items[0];
+        // Failed attempts are billed too: the step's cost is the sum over its failovers.
+        var spent: ?u64 = null;
 
         for (order.items) |pid| {
             const prof = self.findProfile(pid) orelse continue;
@@ -219,8 +224,10 @@ pub const Gateway = struct {
             defer self.gpa.free(run_id);
 
             const resume_session = try agent_cli.canResume(self.gpa, self.io, sb_handle, grp.name, prof);
-            const outcome = try self.invokeProfile(prof, resume_session, cwd, prompt, run_id, sb_handle, sb_policy);
+            var outcome = try self.invokeProfile(prof, resume_session, cwd, prompt, run_id, sb_handle, sb_policy);
             try self.recordUsage(grp.name, prof, run_id, attempts, outcome);
+            if (outcome.cost_cents) |c| spent = (spent orelse 0) + c;
+            outcome.cost_cents = spent;
 
             if (outcome.passed) {
                 try agent_cli.markSession(self.gpa, self.io, sb_handle, grp.name, prof);
@@ -267,6 +274,7 @@ pub const Gateway = struct {
             .rate_limited = containsAny(outcome.stdout, outcome.stderr, &rate_limit_markers),
             .duration_ms = outcome.duration_ms,
             .receipt_path = outcome.receipt_path,
+            .cost_cents = outcome.cost_cents orelse 0,
         });
     }
 
@@ -372,10 +380,12 @@ pub const Gateway = struct {
         const env_buf = [_]runner.EnvKV{.{ .key = adapter.account_env_key, .value = prof.account_dir }};
         const envs: []const runner.EnvKV = if (prof.account_dir.len > 0 and adapter.account_env_key.len > 0) &env_buf else &.{};
 
-        if (sb_handle) |h| {
-            return sandbox_mod.execInSandbox(self.gpa, self.io, h, sb_policy, argv.items, self.state_dir, run_id, prompt, envs);
-        }
-        return runner.runArgv(self.gpa, self.io, argv.items, cwd, self.state_dir, run_id, prompt, envs);
+        var outcome = if (sb_handle) |h|
+            try sandbox_mod.execInSandbox(self.gpa, self.io, h, sb_policy, argv.items, self.state_dir, run_id, prompt, envs)
+        else
+            try runner.runArgv(self.gpa, self.io, argv.items, cwd, self.state_dir, run_id, prompt, envs);
+        if (adapter.cost_envelope) try unwrapCostEnvelope(self.gpa, &outcome);
+        return outcome;
     }
 
     fn appendUsage(self: *const Gateway, rec: UsageRecord) !void {
@@ -392,6 +402,18 @@ pub const Gateway = struct {
         try file.writePositionalAll(self.io, out.written(), end);
     }
 };
+
+/// Replaces an envelope's stdout with its final text (what prompts/parsers expect) and records
+/// the cost. Raw output stays in the receipt the runner already wrote.
+fn unwrapCostEnvelope(gpa: Allocator, outcome: *runner.RunOutcome) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const r = agent_usage.parseClaudeJson(arena.allocator(), outcome.stdout) orelse return;
+    const text = try gpa.dupe(u8, r.text);
+    gpa.free(outcome.stdout);
+    outcome.stdout = text;
+    outcome.cost_cents = r.cost_cents;
+}
 
 const rate_limit_markers = [_][]const u8{ "429", "RESOURCE_EXHAUSTED", "rate limit", "Rate limit", "quota", "Quota", "Too Many Requests", "overloaded" };
 fn containsAny(stdout: []const u8, stderr: []const u8, needles: []const []const u8) bool {
@@ -431,6 +453,38 @@ test "gateway failover skips rate-limited primary, places cooldown, and succeeds
     var res2 = try gw.dispatch("implement", ".", "fix bug 2", "gw-test-2");
     defer res2.deinit(gpa);
     try std.testing.expectEqual(@as(u32, 0), res2.failovers);
+}
+
+test "gateway reads claude's billed cost, sums it over failovers, and hands on the final text" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-gateway-cost";
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    try Io.Dir.cwd().createDirPath(io, tmp_dir);
+    // `claude -p <prompt> ...` with bin=/bin/sh runs <prompt> as a script: first call fails, second passes.
+    const script = tmp_dir ++ "/fake_claude.sh";
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = script, .data =
+        \\if [ -f "$0.ran" ]; then echo '{"type":"result","result":"final text","total_cost_usd":0.25}'; exit 0; fi
+        \\touch "$0.ran"; echo '{"type":"result","is_error":true,"result":"tests failed","total_cost_usd":0.101}'; exit 1
+    });
+
+    var gw = try Gateway.init(gpa, io, tmp_dir);
+    defer gw.deinit();
+    const a = gw.arena.allocator();
+    gw.profiles.clearRetainingCapacity();
+    try gw.profiles.appendSlice(gpa, &.{
+        .{ .id = try a.dupe(u8, "claude-a"), .kind = .claude, .bin = try a.dupe(u8, "/bin/sh") },
+        .{ .id = try a.dupe(u8, "claude-b"), .kind = .claude, .bin = try a.dupe(u8, "/bin/sh") },
+    });
+    gw.groups.clearRetainingCapacity();
+    try gw.addGroup("implement", &.{ "claude-a", "claude-b" });
+
+    var res = try gw.dispatch("implement", ".", script, "gw-cost-1");
+    defer res.deinit(gpa);
+    try std.testing.expect(res.outcome.passed);
+    try std.testing.expectEqualStrings("final text", res.outcome.stdout);
+    try std.testing.expectEqual(@as(?u64, 11 + 25), res.outcome.cost_cents);
 }
 
 test "gateway refuses to dispatch while every agent is unavailable and reports why" {
