@@ -1,0 +1,62 @@
+const std = @import("std");
+const model = @import("../core/model.zig");
+const store_mod = @import("store.zig");
+const platform_ops = @import("platform_ops.zig");
+const pg_url = @import("test_config").pg_url;
+
+// The store's concurrency contract on Postgres: optimistic merge, exclusive leases, single intake
+// claim. Runs only with `zig build test -Dpg-test-url=...`; wipes that database's public schema.
+test "postgres store: stale writer merges, leases exclude, intake is claimed once" {
+    if (pg_url.len == 0) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const dir = ".factory/test-pg-store";
+    std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+    {
+        var wipe = try store_mod.Store.initWith(gpa, io, dir, pg_url);
+        defer wipe.deinit();
+        try wipe.db.exec("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
+    }
+    {
+        var seed = try store_mod.Store.initWith(gpa, io, dir, pg_url);
+        defer seed.deinit();
+        _ = try seed.ledger.registerProject(.{ .id = "P", .name = "P", .repo_path = "." });
+        _ = try seed.ledger.createTicket("P", "Schema", "S", .feature, 1, null);
+        try seed.save();
+    }
+    var loop = try store_mod.Store.initWith(gpa, io, dir, pg_url);
+    defer loop.deinit();
+    var api = try store_mod.Store.initWith(gpa, io, dir, pg_url);
+    defer api.deinit();
+
+    _ = try platform_ops.apply(&api, .comment, "{\"ticket_id\":\"P-T1\",\"body\":\"Use v2 routes\",\"actor\":\"boss\"}");
+    loop.ledger.findTicket("P-T1").?.stage = .implementing;
+    try loop.syncCounters();
+    _ = try loop.ledger.createTicket("P", "Worker", "W", .feature, 2, null);
+    try loop.save();
+
+    var check = try store_mod.Store.initWith(gpa, io, dir, pg_url);
+    defer check.deinit();
+    const t1 = check.ledger.findTicket("P-T1").?;
+    try std.testing.expectEqual(model.Stage.implementing, t1.stage);
+    try std.testing.expectEqualStrings("- @boss: Use v2 routes", t1.human_feedback);
+    try std.testing.expect(check.ledger.findTicket("P-T2") != null);
+
+    try std.testing.expect(try loop.leaseAcquire("P-T1", "host:a", 60));
+    try std.testing.expect(!try api.leaseAcquire("P-T1", "host:b", 60));
+    try std.testing.expect(try loop.leaseAcquire("P-T1", "host:a", 60));
+    const leases = try api.leasesActiveJsonAlloc(gpa);
+    defer gpa.free(leases);
+    try std.testing.expect(std.mem.indexOf(u8, leases, "host:a") != null);
+
+    _ = try api.intakeInsert("P", "build it", "boss");
+    const job = (try loop.intakeClaim(3600)).?;
+    defer job.deinit(gpa);
+    try std.testing.expectEqualStrings("build it", job.requirement);
+    try std.testing.expect(try api.intakeClaim(3600) == null);
+
+    const events = try check.entityEventsJsonAlloc(gpa, "P-T1", 10);
+    defer gpa.free(events);
+    try std.testing.expect(events[0] == '[' and events.len > 2);
+}

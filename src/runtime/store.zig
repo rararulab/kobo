@@ -11,7 +11,8 @@ pub const IntakeJob = queues.IntakeJob;
 const entity_tables = schema.entity_tables;
 const counter_fields = schema.counter_fields;
 
-/// Imperative SQLite persistence shell for the pure Sans-I/O `core/ledger.Ledger`.
+/// Imperative persistence shell for the pure Sans-I/O `core/ledger.Ledger`: SQLite by default, or
+/// Postgres when `KOBO_DATABASE_URL` is set (`db.zig`; same SQL, a few dialect `pick`s).
 /// `<state_dir>/kobo.db` (WAL) holds one table per entity (`id`, JSON `doc`, `version`, generated
 /// query columns), `meta` counters, an append-only `events` table, `leases`, and `intake_jobs`.
 /// `save` writes, in one transaction, only rows this process changed. Each write is guarded by the
@@ -31,6 +32,11 @@ pub const Store = struct {
     const SavedRow = struct { doc: []u8, version: i64 };
 
     pub fn init(gpa: Allocator, io: Io, state_dir: []const u8) !Store {
+        return initWith(gpa, io, state_dir, null);
+    }
+
+    /// `database_url` (postgres://...) selects Postgres; null keeps `<state_dir>/kobo.db`.
+    pub fn initWith(gpa: Allocator, io: Io, state_dir: []const u8, database_url: ?[]const u8) !Store {
         try Io.Dir.cwd().createDirPath(io, state_dir);
         const runs_dir = try std.fmt.allocPrint(gpa, "{s}/runs", .{state_dir});
         defer gpa.free(runs_dir);
@@ -43,11 +49,10 @@ pub const Store = struct {
             .io = io,
             .state_dir = try gpa.dupe(u8, state_dir),
             .ledger = ledger_mod.Ledger.init(gpa),
-            .db = try db_mod.Db.open(db_path),
+            .db = if (database_url) |u| try db_mod.Db.openPg(io, gpa, u) else try db_mod.Db.open(db_path),
         };
         errdefer self.deinit();
-        try self.db.exec(schema.schema_sql);
-        try schema.migrate(&self.db);
+        try schema.ensure(&self.db);
         self.syncClock();
         try self.migrateLegacyJson();
         try self.reload();
@@ -120,11 +125,11 @@ pub const Store = struct {
 
     pub fn save(self: *Store) !void {
         self.syncClock();
-        try self.db.exec("BEGIN IMMEDIATE;");
-        errdefer self.db.exec("ROLLBACK;") catch {};
+        try self.db.begin();
+        errdefer self.db.rollback() catch {};
         try self.insertPendingEvents();
         try self.writeChanges();
-        try self.db.exec("COMMIT;");
+        try self.db.commit();
         self.ledger.pending_events.clearRetainingCapacity();
     }
 
@@ -157,8 +162,9 @@ pub const Store = struct {
         return self.recentEventsJoined(gpa, limit, 0, "[", ",", "]");
     }
 
-    /// Consistent online copy of the whole database (`VACUUM INTO`).
+    /// Consistent online copy of the whole database (`VACUUM INTO`). Postgres: use pg_dump/CNPG.
     pub fn backupTo(self: *Store, dest_path: []const u8) !void {
+        if (self.db.isPg()) return error.BackupUnsupportedOnPostgres;
         var st = try self.db.prepare("VACUUM INTO ?1");
         defer st.deinit();
         try st.bindText(1, dest_path);
@@ -167,19 +173,14 @@ pub const Store = struct {
 
     /// "projects=1 tickets=3 ... events=12" for `kobo db stats`.
     pub fn statsAlloc(self: *Store, gpa: Allocator) ![]u8 {
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(gpa);
-        inline for (entity_tables ++ .{.{ "events", "" }}) |et| {
-            var st = try self.db.prepare("SELECT count(*) FROM " ++ et[0]);
-            defer st.deinit();
-            _ = try st.step();
-            try out.print(gpa, "{s}{s}={d}", .{ if (out.items.len > 0) " " else "", et[0], st.columnInt(0) });
-        }
-        return out.toOwnedSlice(gpa);
+        return queues.statsAlloc(&self.db, gpa);
     }
 
     fn recentEventsJoined(self: *Store, gpa: Allocator, limit: u32, since_unix: i64, open: []const u8, sep: []const u8, close: []const u8) ![]u8 {
-        var st = try self.db.prepare("SELECT doc FROM (SELECT id, doc FROM events WHERE json_extract(doc, '$.timestamp') >= ?2 ORDER BY id DESC LIMIT ?1) ORDER BY id");
+        var st = try self.db.prepare(self.db.pick(
+            "SELECT doc FROM (SELECT id, doc FROM events WHERE json_extract(doc, '$.timestamp') >= ?2 ORDER BY id DESC LIMIT ?1) ORDER BY id",
+            "SELECT doc FROM (SELECT id, doc FROM events WHERE (doc::jsonb->>'timestamp')::bigint >= ?2 ORDER BY id DESC LIMIT ?1) e ORDER BY id",
+        ));
         defer st.deinit();
         try st.bindInt(1, limit);
         try st.bindInt(2, since_unix);
@@ -233,7 +234,10 @@ pub const Store = struct {
     fn writeChanges(self: *Store) !void {
         {
             const snap = self.ledger.snapshot();
-            var st = try self.db.prepare("INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)");
+            var st = try self.db.prepare(self.db.pick(
+                "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)",
+                "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = GREATEST(meta.value, excluded.value)",
+            ));
             defer st.deinit();
             inline for (counter_fields) |f| {
                 try st.bindText(1, f);
@@ -338,9 +342,9 @@ pub const Store = struct {
         const events_path = try std.fmt.allocPrint(gpa, "{s}/ledger.events.jsonl", .{self.state_dir});
         defer gpa.free(events_path);
         // Checked inside the write lock: `kobo serve` and `kobo loop` may start together.
-        try self.db.exec("BEGIN IMMEDIATE;");
+        try self.db.begin();
         var committed = false;
-        defer if (!committed) self.db.exec("ROLLBACK;") catch {};
+        defer if (!committed) self.db.rollback() catch {};
         if (try self.hasAnyMeta()) return;
         const raw = Io.Dir.cwd().readFileAlloc(self.io, state_path, gpa, .limited(256 * 1024 * 1024)) catch |err| switch (err) {
             error.FileNotFound => return,
@@ -353,7 +357,7 @@ pub const Store = struct {
             try self.insertEventLines(ev);
         } else |_| {}
         try self.writeChanges();
-        try self.db.exec("COMMIT;");
+        try self.db.commit();
         committed = true;
         try renameMigrated(gpa, self.io, state_path);
         renameMigrated(gpa, self.io, events_path) catch {};

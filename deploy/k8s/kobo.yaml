@@ -71,6 +71,8 @@ spec:
           image: ghcr.io/rararulab/kobo:latest
           args: [api]
           envFrom: [{ secretRef: { name: kobo-env } }]
+          env:
+            - { name: KOBO_DATABASE_URL, valueFrom: { secretKeyRef: { name: kobo-pg-app, key: uri } } } # CNPG (postgres.yaml)
           ports: [{ containerPort: 8787, name: http }]
           readinessProbe: { httpGet: { path: /healthz, port: 8787 }, periodSeconds: 10 }
           livenessProbe: { httpGet: { path: /healthz, port: 8787 }, initialDelaySeconds: 120, periodSeconds: 30 }
@@ -118,7 +120,9 @@ spec:
           image: ghcr.io/rararulab/kobo:latest
           args: [coordinator]
           envFrom: [{ secretRef: { name: kobo-env } }]
-          env: [{ name: KOBO_INTERVAL, value: "120" }]
+          env:
+            - { name: KOBO_INTERVAL, value: "120" }
+            - { name: KOBO_DATABASE_URL, valueFrom: { secretKeyRef: { name: kobo-pg-app, key: uri } } } # CNPG (postgres.yaml)
           resources: { requests: { cpu: 200m, memory: 512Mi }, limits: { memory: 4Gi } }
           volumeMounts: [{ name: work, mountPath: /work }]
       volumes: [{ name: work, persistentVolumeClaim: { claimName: kobo-work } }]
@@ -143,7 +147,9 @@ spec:
           image: ghcr.io/rararulab/kobo:latest
           args: [worker]
           envFrom: [{ secretRef: { name: kobo-env } }]
-          env: [{ name: KOBO_INTERVAL, value: "60" }]
+          env:
+            - { name: KOBO_INTERVAL, value: "60" }
+            - { name: KOBO_DATABASE_URL, valueFrom: { secretKeyRef: { name: kobo-pg-app, key: uri } } } # CNPG (postgres.yaml)
           resources: { requests: { cpu: 500m, memory: 1Gi }, limits: { memory: 6Gi } }
           volumeMounts: [{ name: work, mountPath: /work }]
       volumes: [{ name: work, persistentVolumeClaim: { claimName: kobo-work } }]

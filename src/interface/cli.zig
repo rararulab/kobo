@@ -7,6 +7,7 @@ const audit_mod = @import("../engine/audit.zig");
 const self_upgrade = @import("../engine/self_upgrade.zig");
 const templates = @import("../engine/templates.zig");
 const store_mod = @import("../runtime/store.zig");
+const store_copy = @import("../runtime/store_copy.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
 const sandbox_mod = @import("../runtime/sandbox.zig");
 const holdout_io = @import("../runtime/holdout_io.zig");
@@ -98,7 +99,7 @@ pub fn executeWithEnv(gpa: Allocator, io: Io, raw_args: []const []const u8, env:
         return;
     };
 
-    var store = try store_mod.Store.init(gpa, io, state_dir);
+    var store = try store_mod.Store.initWith(gpa, io, state_dir, if (env) |m| m.get("KOBO_DATABASE_URL") else null);
     defer store.deinit();
 
     var ctx: Context = .{ .gpa = gpa, .io = io, .state_dir = state_dir, .store = &store, .env = env, .out = out };
@@ -504,7 +505,13 @@ fn cmdDb(ctx: *Context, argv: args_mod.ArgView) !void {
         try ctx.store.backupTo(argv.items[1]);
         return ctx.out.print("Backed up kobo.db to {s}\n", .{argv.items[1]});
     }
-    return ctx.out.writeAll("Usage: kobo db stats | backup <dest.db>\n");
+    if (std.mem.eql(u8, sub, "copy-to") and argv.items.len > 1) {
+        var dst = try store_mod.Store.initWith(ctx.gpa, ctx.io, ctx.state_dir, argv.items[1]);
+        defer dst.deinit();
+        const rows = try store_copy.copyAll(&ctx.store.db, &dst.db);
+        return ctx.out.print("Copied {d} rows; set KOBO_DATABASE_URL to use the new database\n", .{rows});
+    }
+    return ctx.out.writeAll("Usage: kobo db stats | backup <dest.db> | copy-to <postgres-url>\n");
 }
 
 fn cmdGateway(ctx: *Context, argv: args_mod.ArgView) !void {
