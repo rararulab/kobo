@@ -223,6 +223,10 @@ pub const Store = struct {
         defer gpa.free(state_path);
         const events_path = try std.fmt.allocPrint(gpa, "{s}/ledger.events.jsonl", .{self.state_dir});
         defer gpa.free(events_path);
+        // Checked inside the write lock: `kobo serve` and `kobo loop` may start together.
+        try self.db.exec("BEGIN IMMEDIATE;");
+        var committed = false;
+        defer if (!committed) self.db.exec("ROLLBACK;") catch {};
         if (try self.hasAnyMeta()) return;
         const raw = Io.Dir.cwd().readFileAlloc(self.io, state_path, gpa, .limited(256 * 1024 * 1024)) catch |err| switch (err) {
             error.FileNotFound => return,
@@ -230,15 +234,13 @@ pub const Store = struct {
         };
         defer gpa.free(raw);
         try self.ledger.loadSnapshotBytes(raw);
-
-        try self.db.exec("BEGIN IMMEDIATE;");
-        errdefer self.db.exec("ROLLBACK;") catch {};
         if (Io.Dir.cwd().readFileAlloc(self.io, events_path, gpa, .limited(256 * 1024 * 1024))) |ev| {
             defer gpa.free(ev);
             try self.insertEventLines(ev);
         } else |_| {}
         try self.writeChanges();
         try self.db.exec("COMMIT;");
+        committed = true;
         try renameMigrated(gpa, self.io, state_path);
         renameMigrated(gpa, self.io, events_path) catch {};
     }
