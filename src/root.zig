@@ -25,6 +25,8 @@ pub const engine = struct {
 pub const runtime = struct {
     pub const db = @import("runtime/db.zig");
     pub const store = @import("runtime/store.zig");
+    pub const row_merge = @import("runtime/row_merge.zig");
+    pub const store_schema = @import("runtime/store_schema.zig");
     pub const runner = @import("runtime/runner.zig");
     pub const worktree = @import("runtime/worktree.zig");
     pub const remote = @import("runtime/remote.zig");
@@ -39,7 +41,8 @@ pub const runtime = struct {
     pub const self_upgrade_io = @import("runtime/self_upgrade_io.zig");
     pub const lifecycle = @import("runtime/lifecycle.zig");
     pub const pool = @import("runtime/pool.zig");
-    pub const inbox = @import("runtime/inbox.zig");
+    pub const leases = @import("runtime/leases.zig");
+    pub const platform_ops = @import("runtime/platform_ops.zig");
 };
 
 pub const interface = struct {
@@ -67,6 +70,8 @@ test {
     _ = engine.templates;
     _ = runtime.db;
     _ = runtime.store;
+    _ = runtime.row_merge;
+    _ = runtime.store_schema;
     _ = runtime.runner;
     _ = runtime.worktree;
     _ = runtime.remote;
@@ -81,7 +86,8 @@ test {
     _ = runtime.self_upgrade_io;
     _ = runtime.lifecycle;
     _ = runtime.pool;
-    _ = runtime.inbox;
+    _ = runtime.leases;
+    _ = runtime.platform_ops;
     _ = interface.args;
     _ = interface.cli;
     _ = interface.http_server;

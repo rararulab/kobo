@@ -32,9 +32,7 @@ export function GatesView({ gates, client, onResolved }: GatesViewProps) {
         note: approve ? "Approved in Kobo Console" : "Rejected in Kobo Console",
         extra_budget_cents: extraBudget,
       });
-      onResolved(
-        `Gate ${gateId} ${approve ? "approval" : "rejection"} queued; the loop applies it now`,
-      );
+      onResolved(`Gate ${gateId} ${approve ? "approved" : "rejected"}`);
     } catch (err) {
       onResolved(`Gate action failed: ${err instanceof Error ? err.message : "error"}`);
     } finally {

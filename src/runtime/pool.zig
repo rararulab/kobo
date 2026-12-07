@@ -6,6 +6,7 @@ const scheduler = @import("../engine/scheduler.zig");
 const store_mod = @import("store.zig");
 const driver = @import("driver.zig");
 const gateway_mod = @import("gateway.zig");
+const leases = @import("leases.zig");
 const model = @import("../core/model.zig");
 
 /// Imperative Multi-Threaded Worker Pool driving pure Sans-I/O `engine/scheduler.ScheduleQueue`.
@@ -37,16 +38,32 @@ const SharedPoolState = struct {
     tickets_processed: usize = 0,
     steps_executed: usize = 0,
     out_buf: std.ArrayList(u8) = .empty,
+    /// This process's lease owner id ("<host>:<random>").
+    owner: []u8,
 
     fn deinit(self: *SharedPoolState) void {
         self.queue.deinit();
         self.out_buf.deinit(self.gpa);
+        self.gpa.free(self.owner);
     }
 
+    /// Next ticket this worker may run: scheduler order, then a lease so other worker processes
+    /// skip it. A ticket leased elsewhere stays in `in_flight`, so it is not retried this run.
     fn claimNext(self: *SharedPoolState) !?[]u8 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        return self.queue.claimNext(&self.store.ledger, self.options.project_filter);
+        for (0..limits.max_tickets) |_| {
+            const id = (try self.queue.claimNext(&self.store.ledger, self.options.project_filter)) orelse return null;
+            if (try leases.tryAcquire(self.store, id, self.owner, leases.default_ttl_s)) return id;
+            self.gpa.free(id);
+        }
+        return null;
+    }
+
+    fn releaseLease(self: *SharedPoolState, ticket_id: []const u8) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        leases.release(self.store, ticket_id, self.owner) catch {};
     }
 };
 
@@ -94,6 +111,7 @@ pub fn runParallelPool(
         .store = store,
         .queue = queue,
         .options = bounded_opts,
+        .owner = try leases.newOwnerId(store.gpa, store.io),
     };
     defer shared.deinit();
 
@@ -146,6 +164,7 @@ fn workerLoop(shared: *SharedPoolState, worker_id: usize) void {
     for (0..limits.max_tickets) |_| {
         const ticket_id = (shared.claimNext() catch return) orelse break;
         defer shared.gpa.free(ticket_id);
+        defer shared.releaseLease(ticket_id);
         // Claimed tickets stay in `in_flight` for the whole pool run: a ticket that errors or
         // stays runnable is retried next cycle, never re-claimed in a hot loop up to max_tickets.
 
@@ -166,6 +185,8 @@ fn workerLoop(shared: *SharedPoolState, worker_id: usize) void {
                 break;
             };
             shared.steps_executed += 1;
+            // Renew: a long ticket must not lose its lease between steps.
+            _ = leases.tryAcquire(shared.store, ticket_id, shared.owner, leases.default_ttl_s) catch {};
             appendLog(
                 shared,
                 "[worker-{d}] {s}: {s} -> {s} ({s})\n",

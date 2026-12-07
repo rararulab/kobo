@@ -297,10 +297,12 @@ const MUTATION_PATHS = new Set([
   "/api/v1/loop/trigger",
 ]);
 
-/** Comments are attributed to the signed-in GitHub user; the client cannot choose the actor. */
+const ACTOR_PATHS = new Set(["/api/v1/tickets/comment", "/api/v1/intake"]);
+
+/** Comments and planner requests are attributed to the signed-in GitHub user, never the client. */
 async function mutationBody(request: Request, pathname: string, login: string): Promise<string> {
   const raw = await request.text();
-  if (pathname !== "/api/v1/tickets/comment") return raw;
+  if (!ACTOR_PATHS.has(pathname)) return raw;
   try {
     return JSON.stringify({ ...(JSON.parse(raw) as object), actor: login });
   } catch {

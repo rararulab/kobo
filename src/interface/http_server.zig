@@ -9,7 +9,7 @@ const store_mod = @import("../runtime/store.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
 const telemetry = @import("../runtime/telemetry.zig");
 const driver = @import("../runtime/driver.zig");
-const inbox = @import("../runtime/inbox.zig");
+const platform_ops = @import("../runtime/platform_ops.zig");
 
 pub const RouteResponse = struct {
     status: http.Status,
@@ -229,28 +229,32 @@ fn handleNodes(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteRespons
 }
 
 fn handleIntake(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
-    return enqueueAndKick(s, gpa, .intake, body);
+    const job = platform_ops.enqueueIntake(s, body) catch {
+        return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid intake request\"}\n");
+    };
+    _ = kickLoop(s, gpa);
+    const resp = try std.fmt.allocPrint(gpa, "{{\"queued\":true,\"job_id\":{d}}}\n", .{job});
+    return .{ .status = .accepted, .content_type = "application/json", .body = resp };
 }
 
 fn handleCreateTicket(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
-    return enqueueAndKick(s, gpa, .create_ticket, body);
+    return applyOp(s, gpa, .create_ticket, body, .created);
 }
 
 fn handleComment(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
-    return enqueueAndKick(s, gpa, .comment, body);
+    return applyOp(s, gpa, .comment, body, .ok);
 }
 
-/// Mutations go through the inbox, never straight to the ledger: a running loop holds its own copy
-/// and would overwrite it on its next save. The loop applies the command and is kicked right away.
-fn enqueueAndKick(s: *store_mod.Store, gpa: Allocator, op: inbox.Op, body: []const u8) !RouteResponse {
-    if (body.len == 0 or !inbox.validate(gpa, op, body)) {
-        return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid request json\"}\n");
-    }
-    const name = try inbox.enqueue(gpa, s.io, s.state_dir, op, body);
-    defer gpa.free(name);
-    const kicked = kickLoop(s, gpa);
-    const resp = try std.fmt.allocPrint(gpa, "{{\"queued\":true,\"op\":\"{s}\",\"id\":\"{s}\",\"loop_kicked\":{s}}}\n", .{ @tagName(op), name, if (kicked) "true" else "false" });
-    return .{ .status = .accepted, .content_type = "application/json", .body = resp };
+/// Writes straight to the store (versioned, field-merged saves make that safe next to a running
+/// worker) and kicks a loop so new or unblocked work starts now.
+fn applyOp(s: *store_mod.Store, gpa: Allocator, op: platform_ops.Op, body: []const u8, ok: http.Status) !RouteResponse {
+    const id = platform_ops.apply(s, op, body) catch |err| {
+        const msg = try std.fmt.allocPrint(gpa, "{{\"error\":\"{s}\"}}\n", .{@errorName(err)});
+        return .{ .status = .bad_request, .content_type = "application/json", .body = msg };
+    };
+    const resp = try std.fmt.allocPrint(gpa, "{{\"ok\":true,\"op\":\"{s}\",\"id\":\"{s}\"}}\n", .{ @tagName(op), id });
+    _ = kickLoop(s, gpa);
+    return .{ .status = ok, .content_type = "application/json", .body = resp };
 }
 
 fn handleOpsAlert(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
@@ -276,7 +280,7 @@ fn handleOpsAlert(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteR
 }
 
 fn handleGateResolve(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
-    return enqueueAndKick(s, gpa, .resolve_gate, body);
+    return applyOp(s, gpa, .resolve_gate, body, .ok);
 }
 
 fn handleLoopTrigger(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
@@ -290,7 +294,7 @@ fn handleLoopTrigger(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteR
 }
 
 /// Starts one background cycle; the wrapper's loop.lock makes this a no-op while a cycle runs
-/// (that cycle's successor drains the inbox within one launchd interval).
+/// (its successor picks the work up within one launchd interval).
 fn kickLoop(s: *store_mod.Store, gpa: Allocator) bool {
     limits.assert(s.state_dir.len > 0);
     if (builtin.is_test) return false;

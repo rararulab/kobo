@@ -200,6 +200,27 @@ export interface TelemetrySnapshot {
   active_runs: ActiveRunRecord[];
   runs: RunRecord[];
   receipts: ReceiptSummary[];
+  /** Unexpired worker leases: which worker owns which ticket, until when (unix s). */
+  leases: TicketLease[];
+  /** Newest planner requests ("Ask Planner"), pending until an agent runs them. */
+  intake_jobs: IntakeJob[];
+}
+
+export interface TicketLease {
+  ticket_id: string;
+  owner: string;
+  expires_at: number;
+}
+
+export interface IntakeJob {
+  id: number;
+  project_id: string;
+  requirement: string;
+  actor: string;
+  status: "pending" | "done" | "failed";
+  /** Comma-separated created ticket ids when done, error name when failed. */
+  result: string;
+  created_at: number;
 }
 
 export interface CreateTicketInput {
@@ -217,12 +238,17 @@ export interface CommentInput {
   body: string;
 }
 
-/** Mutations are queued; the factory loop applies them (and is kicked right away). */
-export interface QueuedResponse {
-  queued: boolean;
+/** A console mutation, already written to the ledger. `id` is the ticket or gate it touched. */
+export interface MutationResponse {
+  ok: boolean;
   op: string;
   id: string;
-  loop_kicked: boolean;
+}
+
+/** Planner intake runs an agent, so it is recorded as a job the loop executes. */
+export interface IntakeQueuedResponse {
+  queued: boolean;
+  job_id: number;
 }
 
 export interface IntakeInput {
