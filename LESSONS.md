@@ -49,7 +49,7 @@ Inspired by `yetone/magpie`'s autonomous engineering loop: Meta-Factory code is 
 ### 9. Monolithic JSON state files break under concurrent daemon + API server processes
 - **Why**: Storing all projects, tickets, runs, and events in one `ledger.state.json` and serving them via one unpaginated `/api/v1/telemetry` blob causes multi-process read-modify-write contention between `kobo loop` and `kobo serve` and degrades observability as history grows.
 - **Rule**: Keep `src/core/` and `src/engine/` 100% Sans-I/O, but back `src/runtime/store.zig` with concurrent ACID storage (SQLite WAL) and expose normalized, paginated REST/SSE endpoints (`/api/v1/tickets`, `/api/v1/tickets/:id`, `/api/v1/runs/:id`, `/api/v1/stream`).
-- **Seen**: 1× (Tracked in Issue #5).
+- **Seen**: 1× (Tracked in Issue #5; SQLite WAL store landed, paginated endpoints still open).
 
 ### 10. Unattended daemons require single-instance locks, pre-loop `git pull`, and SHA-pinned self-upgrade dedup
 - **Why**: Without a `loop.lock` directory lock, a slow cycle (>300s) overlapped with the next `launchd` tick and spawned duplicate `kobo.live` workers; without pre-loop `git pull --ff-only origin main`, sandboxes branched off stale commits; without passing `HEAD` SHA to `self-upgrade`, idle ticks rebuilt `kobo.live` every 5 minutes.

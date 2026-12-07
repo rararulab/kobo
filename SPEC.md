@@ -27,7 +27,7 @@ queued -> researching -> implementing -> verifying -> reviewing -> holdout -> re
 ## 3. Core Subsystems
 
 1. **Durable Event-Sourced Ledger (`src/ledger.zig`)**:
-   - Persists append-only audit events (`ledger.events.jsonl`) and atomic snapshots (`ledger.state.json`) under `.factory/`.
+   - Persists the ledger in SQLite (`.factory/kobo.db`, WAL): one table per entity (`id` + JSON `doc` + generated query columns such as `tickets.stage`), `meta` counters, and an append-only `events` table. Each save is one transaction that writes only the rows this process changed, so `kobo loop` and `kobo serve` never clobber each other's rows. Legacy `ledger.state.json`/`ledger.events.jsonl` are imported once and kept as `*.migrated`. `kobo db stats|backup <dest>` inspect and snapshot it online.
    - Tracks `Projects`, `Tickets`, `ResearchRecords`, `KnowledgeEntries`, `ReleaseReceipts`, `Incidents`, and `HumanGates`.
 2. **Two-Layer Unified Agent Gateway & Worktree Isolation (`src/gateway.zig`, `src/worktree.zig`, `src/runner.zig`)**:
    - **Above coding agents**: Role-based Routing Groups (`implement`, `review`, `research`, `sre`) dispatch tasks across heterogeneous CLIs (`agy` primary, `gemini`/`codex`/`claude`/`goose` failover) with automatic 429/quota detection, cooldown tracking, and `gateway.usage.jsonl` logging.

@@ -23,6 +23,7 @@ pub const engine = struct {
 };
 
 pub const runtime = struct {
+    pub const db = @import("runtime/db.zig");
     pub const store = @import("runtime/store.zig");
     pub const runner = @import("runtime/runner.zig");
     pub const worktree = @import("runtime/worktree.zig");
@@ -64,6 +65,7 @@ test {
     _ = engine.scheduler;
     _ = engine.self_upgrade;
     _ = engine.templates;
+    _ = runtime.db;
     _ = runtime.store;
     _ = runtime.runner;
     _ = runtime.worktree;

@@ -22,8 +22,12 @@ fi
 echo "[holdout] 2. Run live self-bootstrap against isolated ledger"
 "$BIN" --state-dir "$WORK_DIR/state" bootstrap > "$WORK_DIR/bootstrap.log"
 grep -q "Self-Bootstrap COMPLETE" "$WORK_DIR/bootstrap.log"
-test -f "$WORK_DIR/state/ledger.state.json"
-test -f "$WORK_DIR/state/ledger.events.jsonl"
+test -f "$WORK_DIR/state/kobo.db"
+"$BIN" --state-dir "$WORK_DIR/state" db stats > "$WORK_DIR/db-stats.txt"
+grep -Eq 'tickets=[1-9]' "$WORK_DIR/db-stats.txt"
+grep -Eq 'events=[1-9]' "$WORK_DIR/db-stats.txt"
+"$BIN" --state-dir "$WORK_DIR/state" db backup "$WORK_DIR/backup.db" > /dev/null
+test -s "$WORK_DIR/backup.db"
 
 echo "[holdout] 3. Verify CLI status & Human Gate resolution"
 "$BIN" --state-dir "$WORK_DIR/state" status --json > "$WORK_DIR/status.json"
