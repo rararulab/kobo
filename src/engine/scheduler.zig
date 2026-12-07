@@ -30,7 +30,7 @@ pub const ScheduleQueue = struct {
     pub fn claimNext(self: *ScheduleQueue, l: *ledger_mod.Ledger, project_filter: ?[]const u8) !?[]u8 {
         var best: ?*model.Ticket = null;
         for (l.tickets.items) |*t| {
-            if (!self.isClaimable(t, project_filter)) continue;
+            if (!self.isClaimable(l, t, project_filter)) continue;
             if (self.in_flight.contains(t.id)) continue;
             if (best == null or t.priority < best.?.priority) best = t;
         }
@@ -39,17 +39,17 @@ pub const ScheduleQueue = struct {
         return try self.gpa.dupe(u8, b.id);
     }
 
-    pub fn isClaimable(self: *const ScheduleQueue, t: *const model.Ticket, project_filter: ?[]const u8) bool {
+    pub fn isClaimable(self: *const ScheduleQueue, l: *const ledger_mod.Ledger, t: *const model.Ticket, project_filter: ?[]const u8) bool {
         if (!t.stage.isRunnable()) return false;
         if (self.skip_stages.contains(t.stage)) return false;
         if (project_filter) |pf| if (!std.mem.eql(u8, t.project_id, pf)) return false;
-        return true;
+        return depsSatisfied(l, t);
     }
 
     pub fn countClaimable(self: *const ScheduleQueue, l: *const ledger_mod.Ledger, project_filter: ?[]const u8) usize {
         var n: usize = 0;
         for (l.tickets.items) |*t| {
-            if (self.isClaimable(t, project_filter)) n += 1;
+            if (self.isClaimable(l, t, project_filter)) n += 1;
         }
         return n;
     }
@@ -70,6 +70,17 @@ pub const ScheduleQueue = struct {
         self.active_verify_slots -= 1;
     }
 };
+
+/// A dependency blocks until it is `.live`. A failed/cancelled dependency keeps blocking: a human
+/// re-plans or removes it. An unknown id (deleted, typo) does not block, so bad data cannot deadlock.
+pub fn depsSatisfied(l: *const ledger_mod.Ledger, t: *const model.Ticket) bool {
+    limits.assert(t.blocked_by.len <= limits.max_ticket_deps);
+    for (t.blocked_by) |dep_id| {
+        const dep = l.findTicketConst(dep_id) orelse continue;
+        if (dep.stage != .live) return false;
+    }
+    return true;
+}
 
 pub fn countRunnable(l: *const ledger_mod.Ledger, project_filter: ?[]const u8) usize {
     var n: usize = 0;
@@ -133,4 +144,27 @@ test "Sans-I/O ScheduleQueue leaves tickets alone when their stage's agent group
     defer gpa.free(only);
     try std.testing.expectEqualStrings("P1-T2", only);
     try std.testing.expect((try q.claimNext(&l, null)) == null);
+}
+
+test "Sans-I/O ScheduleQueue holds a ticket until every dependency is live" {
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "P1", .name = "P1", .repo_path = "." });
+    _ = try l.createTicket("P1", "Schema", "S", .feature, 2, null);
+    _ = try l.createTicket("P1", "API", "A", .feature, 0, null);
+    try l.setBlockedBy("P1-T2", &.{ "P1-T1", "P1-T404" });
+
+    var q = ScheduleQueue.init(gpa, 1);
+    defer q.deinit();
+    // T2 has higher priority but waits on T1; the unknown T404 never blocks.
+    const first = (try q.claimNext(&l, null)).?;
+    defer gpa.free(first);
+    try std.testing.expectEqualStrings("P1-T1", first);
+    try std.testing.expect((try q.claimNext(&l, null)) == null);
+
+    l.findTicket("P1-T1").?.stage = .live;
+    const second = (try q.claimNext(&l, null)).?;
+    defer gpa.free(second);
+    try std.testing.expectEqualStrings("P1-T2", second);
 }

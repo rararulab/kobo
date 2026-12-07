@@ -2,6 +2,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
+const limits = @import("../core/limits.zig");
 
 /// 100% Sans-I/O Requirement Decomposer & Hidden Holdout Plan Builder.
 /// ZERO `std.Io`, ZERO agent CLI invocations, ZERO file writes.
@@ -12,6 +13,8 @@ pub const PlannedTicket = struct {
     priority: u8 = 2,
     budget_cents: u64 = 300,
     acceptance_script: []const u8 = "",
+    /// 0-based indices of EARLIER tickets in the same plan that must ship first.
+    depends_on: []const u32 = &.{},
 };
 
 pub const DecompositionPlan = struct {
@@ -41,14 +44,15 @@ pub const AppliedPlan = struct {
 pub fn buildPlannerPrompt(gpa: Allocator, proj: *const model.Project, requirement: []const u8) ![]u8 {
     return std.fmt.allocPrint(gpa,
         \\You are the Kobo Planner & QA Architect for project "{s}" ({s}).
-        \\Read SPEC.md, INVARIANTS.md, and AGENTS.md and decompose the requirement into 1 to 3 small, independent, verifiable tickets. Do NOT edit any files.
+        \\Read SPEC.md, INVARIANTS.md, and AGENTS.md and decompose the requirement into 1 to 5 small, verifiable tickets. Do NOT edit any files.
+        \\Tickets run in parallel unless ordered: give a ticket `depends_on` (0-based indices of earlier tickets) only when it truly needs their code merged first; leave independent tickets with `[]`.
         \\For each ticket, also write a concise POSIX `sh` black-box `acceptance_script` that verifies real behavior (it will be stored OUTSIDE the repo as a hidden Holdout scenario, invisible to the implementing agent).
         \\
         \\Requirement:
         \\{s}
         \\
         \\Respond with ONLY raw JSON:
-        \\{{"rationale":"...","tickets":[{{"title":"...","brief":"...","kind":"feature|bug|research|maintenance","priority":1,"budget_cents":300,"acceptance_script":"test -f ..."}}]}}
+        \\{{"rationale":"...","tickets":[{{"title":"...","brief":"...","kind":"feature|bug|research|maintenance","priority":1,"budget_cents":300,"acceptance_script":"test -f ...","depends_on":[]}}]}}
         \\
     , .{ proj.id, proj.name, requirement });
 }
@@ -77,11 +81,12 @@ pub fn applyDecomposition(
         const t = try l.createTicket(project_id, requirement, requirement, .feature, 1, null);
         try created.append(l.gpa, t.id);
     } else {
-        for (parsed.value.tickets) |pt| {
+        for (parsed.value.tickets, 0..) |pt, i| {
             const kind = model.ticketKindFromString(pt.kind) orelse .feature;
             const brief = if (pt.brief.len > 0) pt.brief else pt.title;
             const t = try l.createTicket(project_id, pt.title, brief, kind, @min(@as(u8, 3), pt.priority), if (pt.budget_cents > 0) pt.budget_cents else null);
             try created.append(l.gpa, t.id);
+            try applyPlannedDeps(l, t.id, pt.depends_on, created.items[0..i]);
             const trimmed = std.mem.trim(u8, pt.acceptance_script, " \t\r\n");
             if (trimmed.len > 0) {
                 try holdouts.append(l.gpa, .{ .ticket_id = t.id, .script_body = try l.gpa.dupe(u8, trimmed) });
@@ -94,6 +99,18 @@ pub fn applyDecomposition(
     try l.appendEvent("planner.decomposed", winner_profile, project_id, project_id, rationale);
 
     return .{ .project_id = proj.id, .rationale = rationale, .created_ticket_ids = created, .holdouts = holdouts };
+}
+
+/// Only backward references survive, so a model-written plan cannot form a cycle.
+fn applyPlannedDeps(l: *ledger_mod.Ledger, ticket_id: []const u8, depends_on: []const u32, earlier: []const []const u8) !void {
+    var buf: [limits.max_ticket_deps][]const u8 = undefined;
+    var n: usize = 0;
+    for (depends_on) |idx| {
+        if (idx >= earlier.len or n == buf.len) continue;
+        buf[n] = earlier[idx];
+        n += 1;
+    }
+    if (n > 0) try l.setBlockedBy(ticket_id, buf[0..n]);
 }
 
 pub fn extractJsonObject(text: []const u8) ?[]const u8 {
@@ -120,7 +137,7 @@ test "Sans-I/O planner extracts fenced JSON and emits hidden holdout specs witho
         \\```json
         \\{"rationale":"Split into two tickets","tickets":[
         \\  {"title":"Complete SPEC","brief":"Docs","kind":"maintenance","priority":1,"budget_cents":200,"acceptance_script":"test -f SPEC.md"},
-        \\  {"title":"Add Auth","brief":"Bearer","kind":"feature","priority":1,"budget_cents":300,"acceptance_script":"grep -q token src/main.zig"}
+        \\  {"title":"Add Auth","brief":"Bearer","kind":"feature","priority":1,"budget_cents":300,"acceptance_script":"grep -q token src/main.zig","depends_on":[0,1,7]}
         \\]}
         \\```
     ;
@@ -128,4 +145,9 @@ test "Sans-I/O planner extracts fenced JSON and emits hidden holdout specs witho
     defer res.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 2), res.created_ticket_ids.items.len);
     try std.testing.expectEqual(@as(usize, 2), res.holdouts.items.len);
+    // Self (1) and out-of-range (7) references are dropped; only the earlier ticket remains.
+    const deps = l.findTicket(res.created_ticket_ids.items[1]).?.blocked_by;
+    try std.testing.expectEqual(@as(usize, 1), deps.len);
+    try std.testing.expectEqualStrings(res.created_ticket_ids.items[0], deps[0]);
+    try std.testing.expectEqual(@as(usize, 0), l.findTicket(res.created_ticket_ids.items[0]).?.blocked_by.len);
 }

@@ -67,7 +67,7 @@ pub fn runParallelPool(
     if (runnable_count == 0) {
         const starved = scheduler.countRunnable(&store.ledger, opts.project_filter);
         if (starved > 0) {
-            try out.print("All agents cooling down (quota/auth); {d} ticket(s) wait for the next cycle.\n", .{starved});
+            try out.print("{d} runnable ticket(s) wait on cooling-down agents (quota/auth) or unfinished dependencies.\n", .{starved});
         } else try out.writeAll("No runnable tickets.\n");
         return .{
             .workers_spawned = 0,
@@ -555,5 +555,5 @@ test "runtime pool claims an erroring ticket once per run instead of hot-looping
     defer out2.deinit();
     const again = try runParallelPool(&store, .{ .project_filter = "ONCE", .concurrency = 2 }, &out2.writer);
     try std.testing.expectEqual(@as(usize, 0), again.tickets_processed);
-    try std.testing.expect(std.mem.indexOf(u8, out2.written(), "All agents cooling down") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out2.written(), "cooling-down agents") != null);
 }
