@@ -97,7 +97,7 @@ pub fn buildTelemetryJsonAlloc(store: *store_mod.Store, node_name: []const u8) !
     const gpa = store.gpa;
     store.syncClock();
 
-    const ledger_json = try store.ledger.serializeJsonAlloc(gpa);
+    const ledger_json = try store.ledger.serializeTelemetryJsonAlloc(gpa, 20);
     defer gpa.free(ledger_json);
 
     var gw = try gateway_mod.Gateway.init(gpa, store.io, store.state_dir);
@@ -206,7 +206,7 @@ pub fn pushTelemetry(store: *store_mod.Store, endpoint_base: []const u8, bearer_
 
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
-    // ponytail: ~700KB payload over a slow uplink takes ~17s; slim the payload if pushes grow further.
+    // ponytail: payload was ~600KB (17s uplink) until history was trimmed to 20 records; page runs/receipts next if it grows.
     try argv.appendSlice(gpa, &.{ "curl", "-sf", "--max-time", "60", "-X", "POST", "-H", "Content-Type: application/json" });
     var auth_hdr: ?[]u8 = null;
     defer if (auth_hdr) |h| gpa.free(h);
