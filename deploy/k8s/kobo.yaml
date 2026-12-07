@@ -80,8 +80,11 @@ spec:
         # http2 (TCP), because QUIC to the edge times out behind the node's fake-ip proxy (LESSONS #18).
         - name: cloudflared
           image: cloudflare/cloudflared:latest
-          args: [tunnel, --no-autoupdate, --protocol, http2, run]
+          args: [tunnel, --no-autoupdate, --protocol, http2, --metrics, "0.0.0.0:2000", run]
           env: [{ name: TUNNEL_TOKEN, valueFrom: { secretKeyRef: { name: kobo-tunnel, key: token } } }]
+          # /ready is 200 only with a live edge connection: kubelet restarts a stuck tunnel (the
+          # 2026-12-07 outage was a connected-looking process with no edge connection).
+          livenessProbe: { httpGet: { path: /ready, port: 2000 }, initialDelaySeconds: 60, periodSeconds: 30, failureThreshold: 4 }
           resources: { requests: { cpu: 20m, memory: 64Mi }, limits: { memory: 256Mi } }
       volumes: [{ name: work, persistentVolumeClaim: { claimName: kobo-work } }]
 ---
