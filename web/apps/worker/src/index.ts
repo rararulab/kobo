@@ -289,7 +289,31 @@ async function handleTelemetryGet(request: Request, env: Env): Promise<Response>
   );
 }
 
-async function proxyMutation(request: Request, env: Env, pathname: string): Promise<Response> {
+const MUTATION_PATHS = new Set([
+  "/api/v1/intake",
+  "/api/v1/tickets",
+  "/api/v1/tickets/comment",
+  "/api/v1/gates/resolve",
+  "/api/v1/loop/trigger",
+]);
+
+/** Comments are attributed to the signed-in GitHub user; the client cannot choose the actor. */
+async function mutationBody(request: Request, pathname: string, login: string): Promise<string> {
+  const raw = await request.text();
+  if (pathname !== "/api/v1/tickets/comment") return raw;
+  try {
+    return JSON.stringify({ ...(JSON.parse(raw) as object), actor: login });
+  } catch {
+    return raw;
+  }
+}
+
+async function proxyMutation(
+  request: Request,
+  env: Env,
+  pathname: string,
+  login: string,
+): Promise<Response> {
   if (!env.KOBO_UPSTREAM_URL) {
     return json(
       {
@@ -302,7 +326,8 @@ async function proxyMutation(request: Request, env: Env, pathname: string): Prom
   const upstream = `${env.KOBO_UPSTREAM_URL.replace(/\/$/, "")}${pathname}`;
   const headers = new Headers({ "content-type": "application/json" });
   if (env.KOBO_UPSTREAM_TOKEN) headers.set("authorization", `Bearer ${env.KOBO_UPSTREAM_TOKEN}`);
-  const res = await fetch(upstream, { method: "POST", headers, body: request.body });
+  const body = await mutationBody(request, pathname, login);
+  const res = await fetch(upstream, { method: "POST", headers, body });
   return new Response(res.body, {
     status: res.status,
     headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
@@ -349,14 +374,8 @@ export default {
         if (request.method === "GET" && path === "/api/v1/telemetry") {
           return await handleTelemetryGet(request, env);
         }
-        if (
-          request.method === "POST" &&
-          (path === "/api/v1/intake" ||
-            path === "/api/v1/tickets" ||
-            path === "/api/v1/gates/resolve" ||
-            path === "/api/v1/loop/trigger")
-        ) {
-          return await proxyMutation(request, env, path);
+        if (request.method === "POST" && MUTATION_PATHS.has(path)) {
+          return await proxyMutation(request, env, path, user.login);
         }
         return json({ error: "not found" }, 404);
       }

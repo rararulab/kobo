@@ -16,6 +16,7 @@ const telemetry_mod = @import("../runtime/telemetry.zig");
 const driver = @import("../runtime/driver.zig");
 const lifecycle = @import("../runtime/lifecycle.zig");
 const runner = @import("../runtime/runner.zig");
+const inbox_mod = @import("../runtime/inbox.zig");
 const pool = @import("../runtime/pool.zig");
 const http_server = @import("http_server.zig");
 const mcp = @import("mcp.zig");
@@ -235,6 +236,8 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
     for (0..max_cycles) |cycle| {
         try ctx.out.print("=== Kobo Autonomous Loop [cycle {d}/{d}] ===\n", .{ cycle + 1, max_cycles });
         var main_ci_red = false;
+        const ib = try inbox_mod.drain(ctx.store);
+        if (ib.applied + ib.failed + ib.deferred > 0) try ctx.out.print("  inbox: applied={d} failed={d} deferred={d}\n", .{ ib.applied, ib.failed, ib.deferred });
         if (argv.has("--ci-sync")) {
             const ci = try lifecycle.syncGitHubCi(ctx.store, argv.strOr("--project", "META"), argv.str("--repo"), null);
             main_ci_red = ci.main_ci_red;

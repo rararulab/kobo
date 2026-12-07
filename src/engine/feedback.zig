@@ -85,6 +85,15 @@ pub fn applyComments(l: *ledger_mod.Ledger, ticket_id: []const u8, raw_json: []c
     return sum;
 }
 
+/// A comment typed on the Kobo platform. The platform already authenticates its users (GitHub OAuth
+/// allowlist), so there is no association check; commands apply immediately, with no history replay.
+pub fn applyPlatformComment(l: *ledger_mod.Ledger, ticket_id: []const u8, actor: []const u8, body: []const u8) !void {
+    if (l.findTicket(ticket_id) == null) return error.TicketNotFound;
+    const p = parseCommand(body);
+    if (p.cmd == .note) return appendFeedback(l, ticket_id, actor, p.arg);
+    if (!try applyCommand(l, ticket_id, p, actor)) return error.CommandNotApplicable;
+}
+
 fn isBotComment(body: []const u8) bool {
     return std.mem.indexOf(u8, body, bot_marker) != null or std.mem.startsWith(u8, body, legacy_bot_prefix);
 }
@@ -99,7 +108,7 @@ fn pendingGateFor(l: *ledger_mod.Ledger, ticket_id: []const u8) ?*model.HumanGat
 /// Returns true when the command changed the ledger.
 fn applyCommand(l: *ledger_mod.Ledger, ticket_id: []const u8, p: Parsed, login: []const u8) !bool {
     const t = l.findTicket(ticket_id) orelse return false;
-    const note = try l.fmtStr("via GitHub @{s}: {s}", .{ login, p.arg });
+    const note = try l.fmtStr("by @{s}: {s}", .{ login, p.arg });
     switch (p.cmd) {
         .approve => {
             const g = pendingGateFor(l, ticket_id) orelse return false;

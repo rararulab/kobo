@@ -45,6 +45,11 @@ export interface Ticket {
   verified_sha: string;
   reviewed_sha: string;
   holdout_sha: string;
+  /** Ticket ids that must be live before this one starts. */
+  blocked_by?: string[];
+  /** Human comments (platform or GitHub) carried into the next implement prompt. */
+  human_feedback?: string;
+  next_step?: string;
 }
 
 export interface HumanGate {
@@ -203,6 +208,21 @@ export interface CreateTicketInput {
   brief: string;
   kind: TicketKind;
   priority: number;
+  blocked_by?: string[];
+}
+
+export interface CommentInput {
+  ticket_id: string;
+  /** Plain feedback, or a command: /approve [cents], /reject, /hold, /rework <note>. */
+  body: string;
+}
+
+/** Mutations are queued; the factory loop applies them (and is kicked right away). */
+export interface QueuedResponse {
+  queued: boolean;
+  op: string;
+  id: string;
+  loop_kicked: boolean;
 }
 
 export interface IntakeInput {

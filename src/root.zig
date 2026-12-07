@@ -38,6 +38,7 @@ pub const runtime = struct {
     pub const self_upgrade_io = @import("runtime/self_upgrade_io.zig");
     pub const lifecycle = @import("runtime/lifecycle.zig");
     pub const pool = @import("runtime/pool.zig");
+    pub const inbox = @import("runtime/inbox.zig");
 };
 
 pub const interface = struct {
@@ -78,6 +79,7 @@ test {
     _ = runtime.self_upgrade_io;
     _ = runtime.lifecycle;
     _ = runtime.pool;
+    _ = runtime.inbox;
     _ = interface.args;
     _ = interface.cli;
     _ = interface.http_server;

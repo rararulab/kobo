@@ -4,6 +4,7 @@ import { AgentAvatar, KindPill, PriorityBars, StageIcon } from "@/components/sta
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import type { KoboClient } from "@kobo/sdk";
 import {
   type ActiveRunRecord,
   type LedgerEvent,
@@ -36,6 +37,8 @@ import {
 import { useState } from "react";
 
 interface TicketDetailProps {
+  client: KoboClient;
+  onNotify: (msg: string) => void;
   ticket: Ticket;
   runs: ParsedRunRecord[];
   activeRuns: ActiveRunRecord[];
@@ -174,6 +177,8 @@ export function TicketDetail({
   onBack,
   onTriggerLoop,
   onCopied,
+  client,
+  onNotify,
 }: TicketDetailProps) {
   const stepIdx = PIPELINE_STEPS.indexOf(ticket.stage);
   const pinned = isShaPinned(ticket);
@@ -243,6 +248,8 @@ export function TicketDetail({
                 <MarkdownContent content={ticket.brief || "No detailed brief provided."} />
               </div>
             </section>
+
+            <FeedbackSection ticket={ticket} client={client} onNotify={onNotify} />
 
             {ticketActiveRuns.length > 0 ? (
               <section aria-label="Live running agent">
@@ -479,5 +486,68 @@ export function TicketDetail({
         </aside>
       </div>
     </div>
+  );
+}
+
+function FeedbackSection({
+  ticket,
+  client,
+  onNotify,
+}: {
+  ticket: Ticket;
+  client: KoboClient;
+  onNotify: (msg: string) => void;
+}) {
+  const [body, setBody] = useState("");
+  const [sending, setSending] = useState(false);
+  const deps = ticket.blocked_by ?? [];
+
+  async function send() {
+    const text = body.trim();
+    if (!text) return;
+    setSending(true);
+    try {
+      await client.commentTicket({ ticket_id: ticket.id, body: text });
+      setBody("");
+      onNotify(`Sent to ${ticket.id}; the loop applies it now`);
+    } catch (err) {
+      onNotify(`Send failed: ${err instanceof Error ? err.message : "error"}`);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <section aria-label="Feedback" className="flex flex-col gap-2">
+      <h2 className="text-micro font-medium uppercase tracking-wider text-faint-foreground">
+        Feedback
+      </h2>
+      {deps.length > 0 ? (
+        <p className="text-xs text-muted-foreground">
+          Waits for: <span className="font-mono">{deps.join(", ")}</span>
+        </p>
+      ) : null}
+      {ticket.human_feedback ? (
+        <div className="rounded-lg border-[0.5px] border-surface-border bg-surface/60 px-4 py-3">
+          <MarkdownContent content={ticket.human_feedback} />
+        </div>
+      ) : null}
+      <textarea
+        aria-label="Comment"
+        value={body}
+        onChange={(e) => setBody(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void send();
+        }}
+        rows={3}
+        placeholder="Feedback for the agent, or /approve [cents] · /reject · /hold · /rework <note>  (⌘↵ to send)"
+        className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-xs"
+      />
+      <div>
+        <Button size="sm" onClick={() => void send()} disabled={sending || !body.trim()}>
+          {sending ? "Sending…" : "Send"}
+        </Button>
+      </div>
+    </section>
   );
 }
