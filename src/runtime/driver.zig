@@ -140,13 +140,12 @@ fn execResearchStep(store: *store_mod.Store, r: anytype, hooks: StepHooks) !blue
         .adr_dir = hooks.adr_dir,
         .cost_cents = hooks.step_cost_cents,
     });
-    const res = try blueprint.applyStepOutcome(&store.ledger, r.ticket_id, .{ .research = .{
+    const res = try applyAndSave(store, r.ticket_id, .{ .research = .{
         .record_id = out.record_id,
         .poc_passed = out.poc_passed,
         .adr_path = out.adr_path,
         .decision = out.decision,
     } });
-    try store.save();
     return res;
 }
 
@@ -179,14 +178,13 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
         const p = store.ledger.findProjectConst(t.project_id) orelse break :blk false;
         break :blk blueprint.isSoftBudgetExceeded(t, p);
     };
-    const res = try blueprint.applyStepOutcome(&store.ledger, tid, .{ .implement = .{
+    const res = try applyAndSave(store, tid, .{ .implement = .{
         .passed = outcome.passed,
         .candidate_sha = sha,
         .exit_code = outcome.exit_code,
         .receipt_path = outcome.receipt_path,
         .cost_cents = hooks.step_cost_cents,
     } });
-    try store.save();
 
     if (!was_over) {
         if (store.ledger.findTicket(tid)) |t| {
@@ -238,12 +236,11 @@ fn execVerifyStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []c
     };
     defer outcome.deinit(store.gpa);
 
-    const res = try blueprint.applyStepOutcome(&store.ledger, tid, .{ .verify = .{
+    const res = try applyAndSave(store, tid, .{ .verify = .{
         .passed = outcome.passed,
         .exit_code = outcome.exit_code,
         .receipt_path = outcome.receipt_path,
     } });
-    try store.save();
     return res;
 }
 
@@ -272,14 +269,13 @@ fn execReviewStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []c
     };
     defer if (outcome) |*o| o.deinit(store.gpa);
 
-    const res = try blueprint.applyStepOutcome(&store.ledger, tid, .{ .review = .{
+    const res = try applyAndSave(store, tid, .{ .review = .{
         .passed = if (outcome) |o| o.passed else false,
         .tamper_violation = tamper_msg,
         .exit_code = if (outcome) |o| o.exit_code else 1,
         .receipt_path = if (outcome) |o| o.receipt_path else "",
         .cost_cents = hooks.step_cost_cents,
     } });
-    try store.save();
     return res;
 }
 
@@ -317,8 +313,7 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
     const err_msg = if (!repo_out.passed) "Holdout scenario failed" else if (!ext_ok) ext_opt.?.summary else if (!rg_ok) rg_opt.?.summary else "";
     const receipt = if (ext_opt) |e| (if (e.receipt_path.len > 0) e.receipt_path else repo_out.receipt_path) else repo_out.receipt_path;
 
-    const res = try blueprint.applyStepOutcome(&store.ledger, tid, .{ .holdout = .{ .passed = all_ok, .failure_summary = err_msg, .receipt_path = receipt } });
-    try store.save();
+    const res = try applyAndSave(store, tid, .{ .holdout = .{ .passed = all_ok, .failure_summary = err_msg, .receipt_path = receipt } });
     return res;
 }
 
@@ -360,8 +355,7 @@ fn execReleaseStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []
     defer outcome.deinit(store.gpa);
 
     const log_tail = if (outcome.stdout.len > 3000) outcome.stdout[outcome.stdout.len - 3000 ..] else outcome.stdout;
-    const res = try blueprint.applyStepOutcome(&store.ledger, tid, .{ .release = .{ .passed = outcome.passed, .exit_code = outcome.exit_code, .failure_summary = log_tail } });
-    try store.save();
+    const res = try applyAndSave(store, tid, .{ .release = .{ .passed = outcome.passed, .exit_code = outcome.exit_code, .failure_summary = log_tail } });
     return res;
 }
 
@@ -460,6 +454,15 @@ fn runPlannerOrOverride(store: *store_mod.Store, proj: *const model.Project, req
     defer disp.deinit(store.gpa);
     if (!disp.outcome.passed) return error.PlannerAgentFailed;
     return .{ .raw = try store.gpa.dupe(u8, disp.outcome.stdout), .receipt = try store.gpa.dupe(u8, disp.outcome.receipt_path), .winner = try store.ledger.dupeStr(disp.selected_profile_id) };
+}
+
+/// Every step outcome lands here: counters are refreshed first so ids created by the outcome
+/// (gates, research, releases) never collide with ones another process just made.
+fn applyAndSave(store: *store_mod.Store, tid: []const u8, outcome: blueprint.StepOutcome) !blueprint.TickResult {
+    try store.syncCounters();
+    const res = try blueprint.applyStepOutcome(&store.ledger, tid, outcome);
+    try store.save();
+    return res;
 }
 
 fn dispatchOrShell(gpa: Allocator, io: Io, env: *const ExecEnv, hooks: StepHooks, shell_override: ?[]const u8, group: []const u8, prompt: []const u8, state_dir: []const u8, run_id: []const u8) !runner.RunOutcome {

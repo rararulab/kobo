@@ -4,7 +4,7 @@ import { AgentAvatar, KindPill, PriorityBars, StageIcon } from "@/components/sta
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { KoboClient } from "@kobo/sdk";
+import type { KoboClient, TicketLease } from "@kobo/sdk";
 import {
   type ActiveRunRecord,
   type LedgerEvent,
@@ -38,6 +38,7 @@ import { useState } from "react";
 
 interface TicketDetailProps {
   client: KoboClient;
+  lease?: TicketLease;
   onNotify: (msg: string) => void;
   ticket: Ticket;
   runs: ParsedRunRecord[];
@@ -179,6 +180,7 @@ export function TicketDetail({
   onCopied,
   client,
   onNotify,
+  lease,
 }: TicketDetailProps) {
   const stepIdx = PIPELINE_STEPS.indexOf(ticket.stage);
   const pinned = isShaPinned(ticket);
@@ -248,6 +250,13 @@ export function TicketDetail({
                 <MarkdownContent content={ticket.brief || "No detailed brief provided."} />
               </div>
             </section>
+
+            {lease ? (
+              <p className="text-xs text-muted-foreground">
+                Worker <span className="font-mono">{lease.owner}</span> holds this ticket until{" "}
+                {new Date(lease.expires_at * 1000).toLocaleTimeString()}
+              </p>
+            ) : null}
 
             <FeedbackSection ticket={ticket} client={client} onNotify={onNotify} />
 
@@ -509,7 +518,7 @@ function FeedbackSection({
     try {
       await client.commentTicket({ ticket_id: ticket.id, body: text });
       setBody("");
-      onNotify(`Sent to ${ticket.id}; the loop applies it now`);
+      onNotify(`Saved on ${ticket.id}`);
     } catch (err) {
       onNotify(`Send failed: ${err instanceof Error ? err.message : "error"}`);
     } finally {

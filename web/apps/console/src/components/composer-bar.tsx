@@ -1,16 +1,23 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { KoboClient, Project, TicketKind } from "@kobo/sdk";
+import type { IntakeJob, KoboClient, Project, TicketKind } from "@kobo/sdk";
 import { useEffect, useRef, useState } from "react";
 
 interface ComposerBarProps {
   client: KoboClient;
   projects: Project[];
+  intakeJobs: IntakeJob[];
   onClose: () => void;
   onSuccess: (message: string) => void;
 }
 
-export function ComposerBar({ client, projects, onClose, onSuccess }: ComposerBarProps) {
+export function ComposerBar({
+  client,
+  projects,
+  intakeJobs,
+  onClose,
+  onSuccess,
+}: ComposerBarProps) {
   const [mode, setMode] = useState<"ticket" | "intake">("ticket");
   const [projectId, setProjectId] = useState(projects[0]?.id ?? "META");
   const [kind, setKind] = useState<TicketKind>("feature");
@@ -34,10 +41,10 @@ export function ComposerBar({ client, projects, onClose, onSuccess }: ComposerBa
     try {
       if (mode === "intake") {
         const requirement = brief.trim() ? `${trimmed}\n\n${brief.trim()}` : trimmed;
-        await client.submitIntake({ project_id: projectId, requirement });
-        onSuccess("Requirement queued; the planner splits it into tickets on this loop run");
+        const job = await client.submitIntake({ project_id: projectId, requirement });
+        onSuccess(`Planner job #${job.job_id} queued; it runs as soon as an agent is free`);
       } else {
-        await client.createTicket({
+        const res = await client.createTicket({
           project_id: projectId,
           title: trimmed,
           brief: brief.trim() || trimmed,
@@ -45,7 +52,7 @@ export function ComposerBar({ client, projects, onClose, onSuccess }: ComposerBa
           priority,
           blocked_by: parseTicketIds(deps),
         });
-        onSuccess("Ticket queued; it appears after the loop picks it up");
+        onSuccess(`Created ${res.id}`);
       }
       setTitle("");
       setBrief("");
@@ -157,6 +164,19 @@ export function ComposerBar({ client, projects, onClose, onSuccess }: ComposerBa
         </Button>
       </div>
       {errMsg ? <p className="text-xs text-[var(--state-danger)]">{errMsg}</p> : null}
+      {mode === "intake" && intakeJobs.length > 0 ? (
+        <ul
+          aria-label="Recent planner requests"
+          className="flex flex-col gap-0.5 text-xs text-muted-foreground"
+        >
+          {intakeJobs.slice(0, 3).map((j) => (
+            <li key={j.id} className="truncate">
+              #{j.id} <span className="font-mono">{j.status}</span>
+              {j.result ? ` → ${j.result}` : ""} · {j.requirement.split("\n")[0]}
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </section>
   );
 }

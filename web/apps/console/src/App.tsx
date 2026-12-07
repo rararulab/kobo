@@ -127,6 +127,8 @@ export function App() {
   const events = data?.events ?? [];
   const usage = data?.usage ?? [];
   const activeRuns = data?.active_runs ?? [];
+  const leases = data?.leases ?? [];
+  const intakeJobs = data?.intake_jobs ?? [];
   const runs = useMemo(() => extractRuns(data), [data]);
 
   const visibleTickets = useMemo(
@@ -213,6 +215,7 @@ export function App() {
               onCopied={() => notify("Copied run output")}
               client={client}
               onNotify={notify}
+              lease={leases.find((l) => l.ticket_id === selectedTicket.id)}
             />
           ) : (
             <>
@@ -240,6 +243,7 @@ export function App() {
                 <ComposerBar
                   client={client}
                   projects={projects}
+                  intakeJobs={intakeJobs}
                   onClose={() => setComposerOpen(false)}
                   onSuccess={(msg) => {
                     notify(msg);

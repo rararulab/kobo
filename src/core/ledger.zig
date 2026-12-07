@@ -141,6 +141,19 @@ pub const Ledger = struct {
         try self.pending_events.append(self.gpa, ev);
     }
 
+    /// Serializes queued events without dropping them, so a rolled-back save keeps them.
+    pub fn pendingEventsJsonlAlloc(self: *const Ledger, gpa: Allocator) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        for (self.pending_events.items) |ev| {
+            const line = try std.json.Stringify.valueAlloc(gpa, ev, .{});
+            defer gpa.free(line);
+            try out.appendSlice(gpa, line);
+            try out.append(gpa, '\n');
+        }
+        return out.toOwnedSlice(gpa);
+    }
+
     pub fn drainPendingEventsJsonlAlloc(self: *Ledger, gpa: Allocator) ![]u8 {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(gpa);

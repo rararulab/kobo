@@ -4,6 +4,8 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const self_upgrade = @import("../engine/self_upgrade.zig");
 const store_mod = @import("store.zig");
+const leases = @import("leases.zig");
+const platform_ops = @import("platform_ops.zig");
 const gateway_mod = @import("gateway.zig");
 const lifecycle = @import("lifecycle.zig");
 
@@ -128,6 +130,11 @@ pub fn buildTelemetryJsonAlloc(store: *store_mod.Store, node_name: []const u8) !
     const active_json = try std.json.Stringify.valueAlloc(gpa, active.items, .{});
     defer gpa.free(active_json);
 
+    const leases_json = try leases.activeJsonAlloc(store, gpa);
+    defer gpa.free(leases_json);
+    const intake_json = try platform_ops.recentIntakeJobsJsonAlloc(store, gpa);
+    defer gpa.free(intake_json);
+
     var out: Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
     const w = &out.writer;
@@ -138,8 +145,8 @@ pub fn buildTelemetryJsonAlloc(store: *store_mod.Store, node_name: []const u8) !
         .timestamp = store.ledger.clock_unix,
     }, .{}, w);
     try w.print(
-        ",\n  \"ledger\": {s},\n  \"gateway\": {s},\n  \"self_upgrade\": {s},\n  \"events\": {s},\n  \"usage\": {s},\n  \"active_runs\": {s},\n  \"runs\": {s},\n  \"receipts\": {s}\n}}\n",
-        .{ ledger_json, gw_json, up_json, events_arr, usage_arr, active_json, runs_json, receipts_json },
+        ",\n  \"ledger\": {s},\n  \"gateway\": {s},\n  \"self_upgrade\": {s},\n  \"events\": {s},\n  \"usage\": {s},\n  \"active_runs\": {s},\n  \"runs\": {s},\n  \"receipts\": {s},\n  \"leases\": {s},\n  \"intake_jobs\": {s}\n}}\n",
+        .{ ledger_json, gw_json, up_json, events_arr, usage_arr, active_json, runs_json, receipts_json, leases_json, intake_json },
     );
     return out.toOwnedSlice();
 }

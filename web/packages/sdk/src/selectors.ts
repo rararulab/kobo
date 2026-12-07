@@ -351,6 +351,8 @@ export function normalizeTelemetrySnapshot(
     active_runs,
     runs,
     receipts,
+    leases: Array.isArray(raw?.leases) ? raw.leases : [],
+    intake_jobs: Array.isArray(raw?.intake_jobs) ? raw.intake_jobs : [],
   };
 }
 
@@ -395,5 +397,7 @@ export function createEmptyTelemetry(nodeName: string, nowUnixSec: number): Tele
     active_runs: [],
     runs: [],
     receipts: [],
+    leases: [],
+    intake_jobs: [],
   };
 }

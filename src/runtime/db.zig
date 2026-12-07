@@ -32,6 +32,11 @@ pub const Db = struct {
         }
     }
 
+    /// Rows changed by the most recent INSERT/UPDATE/DELETE on this connection.
+    pub fn changes(self: *Db) i64 {
+        return c.sqlite3_changes64(self.handle);
+    }
+
     pub fn prepare(self: *Db, sql: [:0]const u8) !Stmt {
         var s: ?*c.sqlite3_stmt = null;
         if (c.sqlite3_prepare_v2(self.handle, sql.ptr, @intCast(sql.len), &s, null) != c.SQLITE_OK) {
