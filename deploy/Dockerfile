@@ -13,6 +13,9 @@ RUN arch=$([ "$TARGETARCH" = "arm64" ] && echo aarch64 || echo x86_64) \
       | tar -xJ -C /opt \
     && ln -s /opt/zig-${arch}-linux-${ZIG_VERSION}/zig /usr/local/bin/zig
 RUN curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash
+RUN arch=$([ "$TARGETARCH" = "arm64" ] && echo arm64 || echo amd64) \
+    && curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/v1.33.5/bin/linux/${arch}/kubectl" \
+    && chmod +x /usr/local/bin/kubectl
 RUN npm install -g @anthropic-ai/claude-code @openai/codex && npm cache clean --force
 
 WORKDIR /src
@@ -23,6 +26,9 @@ RUN zig build -Doptimize=ReleaseSafe && install -m 0755 zig-out/bin/kobo /usr/lo
     && rm -rf /src/.zig-cache /root/.cache/zig
 
 COPY deploy/entrypoint.sh /usr/local/bin/kobo-entrypoint
+COPY deploy/k8s/rollout.sh /usr/local/bin/kobo-rollout
+ARG GIT_SHA=dev
+ENV KOBO_IMAGE_SHA=${GIT_SHA}
 RUN useradd -m -u 10001 kobo && mkdir -p /work && chown kobo /work
 USER kobo
 ENV KOBO_WORK=/work HOME=/home/kobo
