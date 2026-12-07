@@ -9,6 +9,7 @@ const store_mod = @import("../runtime/store.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
 const telemetry = @import("../runtime/telemetry.zig");
 const driver = @import("../runtime/driver.zig");
+const inbox = @import("../runtime/inbox.zig");
 
 pub const RouteResponse = struct {
     status: http.Status,
@@ -42,6 +43,7 @@ const routes = [_]Route{
     .{ .method = .POST, .path = "/api/v1/intake", .mutating = true, .handler = handleIntake },
     .{ .method = .POST, .path = "/api/v1/tickets", .mutating = true, .handler = handleCreateTicket },
     .{ .method = .POST, .path = "/api/v1/ops/alerts", .mutating = true, .handler = handleOpsAlert },
+    .{ .method = .POST, .path = "/api/v1/tickets/comment", .mutating = true, .handler = handleComment },
     .{ .method = .POST, .path = "/api/v1/gates/resolve", .mutating = true, .handler = handleGateResolve },
     .{ .method = .POST, .path = "/api/v1/loop/trigger", .mutating = true, .handler = handleLoopTrigger },
 };
@@ -227,51 +229,28 @@ fn handleNodes(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteRespons
 }
 
 fn handleIntake(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
-    const IntakeReq = struct { project_id: []const u8, requirement: []const u8 };
-    var parsed = std.json.parseFromSlice(IntakeReq, gpa, body, .{ .ignore_unknown_fields = true }) catch {
-        return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid intake json\"}\n");
-    };
-    defer parsed.deinit();
-
-    var plan_res = driver.intakeRequirement(s, parsed.value.project_id, parsed.value.requirement, null) catch |err| {
-        const msg = try std.fmt.allocPrint(gpa, "{{\"error\":\"{s}\"}}\n", .{@errorName(err)});
-        return .{ .status = .bad_request, .content_type = "application/json", .body = msg };
-    };
-    defer plan_res.deinit(gpa);
-
-    var out: Io.Writer.Allocating = .init(gpa);
-    errdefer out.deinit();
-    try std.json.Stringify.value(.{
-        .project_id = plan_res.project_id,
-        .winner_profile = plan_res.winner_profile,
-        .rationale = plan_res.rationale,
-        .tickets = plan_res.created_ticket_ids.items,
-    }, .{}, &out.writer);
-    try out.writer.writeByte('\n');
-    return .{ .status = .created, .content_type = "application/json", .body = try out.toOwnedSlice() };
+    return enqueueAndKick(s, gpa, .intake, body);
 }
 
 fn handleCreateTicket(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
-    const CreateReq = struct {
-        project_id: []const u8,
-        title: []const u8,
-        brief: []const u8 = "",
-        kind: []const u8 = "feature",
-        priority: u8 = 2,
-        budget_cents: ?u64 = null,
-    };
-    var parsed = std.json.parseFromSlice(CreateReq, gpa, body, .{ .ignore_unknown_fields = true }) catch {
-        return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid json\"}\n");
-    };
-    defer parsed.deinit();
+    return enqueueAndKick(s, gpa, .create_ticket, body);
+}
 
-    const v = parsed.value;
-    const t = s.ledger.createTicket(v.project_id, v.title, if (v.brief.len > 0) v.brief else v.title, model.ticketKindFromString(v.kind) orelse .feature, v.priority, v.budget_cents) catch {
-        return jsonResponse(gpa, .not_found, "{\"error\":\"project not found\"}\n");
-    };
-    try s.save();
-    const resp = try std.fmt.allocPrint(gpa, "{{\"ticket_id\":\"{s}\",\"stage\":\"{s}\"}}\n", .{ t.id, @tagName(t.stage) });
-    return .{ .status = .created, .content_type = "application/json", .body = resp };
+fn handleComment(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
+    return enqueueAndKick(s, gpa, .comment, body);
+}
+
+/// Mutations go through the inbox, never straight to the ledger: a running loop holds its own copy
+/// and would overwrite it on its next save. The loop applies the command and is kicked right away.
+fn enqueueAndKick(s: *store_mod.Store, gpa: Allocator, op: inbox.Op, body: []const u8) !RouteResponse {
+    if (body.len == 0 or !inbox.validate(gpa, op, body)) {
+        return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid request json\"}\n");
+    }
+    const name = try inbox.enqueue(gpa, s.io, s.state_dir, op, body);
+    defer gpa.free(name);
+    const kicked = kickLoop(s, gpa);
+    const resp = try std.fmt.allocPrint(gpa, "{{\"queued\":true,\"op\":\"{s}\",\"id\":\"{s}\",\"loop_kicked\":{s}}}\n", .{ @tagName(op), name, if (kicked) "true" else "false" });
+    return .{ .status = .accepted, .content_type = "application/json", .body = resp };
 }
 
 fn handleOpsAlert(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
@@ -297,27 +276,24 @@ fn handleOpsAlert(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteR
 }
 
 fn handleGateResolve(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
-    const ResolveReq = struct { gate_id: []const u8, approve: bool, note: []const u8 = "Resolved via API", extra_budget_cents: u64 = 0 };
-    var parsed = std.json.parseFromSlice(ResolveReq, gpa, body, .{ .ignore_unknown_fields = true }) catch {
-        return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid gate json\"}\n");
-    };
-    defer parsed.deinit();
-
-    const r = parsed.value;
-    const g = s.ledger.resolveHumanGate(r.gate_id, r.approve, r.note, r.extra_budget_cents) catch {
-        return jsonResponse(gpa, .not_found, "{\"error\":\"gate not found or already resolved\"}\n");
-    };
-    try s.save();
-    const resp = try std.fmt.allocPrint(gpa, "{{\"gate_id\":\"{s}\",\"status\":\"{s}\"}}\n", .{ g.id, @tagName(g.status) });
-    return .{ .status = .ok, .content_type = "application/json", .body = resp };
+    return enqueueAndKick(s, gpa, .resolve_gate, body);
 }
 
 fn handleLoopTrigger(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
-    limits.assert(s.state_dir.len > 0);
     if (builtin.is_test) {
         return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"background kobo loop queued (test mode)\"}\n");
     }
+    if (!kickLoop(s, gpa)) {
+        return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"loop trigger accepted (background spawn unavailable)\"}\n");
+    }
+    return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"background kobo loop triggered\"}\n");
+}
 
+/// Starts one background cycle; the wrapper's loop.lock makes this a no-op while a cycle runs
+/// (that cycle's successor drains the inbox within one launchd interval).
+fn kickLoop(s: *store_mod.Store, gpa: Allocator) bool {
+    limits.assert(s.state_dir.len > 0);
+    if (builtin.is_test) return false;
     const exe_owned = std.process.executablePathAlloc(s.io, gpa) catch null;
     defer if (exe_owned) |p| gpa.free(p);
     const kobo_bin: []const u8 = if (exe_owned) |p| p else "kobo";
@@ -335,13 +311,11 @@ fn handleLoopTrigger(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteR
         .stdin = .ignore,
         .stdout = .ignore,
         .stderr = .ignore,
-    }) catch {
-        return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"loop trigger accepted (background spawn unavailable)\"}\n");
-    };
+    }) catch return false;
     if (child.wait(s.io)) |_| {} else |err| {
         std.debug.print("loop trigger wait error: {s}\n", .{@errorName(err)});
     }
-    return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"background kobo loop triggered\"}\n");
+    return true;
 }
 
 fn handleUiIndex(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {

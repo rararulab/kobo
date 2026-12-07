@@ -211,6 +211,8 @@ export function App() {
               onBack={() => setSelectedTicketId("")}
               onTriggerLoop={() => void handleTriggerLoop()}
               onCopied={() => notify("Copied run output")}
+              client={client}
+              onNotify={notify}
             />
           ) : (
             <>

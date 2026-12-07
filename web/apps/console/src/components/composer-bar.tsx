@@ -16,6 +16,8 @@ export function ComposerBar({ client, projects, onClose, onSuccess }: ComposerBa
   const [kind, setKind] = useState<TicketKind>("feature");
   const [priority, setPriority] = useState(2);
   const [title, setTitle] = useState("");
+  const [brief, setBrief] = useState("");
+  const [deps, setDeps] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errMsg, setErrMsg] = useState("");
   const titleRef = useRef<HTMLInputElement | null>(null);
@@ -31,19 +33,23 @@ export function ComposerBar({ client, projects, onClose, onSuccess }: ComposerBa
     setErrMsg("");
     try {
       if (mode === "intake") {
-        await client.submitIntake({ project_id: projectId, requirement: trimmed });
-        onSuccess("Requirement decomposed into tickets");
+        const requirement = brief.trim() ? `${trimmed}\n\n${brief.trim()}` : trimmed;
+        await client.submitIntake({ project_id: projectId, requirement });
+        onSuccess("Requirement queued; the planner splits it into tickets on this loop run");
       } else {
         await client.createTicket({
           project_id: projectId,
           title: trimmed,
-          brief: trimmed,
+          brief: brief.trim() || trimmed,
           kind,
           priority,
+          blocked_by: parseTicketIds(deps),
         });
-        onSuccess("Ticket created");
+        onSuccess("Ticket queued; it appears after the loop picks it up");
       }
       setTitle("");
+      setBrief("");
+      setDeps("");
       onClose();
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : "Submission failed");
@@ -113,6 +119,24 @@ export function ComposerBar({ client, projects, onClose, onSuccess }: ComposerBa
         ) : null}
       </div>
 
+      <textarea
+        aria-label="Details"
+        value={brief}
+        onChange={(e) => setBrief(e.target.value)}
+        placeholder="Details, acceptance criteria, links (optional, Markdown)"
+        rows={3}
+        className="w-full resize-y rounded-md border border-input bg-background px-2 py-1.5 text-xs"
+      />
+      {mode === "ticket" ? (
+        <Input
+          aria-label="Depends on"
+          value={deps}
+          onChange={(e) => setDeps(e.target.value)}
+          placeholder="Depends on (optional): META-T12, META-T13"
+          className="h-7 bg-background text-xs"
+        />
+      ) : null}
+
       <div className="flex items-center gap-2">
         <Input
           ref={titleRef}
@@ -122,7 +146,7 @@ export function ComposerBar({ client, projects, onClose, onSuccess }: ComposerBa
             if (e.key === "Enter") void handleSubmit();
             if (e.key === "Escape") onClose();
           }}
-          placeholder="Ticket title or natural-language requirement for Kobo…"
+          placeholder="Ticket title, or the requirement for the planner…"
           className="flex-1 bg-background"
         />
         <Button onClick={() => void handleSubmit()} disabled={submitting || !title.trim()}>
@@ -135,4 +159,12 @@ export function ComposerBar({ client, projects, onClose, onSuccess }: ComposerBa
       {errMsg ? <p className="text-xs text-[var(--state-danger)]">{errMsg}</p> : null}
     </section>
   );
+}
+
+/** "META-T1, META-T2  META-T3" -> ["META-T1", "META-T2", "META-T3"] */
+export function parseTicketIds(raw: string): string[] {
+  return raw
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 }

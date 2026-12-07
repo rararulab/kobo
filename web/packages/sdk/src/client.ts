@@ -1,9 +1,11 @@
 import { normalizeTelemetrySnapshot } from "./selectors";
 import type {
   AuthStatus,
+  CommentInput,
   CreateTicketInput,
   IntakeInput,
   NodeSummary,
+  QueuedResponse,
   ResolveGateInput,
   TelemetrySnapshot,
 } from "./types";
@@ -71,21 +73,28 @@ export class KoboClient {
     return normalizeTelemetrySnapshot(raw);
   }
 
-  async createTicket(input: CreateTicketInput): Promise<{ ticket_id: string; stage: string }> {
+  async createTicket(input: CreateTicketInput): Promise<QueuedResponse> {
     return this.requestJson("/api/v1/tickets", {
       method: "POST",
       body: JSON.stringify(input),
     });
   }
 
-  async submitIntake(input: IntakeInput): Promise<{ project_id: string; tickets: string[] }> {
+  async submitIntake(input: IntakeInput): Promise<QueuedResponse> {
     return this.requestJson("/api/v1/intake", {
       method: "POST",
       body: JSON.stringify(input),
     });
   }
 
-  async resolveGate(input: ResolveGateInput): Promise<{ gate_id: string; status: string }> {
+  async commentTicket(input: CommentInput): Promise<QueuedResponse> {
+    return this.requestJson("/api/v1/tickets/comment", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async resolveGate(input: ResolveGateInput): Promise<QueuedResponse> {
     return this.requestJson("/api/v1/gates/resolve", {
       method: "POST",
       body: JSON.stringify(input),
