@@ -148,6 +148,10 @@ pub fn routeRequestWithAuth(
         }
         return r.handler(s, gpa, body);
     }
+    const ticket_prefix = "/api/v1/tickets/";
+    if (method == .GET and std.mem.startsWith(u8, path_only, ticket_prefix)) {
+        return handleTicketDetail(s, gpa, path_only[ticket_prefix.len..]);
+    }
     if (method == .GET and std.mem.startsWith(u8, path_only, "/assets/")) {
         return handleDistAsset(s, gpa, path_only);
     }
@@ -235,6 +239,18 @@ fn handleIntake(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteRes
     _ = kickLoop(s, gpa);
     const resp = try std.fmt.allocPrint(gpa, "{{\"queued\":true,\"job_id\":{d}}}\n", .{job});
     return .{ .status = .accepted, .content_type = "application/json", .body = resp };
+}
+
+/// `GET /api/v1/tickets/:id`: the ticket, its newest 200 events (the telemetry blob carries
+/// only the newest 80 events across all tickets).
+fn handleTicketDetail(s: *store_mod.Store, gpa: Allocator, id: []const u8) !RouteResponse {
+    const t = s.ledger.findTicketConst(id) orelse return jsonResponse(gpa, .not_found, "{\"error\":\"ticket not found\"}\n");
+    const ticket_json = try std.json.Stringify.valueAlloc(gpa, t.*, .{});
+    defer gpa.free(ticket_json);
+    const events = try s.entityEventsJsonAlloc(gpa, id, 200);
+    defer gpa.free(events);
+    const body = try std.fmt.allocPrint(gpa, "{{\"ticket\":{s},\"events\":{s}}}\n", .{ ticket_json, events });
+    return .{ .status = .ok, .content_type = "application/json", .body = body };
 }
 
 fn handleCreateTicket(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
@@ -497,4 +513,13 @@ test "Store.reload picks up externally saved ledger changes for HTTP telemetry a
     defer resp.deinit(gpa);
     try std.testing.expectEqual(http.Status.ok, resp.status);
     try std.testing.expect(std.mem.indexOf(u8, resp.body, "External daemon ticket") != null);
+
+    var detail = try routeRequest(&serve_store, gpa, .GET, "/api/v1/tickets/META-T1", "");
+    defer detail.deinit(gpa);
+    try std.testing.expectEqual(http.Status.ok, detail.status);
+    try std.testing.expect(std.mem.startsWith(u8, detail.body, "{\"ticket\":{\"id\":\"META-T1\""));
+    try std.testing.expect(std.mem.indexOf(u8, detail.body, "\"events\":[{") != null);
+    var missing = try routeRequest(&serve_store, gpa, .GET, "/api/v1/tickets/NOPE-T9", "");
+    defer missing.deinit(gpa);
+    try std.testing.expectEqual(http.Status.not_found, missing.status);
 }

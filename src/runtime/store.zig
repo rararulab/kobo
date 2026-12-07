@@ -85,6 +85,9 @@ pub const Store = struct {
         self.syncClock();
         return queues.intakeFinish(&self.db, id, status, result, self.ledger.clock_unix);
     }
+    pub fn entityEventsJsonAlloc(self: *Store, gpa: Allocator, entity_id: []const u8, limit: u32) ![]u8 {
+        return queues.entityEventsJsonAlloc(&self.db, gpa, entity_id, limit);
+    }
     pub fn intakeRecentJsonAlloc(self: *Store, gpa: Allocator) ![]u8 {
         return queues.intakeRecentJsonAlloc(&self.db, gpa);
     }

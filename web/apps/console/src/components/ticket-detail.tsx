@@ -34,7 +34,7 @@ import {
   Play,
   Terminal,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 interface TicketDetailProps {
   client: KoboClient;
@@ -195,7 +195,10 @@ export function TicketDetail({
     .filter((u) => matchesTicketId(u.run_id, ticket.id))
     .slice()
     .reverse();
-  const ticketEvents = selectTicketEvents(events, ticket.id);
+  // Refetch when telemetry shows a newer event for this ticket or its stage moves.
+  const recent = selectTicketEvents(events, ticket.id);
+  const history = useTicketHistory(client, ticket.id, `${ticket.stage}:${recent[0]?.seq ?? 0}`);
+  const ticketEvents = selectTicketEvents(mergeBySeq(history, events), ticket.id);
 
   const latestUsage = ticketUsage[0] ?? null;
 
@@ -559,4 +562,32 @@ function FeedbackSection({
       </div>
     </section>
   );
+}
+
+/** The ticket's own event history from the API (telemetry holds only the newest 80 overall). */
+function useTicketHistory(client: KoboClient, ticketId: string, version: string): LedgerEvent[] {
+  const [history, setHistory] = useState<LedgerEvent[]>([]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` is the refetch trigger.
+  useEffect(() => {
+    let live = true;
+    client
+      .fetchTicketDetail(ticketId)
+      .then((d) => {
+        if (live) setHistory(Array.isArray(d.events) ? d.events : []);
+      })
+      .catch(() => {
+        if (live) setHistory([]); // read-only snapshot mode: fall back to telemetry events
+      });
+    return () => {
+      live = false;
+    };
+  }, [client, ticketId, version]);
+  return history;
+}
+
+function mergeBySeq(a: readonly LedgerEvent[], b: readonly LedgerEvent[]): LedgerEvent[] {
+  const bySeq = new Map<number, LedgerEvent>();
+  for (const ev of a) bySeq.set(ev.seq, ev);
+  for (const ev of b) bySeq.set(ev.seq, ev);
+  return [...bySeq.values()];
 }

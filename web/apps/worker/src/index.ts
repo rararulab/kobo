@@ -336,6 +336,20 @@ async function proxyMutation(
   });
 }
 
+const TICKET_DETAIL = /^\/api\/v1\/tickets\/[A-Za-z0-9_-]{1,64}$/;
+
+/** Read-only pass-through for per-ticket detail (live from kobo serve, never cached). */
+async function proxyGet(env: Env, pathname: string): Promise<Response> {
+  if (!env.KOBO_UPSTREAM_URL) return json({ error: "no upstream configured" }, 503);
+  const headers = new Headers();
+  if (env.KOBO_UPSTREAM_TOKEN) headers.set("authorization", `Bearer ${env.KOBO_UPSTREAM_TOKEN}`);
+  const res = await fetch(`${env.KOBO_UPSTREAM_URL.replace(/\/$/, "")}${pathname}`, { headers });
+  return new Response(res.body, {
+    status: res.status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
@@ -376,6 +390,7 @@ export default {
         if (request.method === "GET" && path === "/api/v1/telemetry") {
           return await handleTelemetryGet(request, env);
         }
+        if (request.method === "GET" && TICKET_DETAIL.test(path)) return await proxyGet(env, path);
         if (request.method === "POST" && MUTATION_PATHS.has(path)) {
           return await proxyMutation(request, env, path, user.login);
         }

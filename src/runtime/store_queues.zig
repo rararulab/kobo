@@ -102,3 +102,16 @@ pub fn intakeRecentJsonAlloc(db: *db_mod.Db, gpa: Allocator) ![]u8 {
     _ = try st.step();
     return gpa.dupe(u8, st.columnText(0));
 }
+
+/// One entity's newest `limit` events, oldest first, as a JSON array (uses `events_by_entity`).
+pub fn entityEventsJsonAlloc(db: *db_mod.Db, gpa: Allocator, entity_id: []const u8, limit: u32) ![]u8 {
+    var st = try db.prepare(
+        \\SELECT coalesce(json_group_array(json(doc)), '[]')
+        \\FROM (SELECT id, doc FROM (SELECT id, doc FROM events WHERE entity_id = ?1 ORDER BY id DESC LIMIT ?2) ORDER BY id)
+    );
+    defer st.deinit();
+    try st.bindText(1, entity_id);
+    try st.bindInt(2, limit);
+    _ = try st.step();
+    return gpa.dupe(u8, st.columnText(0));
+}

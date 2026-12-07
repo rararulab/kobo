@@ -219,6 +219,12 @@ export interface TelemetrySnapshot {
   intake_jobs: IntakeJob[];
 }
 
+/** `GET /api/v1/tickets/:id`: the ticket and its own newest events (up to 200). */
+export interface TicketDetail {
+  ticket: Ticket;
+  events: LedgerEvent[];
+}
+
 export interface TicketLease {
   ticket_id: string;
   owner: string;
