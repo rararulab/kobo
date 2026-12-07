@@ -130,6 +130,39 @@ fn cleanHumanTitle(raw_title: []const u8) []const u8 {
     return trimmed;
 }
 
+/// GitHub issue label for a stage group; null for `queued` (nothing to report yet).
+pub fn lifecycleLabel(stage: model.Stage) ?[]const u8 {
+    return switch (stage) {
+        .queued => null,
+        .researching, .implementing, .verifying, .reviewing, .holdout => "kobo:in-progress",
+        .releasing => "kobo:pr-open",
+        .live => "kobo:done",
+        .waiting_human, .failed => "kobo:blocked",
+        .cancelled => "kobo:cancelled",
+    };
+}
+
+pub const lifecycle_labels = [_][]const u8{ "kobo:in-progress", "kobo:pr-open", "kobo:done", "kobo:blocked", "kobo:cancelled" };
+
+pub const IssueUpdate = struct { ticket_id: []const u8, issue: u64, add: []const u8, remove: []const u8 };
+
+/// Issue-backed tickets whose label is stale, at most `max`. `remove` is the previously applied
+/// label ("" on first sync). Caller frees the slice; strings borrow from the ledger.
+pub fn planIssueLifecycle(gpa: Allocator, l: *const ledger_mod.Ledger, max: u32) ![]IssueUpdate {
+    var out: std.ArrayList(IssueUpdate) = .empty;
+    errdefer out.deinit(gpa);
+    for (l.tickets.items) |*t| {
+        if (out.items.len >= max) break;
+        const issue = extractIssueNumber(t.title) orelse continue;
+        const want = lifecycleLabel(t.stage) orelse continue;
+        // Finished before lifecycle sync existed: leave the old issue alone (no late comment spam).
+        if (t.stage.isTerminal() and t.issue_label.len == 0) continue;
+        if (std.mem.eql(u8, want, t.issue_label)) continue;
+        try out.append(gpa, .{ .ticket_id = t.id, .issue = issue, .add = want, .remove = t.issue_label });
+    }
+    return out.toOwnedSlice(gpa);
+}
+
 pub fn buildPrPlan(gpa: Allocator, ticket: *const model.Ticket, base_branch: []const u8) !PrReleasePlan {
     if (ticket.candidate_sha.len == 0) return error.MissingCandidateSha;
     if (ticket.verified_sha.len > 0 and !std.mem.eql(u8, ticket.verified_sha, ticket.candidate_sha)) return error.UnpinnedVerifiedSha;
@@ -236,4 +269,38 @@ test "Sans-I/O github engine ingests labeled issues idempotently and builds pinn
     // Unpinned SHA must be rejected fail-closed.
     t.reviewed_sha = try l.dupeStr("stale0000");
     try std.testing.expectError(error.UnpinnedReviewedSha, buildPrPlan(gpa, t, "main"));
+}
+
+test "issue lifecycle plans one label change per stage-group move and nothing for plain tickets" {
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "P", .name = "P", .repo_path = "." });
+    _ = try l.createTicket("P", "[GH#7] Add auth", "b", .feature, 1, null);
+    _ = try l.createTicket("P", "Internal cleanup", "b", .feature, 1, null);
+    _ = try l.createTicket("P", "[GH#9] Queued only", "b", .feature, 1, null);
+    const a = l.findTicket("P-T1").?; // after all appends: earlier pointers move on growth
+    a.stage = .implementing;
+    l.findTicket("P-T2").?.stage = .live; // not an issue ticket
+    _ = try l.createTicket("P", "[GH#3] Shipped long ago", "b", .feature, 1, null);
+    l.findTicket("P-T4").?.stage = .live; // terminal and never labeled: skipped
+
+    const first = try planIssueLifecycle(gpa, &l, 10);
+    defer gpa.free(first);
+    try std.testing.expectEqual(@as(usize, 1), first.len);
+    try std.testing.expectEqual(@as(u64, 7), first[0].issue);
+    try std.testing.expectEqualStrings("kobo:in-progress", first[0].add);
+    try std.testing.expectEqualStrings("", first[0].remove);
+
+    l.findTicket("P-T1").?.issue_label = "kobo:in-progress";
+    l.findTicket("P-T1").?.stage = .reviewing; // same group: no update
+    const none = try planIssueLifecycle(gpa, &l, 10);
+    defer gpa.free(none);
+    try std.testing.expectEqual(@as(usize, 0), none.len);
+
+    l.findTicket("P-T1").?.stage = .live;
+    const done = try planIssueLifecycle(gpa, &l, 10);
+    defer gpa.free(done);
+    try std.testing.expectEqualStrings("kobo:done", done[0].add);
+    try std.testing.expectEqualStrings("kobo:in-progress", done[0].remove);
 }

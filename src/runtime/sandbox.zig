@@ -307,6 +307,7 @@ pub fn buildMacosSeatbeltProfile(gpa: Allocator, sandbox_root: []const u8, allow
         \\  (subpath "/private/var/folders")
         \\  (subpath "/dev")
         \\  (subpath "{s}/.cache/zig")
+        \\  (subpath "{s}/.bun")
         \\  (subpath "{s}/.gemini")
         \\  (subpath "{s}/.codex")
         \\  (subpath "{s}/.claude")
@@ -314,7 +315,7 @@ pub fn buildMacosSeatbeltProfile(gpa: Allocator, sandbox_root: []const u8, allow
         \\  (subpath "{s}/.kobo/accounts"))
         \\{s}
         \\
-    , .{ hide_rule, sandbox_root, home_str, home_str, home_str, home_str, home_str, home_str, net_rule });
+    , .{ hide_rule, sandbox_root, home_str, home_str, home_str, home_str, home_str, home_str, home_str, net_rule });
 }
 
 pub fn renderK8sJobManifest(gpa: Allocator, ticket_id: []const u8, policy: SandboxPolicy) ![]u8 {
@@ -426,4 +427,15 @@ test "sandbox GC prunes terminal tickets and only the build cache of ones awaiti
     try std.testing.expectEqual(@as(u32, 0), try pruneTerminal(gpa, io, state_dir, &tickets));
     try Io.Dir.cwd().access(io, state_dir ++ "/sandboxes/T-gate/workspace", .{});
     try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, state_dir ++ "/sandboxes/T-gate/workspace/.zig-cache", .{}));
+}
+
+test "seatbelt profile confines writes to the sandbox plus the agent and toolchain caches" {
+    const gpa = std.testing.allocator;
+    const p = try buildMacosSeatbeltProfile(gpa, "/sb/T1", false, "/state/holdouts", "/Users/u");
+    defer gpa.free(p);
+    try std.testing.expect(std.mem.indexOf(u8, p, "(deny file-write*)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, p, "(subpath \"/sb/T1\")") != null);
+    try std.testing.expect(std.mem.indexOf(u8, p, "(subpath \"/Users/u/.bun\")") != null);
+    try std.testing.expect(std.mem.indexOf(u8, p, "(subpath \"/Users/u/.cache/zig\")") != null);
+    try std.testing.expect(std.mem.indexOf(u8, p, "(deny file-read* (subpath \"/state/holdouts\"))") != null);
 }
