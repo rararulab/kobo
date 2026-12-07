@@ -9,6 +9,7 @@ import type {
   NodeSummary,
   ResolveGateInput,
   TelemetrySnapshot,
+  TicketDetail,
 } from "./types";
 
 export interface KoboClientOptions {
@@ -72,6 +73,10 @@ export class KoboClient {
     const qs = node ? `?node=${encodeURIComponent(node)}` : "";
     const raw = await this.requestJson<Partial<TelemetrySnapshot>>(`/api/v1/telemetry${qs}`);
     return normalizeTelemetrySnapshot(raw);
+  }
+
+  async fetchTicketDetail(ticketId: string): Promise<TicketDetail> {
+    return this.requestJson<TicketDetail>(`/api/v1/tickets/${encodeURIComponent(ticketId)}`);
   }
 
   async createTicket(input: CreateTicketInput): Promise<MutationResponse> {
