@@ -46,9 +46,18 @@ pub const AuditMachine = struct {
         const clean = std.mem.trim(u8, record_text, " \t\r\n");
         if (clean.len == 0) return;
         self.total_events += 1;
+        // Match the record's own kind, not any mention of it (a message quoting a kind must not count).
+        const kind = recordKind(clean) orelse return;
         for (&self.patterns) |*p| {
-            if (std.mem.indexOf(u8, clean, p.event_kind) != null) p.count += 1;
+            if (std.mem.eql(u8, kind, p.event_kind)) p.count += 1;
         }
+    }
+
+    fn recordKind(record: []const u8) ?[]const u8 {
+        const key = "\"kind\":\"";
+        const start = (std.mem.indexOf(u8, record, key) orelse return null) + key.len;
+        const end = std.mem.indexOfScalarPos(u8, record, start, '"') orelse return null;
+        return record[start..end];
     }
 
     pub fn ingestJsonl(self: *AuditMachine, jsonl_bytes: []const u8) void {
@@ -140,9 +149,11 @@ test "Sans-I/O AuditMachine tallies events, extracts deduplicated 3-strikes prop
             "{\"kind\":\"blueprint.holdout_failed\"}\n" ++
             "{\"kind\":\"blueprint.holdout_failed\"}\n" ++
             "{\"kind\":\"blueprint.holdout_failed\"}\n" ++
-            "{\"kind\":\"blueprint.tamper_blocked\"}\n",
+            "{\"kind\":\"blueprint.tamper_blocked\"}\n" ++
+            "{\"kind\":\"ticket.note\",\"message\":\"mentions blueprint.verify_failed\"}\n",
     );
-    try std.testing.expectEqual(@as(u32, 7), m.total_events);
+    try std.testing.expectEqual(@as(u32, 8), m.total_events);
+    try std.testing.expectEqual(@as(u32, 3), m.patterns[0].count); // the mention did not count
     try std.testing.expectEqual(@as(u32, 2), m.graduationCandidates());
 
     var proposals = try m.extractProposalsAlloc(gpa, "already open <!-- [kobo-friction:blueprint.verify_failed] -->");

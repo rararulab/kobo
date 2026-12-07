@@ -47,12 +47,15 @@ pub fn runNightlyAuditWithProposals(store: *store_mod.Store, repo_slug: ?[]const
     return runNightlyAuditInternal(store, true, repo_slug);
 }
 
-/// The audit reads the newest events only; older friction already graduated or aged out.
+/// The audit counts the last week only: friction that stopped recurring (e.g. a loop that was
+/// fixed) must not keep re-proposing guards from old history.
 const audit_event_window: u32 = 20_000;
+const audit_window_s: i64 = 7 * 24 * 3600;
 
 fn runNightlyAuditInternal(store: *store_mod.Store, publish_proposals: bool, repo_slug: ?[]const u8) !AuditReport {
     var machine: audit_mod.AuditMachine = .{};
-    const raw = try store.recentEventsJsonlAlloc(store.gpa, audit_event_window);
+    store.syncClock();
+    const raw = try store.eventsSinceJsonlAlloc(store.gpa, audit_event_window, store.ledger.clock_unix - audit_window_s);
     defer store.gpa.free(raw);
     machine.ingestJsonl(raw);
 

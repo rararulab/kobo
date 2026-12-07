@@ -140,12 +140,17 @@ pub const Store = struct {
 
     /// Newest `limit` events, oldest first, one JSON object per line.
     pub fn recentEventsJsonlAlloc(self: *Store, gpa: Allocator, limit: u32) ![]u8 {
-        return self.recentEventsJoined(gpa, limit, "", "\n", "\n");
+        return self.recentEventsJoined(gpa, limit, 0, "", "\n", "\n");
+    }
+
+    /// Like `recentEventsJsonlAlloc`, restricted to events at or after `since_unix`.
+    pub fn eventsSinceJsonlAlloc(self: *Store, gpa: Allocator, limit: u32, since_unix: i64) ![]u8 {
+        return self.recentEventsJoined(gpa, limit, since_unix, "", "\n", "\n");
     }
 
     /// Newest `limit` events, oldest first, as a JSON array.
     pub fn recentEventsJsonArrayAlloc(self: *Store, gpa: Allocator, limit: u32) ![]u8 {
-        return self.recentEventsJoined(gpa, limit, "[", ",", "]");
+        return self.recentEventsJoined(gpa, limit, 0, "[", ",", "]");
     }
 
     /// Consistent online copy of the whole database (`VACUUM INTO`).
@@ -169,10 +174,11 @@ pub const Store = struct {
         return out.toOwnedSlice(gpa);
     }
 
-    fn recentEventsJoined(self: *Store, gpa: Allocator, limit: u32, open: []const u8, sep: []const u8, close: []const u8) ![]u8 {
-        var st = try self.db.prepare("SELECT doc FROM (SELECT id, doc FROM events ORDER BY id DESC LIMIT ?1) ORDER BY id");
+    fn recentEventsJoined(self: *Store, gpa: Allocator, limit: u32, since_unix: i64, open: []const u8, sep: []const u8, close: []const u8) ![]u8 {
+        var st = try self.db.prepare("SELECT doc FROM (SELECT id, doc FROM events WHERE json_extract(doc, '$.timestamp') >= ?2 ORDER BY id DESC LIMIT ?1) ORDER BY id");
         defer st.deinit();
         try st.bindInt(1, limit);
+        try st.bindInt(2, since_unix);
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(gpa);
         try out.appendSlice(gpa, open);
