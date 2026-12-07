@@ -94,7 +94,20 @@ export interface AgentProfile {
   print_timeout: string;
   cooldown_secs: number;
   cooldown_until: number;
+  /** "<auth|quota|missing>: <detail>" after an agent-health failure; empty once a run passes. */
+  unavailable_reason?: string;
   enabled: boolean;
+}
+
+export interface AgentAlert {
+  profile_id: string;
+  kind: string;
+  category: "auth" | "quota" | "missing" | "other";
+  detail: string;
+  /** What a human has to do on the node; empty when it heals on its own (quota). */
+  fix: string;
+  /** Unix s when the gateway retries it (0 = already eligible). */
+  retry_at: number;
 }
 
 export interface RoutingGroup {

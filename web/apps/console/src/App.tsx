@@ -14,8 +14,9 @@ import { type IssueLayoutMode, Topbar } from "@/components/topbar";
 import { Button } from "@/components/ui/button";
 import { useTelemetry } from "@/hooks/use-telemetry";
 import { useTheme } from "@/hooks/use-theme";
-import { extractRuns, filterTickets } from "@kobo/sdk";
+import { extractRuns, filterTickets, selectAgentAlerts } from "@kobo/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AgentHealthBanner } from "./components/agent-health-banner";
 
 const VIEW_TITLES: Record<ConsoleView, string> = {
   pipeline: "Issues",
@@ -129,6 +130,11 @@ export function App() {
   const activeRuns = data?.active_runs ?? [];
   const leases = data?.leases ?? [];
   const intakeJobs = data?.intake_jobs ?? [];
+  const agentAlerts = useMemo(
+    () => (data ? selectAgentAlerts(data.gateway, data.node.timestamp) : []),
+    [data],
+  );
+  const enabledAgents = data?.gateway.profiles.filter((p) => p.enabled).length ?? 0;
   const runs = useMemo(() => extractRuns(data), [data]);
 
   const visibleTickets = useMemo(
@@ -251,6 +257,12 @@ export function App() {
                   }}
                 />
               ) : null}
+
+              <AgentHealthBanner
+                alerts={agentAlerts}
+                enabledCount={enabledAgents}
+                nodeName={activeNodeName}
+              />
 
               <main className="min-h-0 flex-1 overflow-y-auto">
                 {loading ? (

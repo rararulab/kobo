@@ -12,6 +12,7 @@ import {
   parseReceiptRun,
   parseTelemetrySnapshot,
   resolveTelemetryRuns,
+  selectAgentAlerts,
   selectTicketEvents,
   selectTicketRuns,
   shortSha,
@@ -337,5 +338,66 @@ describe("@kobo/sdk Zig-to-TypeScript telemetry contract & ANSI helpers", () => 
     expect(runs[0]?.duration_ms).toBe(810);
     expect(runs[1]?.run_id).toBe("raw.log");
     expect(runs[1]?.stdout).toBe("plain text output\n");
+  });
+});
+
+describe("selectAgentAlerts", () => {
+  test("turns health reasons into actionable alerts and ignores healthy or disabled profiles", () => {
+    const base = {
+      bin: "",
+      model: "",
+      approval_mode: "",
+      print_timeout: "",
+      cooldown_secs: 0,
+      enabled: true,
+    };
+    const alerts = selectAgentAlerts(
+      {
+        profiles: [
+          {
+            ...base,
+            id: "claude-impl",
+            kind: "claude",
+            cooldown_until: 0,
+            unavailable_reason: "auth: API Error: 401",
+          },
+          {
+            ...base,
+            id: "agy-impl",
+            kind: "agy",
+            cooldown_until: 2000,
+            unavailable_reason: "quota: reached",
+          },
+          {
+            ...base,
+            id: "gemini-impl",
+            kind: "gemini",
+            cooldown_until: 0,
+            unavailable_reason: "missing: execvp failed",
+          },
+          { ...base, id: "ok", kind: "codex", cooldown_until: 0, unavailable_reason: "" },
+          { ...base, id: "claude-plan", kind: "claude", cooldown_until: 0 },
+          {
+            ...base,
+            id: "off",
+            kind: "codex",
+            cooldown_until: 0,
+            unavailable_reason: "auth: x",
+            enabled: false,
+          },
+        ],
+      },
+      1000,
+    );
+    expect(alerts.map((a) => [a.profile_id, a.category])).toEqual([
+      ["claude-impl", "auth"],
+      ["agy-impl", "quota"],
+      ["gemini-impl", "missing"],
+      ["claude-plan", "auth"],
+    ]);
+    expect(alerts[0].fix).toContain("/login");
+    expect(alerts[1].retry_at).toBe(2000);
+    expect(alerts[1].fix).toBe("");
+    expect(alerts[2].fix).toContain("`gemini`");
   });
 });
