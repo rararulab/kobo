@@ -136,6 +136,7 @@ test {
     _ = @import("runtime/pg_store_test.zig");
     _ = @import("runtime/gateway_test.zig");
     _ = @import("runtime/pool_test.zig");
+    _ = @import("runtime/gateway_sim_test.zig");
     _ = runtime.runner;
     _ = runtime.worktree;
     _ = runtime.git_ws;
