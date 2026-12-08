@@ -5,7 +5,7 @@ const ACTIVE_STAGES = new Set([
   "implementing",
   "verifying",
   "reviewing",
-  "holdout_testing",
+  "holdout",
   "releasing",
   "researching",
 ]);

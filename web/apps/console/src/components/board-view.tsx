@@ -32,13 +32,7 @@ function findLatestAgent(ticketId: string, usage: UsageRecord[]): UsageRecord | 
   return null;
 }
 
-const ACTIVE_STAGES = new Set([
-  "implementing",
-  "verifying",
-  "reviewing",
-  "holdout_testing",
-  "releasing",
-]);
+const ACTIVE_STAGES = new Set(["implementing", "verifying", "reviewing", "holdout", "releasing"]);
 
 export function BoardView({
   tickets,
@@ -65,7 +59,7 @@ export function BoardView({
             .filter((t) => col.stages.includes(t.stage))
             .sort((a, b) => a.priority - b.priority);
 
-          const representativeStage = col.stages[0] ?? "intake";
+          const representativeStage = col.stages[0] ?? "queued";
 
           return (
             <section

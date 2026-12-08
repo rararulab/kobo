@@ -25,7 +25,7 @@ export function StageIcon({ stage, className }: { stage: TicketStage; className?
       return <Clock className={cn(base, "text-[var(--state-active)]")} />;
     case "reviewing":
       return <ShieldCheck className={cn(base, "text-[var(--pr-merged)]")} />;
-    case "holdout_testing":
+    case "holdout":
       return <FlaskConical className={cn(base, "text-[var(--pr-merged)]")} />;
     case "releasing":
       return <Rocket className={cn(base, "text-[var(--state-live)]")} />;
@@ -33,7 +33,8 @@ export function StageIcon({ stage, className }: { stage: TicketStage; className?
       return <CircleDashed className={cn(base, "text-[var(--state-active)]")} />;
     case "waiting_human":
       return <PauseCircle className={cn(base, "text-[var(--state-warn)]")} />;
-    case "rejected":
+    case "failed":
+    case "cancelled":
       return <XCircle className={cn(base, "text-[var(--state-danger)]")} />;
     default:
       return <Circle className={cn(base, "text-faint-foreground")} />;
@@ -85,6 +86,7 @@ const KIND_DOT_COLORS: Record<TicketKind, string> = {
   incident: "bg-[var(--state-danger)]",
   feature: "bg-[var(--state-active)]",
   research: "bg-[var(--pr-merged)]",
+  maintenance: "bg-faint-foreground",
   bootstrap: "bg-[var(--state-warn)]",
 };
 
@@ -93,6 +95,7 @@ const KIND_LABELS: Record<TicketKind, string> = {
   incident: "事故",
   feature: "功能",
   research: "调研",
+  maintenance: "维护",
   bootstrap: "自举",
 };
 

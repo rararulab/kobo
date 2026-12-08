@@ -222,7 +222,7 @@ export function TicketDetail({
           <KindPill kind={ticket.kind} />
         </div>
         <div className="flex items-center gap-2">
-          {ticket.stage !== "live" && ticket.stage !== "rejected" ? (
+          {ticket.stage !== "live" && ticket.stage !== "cancelled" ? (
             <Button size="sm" variant="secondary" disabled={loopTriggering} onClick={onTriggerLoop}>
               {loopTriggering ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

@@ -156,7 +156,7 @@ export function App() {
   const projectCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const t of tickets) {
-      if (t.stage === "live" || t.stage === "rejected") continue;
+      if (t.stage === "live" || t.stage === "cancelled" || t.stage === "failed") continue;
       counts[t.project_id] = (counts[t.project_id] ?? 0) + 1;
     }
     return counts;

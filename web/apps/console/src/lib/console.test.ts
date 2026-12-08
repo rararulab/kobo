@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Ticket } from "@kobo/sdk";
 import { suggestedTopUpCents } from "../components/gate-card";
+import { splitSummaryUrl } from "../components/incidents-view";
 import { formatRoute, parseRoute } from "../hooks/use-route";
 
 describe("console routes", () => {
@@ -20,5 +21,15 @@ describe("budget top-up", () => {
   test("covers the overspend plus headroom, rounded up to $5", () => {
     const t = { spent_cents: 14810, budget_cents: 2000 } as Ticket;
     expect(suggestedTopUpCents(t)).toBe(14000); // $128.10 over + $10 = $138.10 -> $140
+  });
+});
+
+describe("incident summary", () => {
+  test("splits a trailing URL off the summary", () => {
+    expect(splitSummaryUrl("CI failed on main (Gate): https://x/runs/1")).toEqual([
+      "CI failed on main (Gate)",
+      "https://x/runs/1",
+    ]);
+    expect(splitSummaryUrl("no link here")).toEqual(["no link here", ""]);
   });
 });

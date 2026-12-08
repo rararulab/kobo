@@ -8,6 +8,18 @@ import {
   shortSha,
 } from "@kobo/sdk";
 
+const STATUS_LABEL: Record<string, string> = {
+  open: "未处理",
+  mitigating: "处理中",
+  resolved: "已解决",
+};
+
+/** "CI failed on main (Gate): https://…/runs/1" -> ["CI failed on main (Gate)", "https://…/runs/1"] */
+export function splitSummaryUrl(summary: string): [string, string] {
+  const m = summary.match(/^(.*?)[:：]?\s*(https?:\/\/\S+)\s*$/);
+  return m ? [m[1] ?? summary, m[2] ?? ""] : [summary, ""];
+}
+
 interface IncidentsViewProps {
   incidents: Incident[];
   events: LedgerEvent[];
@@ -80,6 +92,7 @@ export function IncidentsView({
         ) : (
           sorted.map((inc) => {
             const resolved = inc.status === "resolved";
+            const [text, url] = splitSummaryUrl(inc.summary);
             return (
               <div key={inc.id} className="flex items-center gap-3 px-4 py-3">
                 <span
@@ -100,11 +113,24 @@ export function IncidentsView({
                     )}
                     title={inc.summary}
                   >
-                    {inc.summary}
+                    {text}
                   </div>
                   <div className="text-caption text-muted-foreground">
                     <span className="font-mono">{inc.id}</span> · {inc.severity.toUpperCase()} ·{" "}
-                    {inc.status}
+                    {STATUS_LABEL[inc.status] ?? inc.status}
+                    {url ? (
+                      <>
+                        {" · "}
+                        <a
+                          href={url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[var(--brand)] hover:underline"
+                        >
+                          查看 CI
+                        </a>
+                      </>
+                    ) : null}
                     {inc.linked_ticket_id ? (
                       <>
                         {" · "}
