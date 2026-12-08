@@ -1,5 +1,7 @@
 import { MarkdownContent } from "@/components/markdown-content";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { parseDollarsToCents } from "@/lib/console";
 import type { HumanGate, KoboClient, Ticket } from "@kobo/sdk";
 import { formatUsd } from "@kobo/sdk";
 import { useState } from "react";
@@ -38,15 +40,21 @@ export function GateCard({
 }: GateCardProps) {
   const [busy, setBusy] = useState(false);
   const isBudget = gate.category === "billing_budget";
-  const topUp = isBudget ? suggestedTopUpCents(ticket) : 0;
+  const [amount, setAmount] = useState(() =>
+    isBudget ? String(suggestedTopUpCents(ticket) / 100) : "",
+  );
+  const [note, setNote] = useState("");
+  const topUp = isBudget ? (parseDollarsToCents(amount) ?? 0) : 0;
 
   async function resolve(approve: boolean) {
     setBusy(true);
+    const base = note.trim() || (approve ? "已在 Kobo 控制台批准" : "已在 Kobo 控制台取消");
     try {
       await client.resolveGate({
         gate_id: gate.id,
         approve,
-        note: approve ? "已在 Kobo 控制台批准" : "已在 Kobo 控制台取消",
+        // The gate stores no amount, so the note carries it for the decision history.
+        note: approve && topUp > 0 ? `${base}（追加 ${formatUsd(topUp)}）` : base,
         extra_budget_cents: approve ? topUp : 0,
       });
       onResolved(approve ? `${gate.ticket_id} 继续执行` : `${gate.ticket_id} 已取消`);
@@ -59,7 +67,7 @@ export function GateCard({
 
   return (
     <div className="flex flex-wrap items-start justify-between gap-4 px-5 py-4">
-      <div className="flex min-w-0 max-w-[72ch] flex-1 flex-col gap-1.5">
+      <div className="flex min-w-0 max-w-[72ch] flex-1 basis-64 flex-col gap-1.5">
         <div className="flex items-center gap-2 text-caption text-muted-foreground">
           <span className="h-1.5 w-1.5 rounded-full bg-[var(--state-warn)]" />
           <span className="font-medium text-[var(--state-warn)]">
@@ -90,12 +98,36 @@ export function GateCard({
         ) : (
           <MarkdownContent content={gate.prompt} />
         )}
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          {isBudget ? (
+            <span className="flex items-center gap-1.5 whitespace-nowrap text-label text-muted-foreground">
+              追加 $
+              <Input
+                type="number"
+                inputMode="decimal"
+                min={0}
+                step={5}
+                aria-label="追加预算（美元）"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                className="h-7 w-24 tabular-nums"
+              />
+            </span>
+          ) : null}
+          <Input
+            aria-label="备注"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="备注（可选）"
+            className="h-7 min-w-0 flex-1 basis-48"
+          />
+        </div>
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <Button variant="outline" disabled={busy} onClick={() => void resolve(false)}>
           取消工单
         </Button>
-        <Button disabled={busy} onClick={() => void resolve(true)}>
+        <Button disabled={busy || (isBudget && topUp <= 0)} onClick={() => void resolve(true)}>
           {isBudget ? `追加 ${formatUsd(topUp)} 并继续` : "批准"}
         </Button>
       </div>

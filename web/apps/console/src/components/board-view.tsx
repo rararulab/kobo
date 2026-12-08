@@ -1,10 +1,17 @@
 import { LiveActivityStrip, LiveTimer, lastNonEmptyLine } from "@/components/live-run-panel";
-import { AgentAvatar, KindPill, PriorityBars, StageIcon } from "@/components/status-glyphs";
+import {
+  AgentAvatar,
+  KindPill,
+  PriorityBars,
+  StageIcon,
+  TicketFlags,
+} from "@/components/status-glyphs";
 import { cn } from "@/lib/utils";
 import {
   type ActiveRunRecord,
   BOARD_COLUMNS,
   type ParsedRunRecord,
+  type Project,
   STAGE_LABELS,
   type Ticket,
   type UsageRecord,
@@ -17,6 +24,7 @@ import { Check, GitCommitHorizontal, RotateCw } from "lucide-react";
 
 interface BoardViewProps {
   tickets: Ticket[];
+  projects: Project[];
   usage: UsageRecord[];
   runs: ParsedRunRecord[];
   activeRuns: ActiveRunRecord[];
@@ -36,6 +44,7 @@ const ACTIVE_STAGES = new Set(["implementing", "verifying", "reviewing", "holdou
 
 export function BoardView({
   tickets,
+  projects,
   usage,
   runs,
   activeRuns,
@@ -168,6 +177,10 @@ export function BoardView({
                         {/* Row 3: Quiet Chips & Metadata */}
                         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                           <KindPill kind={t.kind} />
+                          <TicketFlags
+                            ticket={t}
+                            project={projects.find((p) => p.id === t.project_id)}
+                          />
                           {t.verify_retries > 0 ? (
                             <span
                               title={`验证重试 ${t.verify_retries} 次`}

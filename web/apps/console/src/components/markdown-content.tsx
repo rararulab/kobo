@@ -273,5 +273,5 @@ export function MarkdownContent({ content, className }: MarkdownContentProps) {
     }
   }
 
-  return <div className={cn("kobo-prose", className)}>{blocks}</div>;
+  return <div className={cn("kobo-prose [overflow-wrap:anywhere]", className)}>{blocks}</div>;
 }

@@ -28,6 +28,7 @@ export interface Project {
   verify_cmd: string;
   holdout_cmd: string;
   cloud_target: string;
+  blueprint?: { max_research_rounds?: number };
 }
 
 export interface Ticket {
@@ -51,6 +52,9 @@ export interface Ticket {
   /** Human comments (platform or GitHub) carried into the next implement prompt. */
   human_feedback?: string;
   next_step?: string;
+  created_at?: number;
+  /** Unix s of the last stage change or spend. */
+  updated_at?: number;
 }
 
 export interface HumanGate {
@@ -61,6 +65,9 @@ export interface HumanGate {
   prompt: string;
   status: GateStatus;
   resolution_note: string;
+  created_at?: number;
+  /** Unix s; 0 while pending. */
+  resolved_at?: number;
 }
 
 export interface Incident {

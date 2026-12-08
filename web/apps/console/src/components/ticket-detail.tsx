@@ -1,11 +1,27 @@
 import { GateCard } from "@/components/gate-card";
 import { LiveRunCard } from "@/components/live-run-panel";
 import { MarkdownContent } from "@/components/markdown-content";
-import { AgentAvatar, KindPill, PriorityBars, StageIcon } from "@/components/status-glyphs";
+import {
+  AgentAvatar,
+  KindPill,
+  PriorityBars,
+  StageIcon,
+  TicketFlags,
+} from "@/components/status-glyphs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import {
+  CLOSED_STAGES,
+  TERMINAL_STAGES,
+  collapseEvents,
+  eventKindLabel,
+  formatEventTime,
+  parseDollarsToCents,
+} from "@/lib/console";
 import { cn } from "@/lib/utils";
-import type { HumanGate, KoboClient, TicketLease } from "@kobo/sdk";
+import type { HumanGate, KoboClient, Project, TicketLease } from "@kobo/sdk";
 import {
   type ActiveRunRecord,
   type LedgerEvent,
@@ -26,6 +42,7 @@ import {
 } from "@kobo/sdk";
 import {
   ArrowLeft,
+  Ban,
   Check,
   ChevronDown,
   ChevronRight,
@@ -33,8 +50,11 @@ import {
   Copy,
   GitCommitHorizontal,
   Loader2,
+  PauseCircle,
   Play,
+  RotateCcw,
   Terminal,
+  Wallet,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -54,7 +74,14 @@ interface TicketDetailProps {
   /** A decision this ticket is waiting on, answered right here. */
   pendingGate?: HumanGate;
   onGateResolved: (msg: string) => void;
+  project?: Project;
+  /** A ticket action landed: toast it and refresh. */
+  onChanged: (msg: string) => void;
 }
+
+/** Brief lines (or characters) shown before "展开全文". */
+const BRIEF_LINES = 12;
+const BRIEF_CHARS = 1200;
 
 function RunTimelineCard({
   run,
@@ -188,6 +215,8 @@ export function TicketDetail({
   lease,
   pendingGate,
   onGateResolved,
+  project,
+  onChanged,
 }: TicketDetailProps) {
   const stepIdx = PIPELINE_STEPS.indexOf(ticket.stage);
   const pinned = isShaPinned(ticket);
@@ -211,7 +240,7 @@ export function TicketDetail({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-11 shrink-0 items-center justify-between border-b border-surface-border px-4">
+      <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-surface-border px-4 py-1.5">
         <div className="flex min-w-0 items-center gap-2">
           <Button variant="ghost" size="sm" onClick={onBack}>
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -221,18 +250,31 @@ export function TicketDetail({
           <span className="font-mono text-xs font-medium text-foreground">{ticket.id}</span>
           <KindPill kind={ticket.kind} />
         </div>
-        <div className="flex items-center gap-2">
-          {ticket.stage !== "live" && ticket.stage !== "cancelled" ? (
-            <Button size="sm" variant="secondary" disabled={loopTriggering} onClick={onTriggerLoop}>
+        {TERMINAL_STAGES.has(ticket.stage) ? null : (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <TicketActions
+              ticket={ticket}
+              client={client}
+              pendingGate={pendingGate}
+              onDone={onChanged}
+            />
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-7 w-7"
+              disabled={loopTriggering}
+              onClick={onTriggerLoop}
+              title="立即运行工厂循环"
+              aria-label="立即运行工厂循环"
+            >
               {loopTriggering ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Play className="h-3.5 w-3.5 text-[var(--state-live)]" />
+                <Play className="h-3.5 w-3.5" />
               )}
-              立即运行循环
             </Button>
-          ) : null}
-        </div>
+          </div>
+        )}
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row">
@@ -246,6 +288,7 @@ export function TicketDetail({
                 </span>
                 <span className="text-faint-foreground">·</span>
                 <span className="font-mono text-xs text-faint-foreground">{ticket.project_id}</span>
+                <TicketFlags ticket={ticket} project={project} />
               </div>
               <h1 className="text-xl font-semibold leading-tight tracking-tight text-foreground">
                 {ticket.title}
@@ -272,7 +315,7 @@ export function TicketDetail({
                 说明
               </h2>
               <div className="rounded-xl border-[0.5px] border-surface-border bg-surface/60 px-5 py-4 shadow-[var(--surface-shadow)]">
-                <MarkdownContent content={ticket.brief || "暂无详细说明。"} />
+                <CollapsibleBrief brief={ticket.brief || "暂无详细说明。"} />
               </div>
             </section>
 
@@ -379,24 +422,29 @@ export function TicketDetail({
                   动态（{ticketEvents.length}）
                 </h2>
                 <div className="divide-y divide-surface-border/60 rounded-xl border border-surface-border bg-surface/50">
-                  {ticketEvents.slice(0, 20).map((ev) => (
-                    <div key={ev.seq} className="flex items-start gap-3 px-3.5 py-2.5 text-xs">
-                      <span className="shrink-0 font-mono text-[10.5px] text-faint-foreground">
-                        #{ev.seq}
-                      </span>
-                      <Badge variant="default" className="shrink-0 font-mono text-[10px]">
-                        {ev.kind}
-                      </Badge>
-                      <span className="min-w-0 flex-1 text-foreground">
-                        {getEventMessage(ev) || ev.actor}
-                      </span>
-                      <span className="shrink-0 font-mono text-[10.5px] text-faint-foreground">
-                        {ev.timestamp
-                          ? new Date(ev.timestamp * 1000).toLocaleTimeString([], { hour12: false })
-                          : ""}
-                      </span>
-                    </div>
-                  ))}
+                  {collapseEvents(ticketEvents, getEventMessage)
+                    .slice(0, 20)
+                    .map(({ ev, count }, idx) => (
+                      <div
+                        key={`${idx}-${ev.seq}`}
+                        className="flex items-start gap-3 px-3.5 py-2.5 text-xs"
+                      >
+                        <Badge variant="default" className="shrink-0 text-[10px]" title={ev.kind}>
+                          {eventKindLabel(ev.kind)}
+                        </Badge>
+                        <span className="min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]">
+                          {getEventMessage(ev) || ev.actor}
+                          {count > 1 ? (
+                            <span className="ml-1.5 tabular-nums text-muted-foreground">
+                              ×{count}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10.5px] text-faint-foreground">
+                          {formatEventTime(ev.timestamp)}
+                        </span>
+                      </div>
+                    ))}
                 </div>
               </section>
             ) : null}
@@ -533,6 +581,7 @@ function FeedbackSection({
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
   const deps = ticket.blocked_by ?? [];
+  const closed = CLOSED_STAGES.has(ticket.stage);
 
   async function send() {
     const text = body.trim();
@@ -572,17 +621,208 @@ function FeedbackSection({
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void send();
         }}
         rows={3}
-        placeholder="给智能体的反馈，或 /approve [cents] · /reject · /hold · /rework <note>（⌘↵ 发送）"
-        className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-xs"
+        disabled={closed}
+        placeholder={
+          closed ? "工单已结束，不再接收反馈。" : "写给智能体的反馈，下一轮开发时会带上（⌘↵ 发送）"
+        }
+        className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-60"
       />
       <div>
-        <Button size="sm" onClick={() => void send()} disabled={sending || !body.trim()}>
+        <Button
+          size="sm"
+          onClick={() => void send()}
+          disabled={closed || sending || !body.trim()}
+          className="disabled:bg-surface-raised disabled:text-muted-foreground disabled:opacity-100"
+        >
           {sending ? "发送中…" : "发送"}
         </Button>
       </div>
     </section>
   );
 }
+
+function CollapsibleBrief({ brief }: { brief: string }) {
+  const [full, setFull] = useState(false);
+  const lines = brief.split("\n");
+  const long = lines.length > BRIEF_LINES || brief.length > BRIEF_CHARS;
+  const shown =
+    full || !long ? brief : lines.slice(0, BRIEF_LINES).join("\n").slice(0, BRIEF_CHARS);
+  return (
+    <>
+      <MarkdownContent content={shown} />
+      {long ? (
+        <button
+          type="button"
+          onClick={() => setFull((v) => !v)}
+          className="mt-2 cursor-pointer text-label text-[var(--brand)] hover:underline"
+        >
+          {full ? "收起" : "展开全文"}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
+type ActionKind = "rework" | "hold" | "reject" | "approve";
+
+const ACTION_DONE: Record<ActionKind, string> = {
+  rework: "已退回重做",
+  hold: "已暂停，等你决定",
+  reject: "已取消",
+  approve: "已追加预算，继续执行",
+};
+
+/** Per-ticket steering, sent as the slash commands the comment endpoint already understands. */
+function TicketActions({
+  ticket,
+  client,
+  pendingGate,
+  onDone,
+}: {
+  ticket: Ticket;
+  client: KoboClient;
+  pendingGate?: HumanGate;
+  onDone: (msg: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [dialog, setDialog] = useState<"reject" | "approve" | null>(null);
+  const [amount, setAmount] = useState("10");
+  const stage = ticket.stage;
+  // `/rework` only moves a ticket that is past implementing; `/hold` needs a running ticket with
+  // no open decision; `/approve` resolves the open decision, so it needs one.
+  const canRework = REWORKABLE.has(stage);
+  const canHold = !pendingGate && RUNNABLE.has(stage);
+  const cents = parseDollarsToCents(amount);
+
+  async function run(kind: ActionKind, body: string) {
+    setBusy(true);
+    try {
+      await client.commentTicket({ ticket_id: ticket.id, body });
+      setDialog(null);
+      onDone(`${ticket.id} ${ACTION_DONE[kind]}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "未知错误";
+      onDone(`操作失败：${msg === "CommandNotApplicable" ? "当前状态下不能执行这个操作" : msg}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy || !canRework}
+        title={canRework ? "退回开发阶段重做" : "只在调研、验证、评审、留出测试或发布阶段可用"}
+        onClick={() => void run("rework", "/rework")}
+      >
+        <RotateCcw className="hidden h-3.5 w-3.5 sm:block" />
+        重试
+      </Button>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy || !canHold}
+        title={canHold ? "停下来等你决定" : "只在工单运行中、没有待决事项时可用"}
+        onClick={() => void run("hold", "/hold")}
+      >
+        <PauseCircle className="hidden h-3.5 w-3.5 sm:block" />
+        暂停
+      </Button>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy || !pendingGate}
+        title={pendingGate ? "追加预算并让工单继续" : "只在工单等你决定时可用"}
+        onClick={() => setDialog("approve")}
+      >
+        <Wallet className="hidden h-3.5 w-3.5 sm:block" />
+        追加预算
+      </Button>
+      <Button size="sm" variant="destructive" disabled={busy} onClick={() => setDialog("reject")}>
+        <Ban className="hidden h-3.5 w-3.5 sm:block" />
+        取消工单
+      </Button>
+
+      <Dialog open={dialog !== null} onOpenChange={(o) => !o && setDialog(null)}>
+        <DialogContent className="flex flex-col gap-3 p-5">
+          {dialog === "reject" ? (
+            <>
+              <DialogTitle className="text-body font-semibold">取消 {ticket.id}？</DialogTitle>
+              <DialogDescription className="text-label text-muted-foreground">
+                工单会停止所有工作并标记为已取消，之后不能恢复。
+              </DialogDescription>
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" onClick={() => setDialog(null)}>
+                  再想想
+                </Button>
+                <Button
+                  variant="destructive"
+                  disabled={busy}
+                  onClick={() => void run("reject", "/reject")}
+                >
+                  确认取消
+                </Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <DialogTitle className="text-body font-semibold">给 {ticket.id} 追加预算</DialogTitle>
+              <DialogDescription className="text-label text-muted-foreground">
+                已花费 {formatUsd(ticket.spent_cents)}，上限 {formatUsd(ticket.budget_cents)}
+                。追加后会批准当前待决事项，工单继续执行。
+              </DialogDescription>
+              <span className="flex items-center gap-2 text-label text-muted-foreground">
+                追加 $
+                <Input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  step={5}
+                  aria-label="追加预算（美元）"
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  className="w-28 tabular-nums"
+                />
+              </span>
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" onClick={() => setDialog(null)}>
+                  取消
+                </Button>
+                <Button
+                  disabled={busy || cents === null}
+                  onClick={() => {
+                    if (cents !== null) void run("approve", `/approve ${cents}`);
+                  }}
+                >
+                  {cents === null ? "追加" : `追加 ${formatUsd(cents)}`}
+                </Button>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+const RUNNABLE: ReadonlySet<string> = new Set([
+  "queued",
+  "researching",
+  "implementing",
+  "verifying",
+  "reviewing",
+  "holdout",
+  "releasing",
+]);
+const REWORKABLE: ReadonlySet<string> = new Set([
+  "researching",
+  "verifying",
+  "reviewing",
+  "holdout",
+  "releasing",
+]);
 
 /** The ticket's own event history from the API (telemetry holds only the newest 80 overall). */
 function useTicketHistory(client: KoboClient, ticketId: string, version: string): LedgerEvent[] {

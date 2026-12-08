@@ -1,8 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import type { Ticket } from "@kobo/sdk";
+import type { LedgerEvent, Project, Ticket } from "@kobo/sdk";
 import { suggestedTopUpCents } from "../components/gate-card";
 import { splitSummaryUrl } from "../components/incidents-view";
 import { formatRoute, parseRoute } from "../hooks/use-route";
+import {
+  addedBudgetFromNote,
+  collapseEvents,
+  formatEventTime,
+  isSpinning,
+  needsAttention,
+  parseDollarsToCents,
+} from "./console";
 
 describe("console routes", () => {
   test("round-trip view, ticket and project through the hash", () => {
@@ -31,5 +39,81 @@ describe("incident summary", () => {
       "https://x/runs/1",
     ]);
     expect(splitSummaryUrl("no link here")).toEqual(["no link here", ""]);
+  });
+});
+
+describe("event time", () => {
+  const now = new Date(2026, 11, 8, 15, 0);
+  const at = (...a: [number, number, number, number, number]) => new Date(...a).getTime() / 1000;
+  test("today shows only the time", () => {
+    expect(formatEventTime(at(2026, 11, 8, 9, 5), now)).toBe("09:05");
+  });
+  test("yesterday is relative, older days carry the date", () => {
+    expect(formatEventTime(at(2026, 11, 7, 0, 36), now)).toBe("昨天 00:36");
+    expect(formatEventTime(at(2026, 11, 6, 14, 2), now)).toBe("12-06 14:02");
+    expect(formatEventTime(at(2025, 11, 6, 14, 2), now)).toBe("2025-12-06 14:02");
+    expect(formatEventTime(0, now)).toBe("");
+  });
+});
+
+describe("event collapsing", () => {
+  const ev = (seq: number, kind: string, message: string) =>
+    ({
+      seq,
+      kind,
+      message,
+      timestamp: seq,
+      actor: "",
+      project_id: "",
+      entity_id: "",
+    }) as LedgerEvent;
+  test("folds consecutive identical kind+message only", () => {
+    const rows = collapseEvents(
+      [ev(5, "a", "x"), ev(4, "a", "x"), ev(3, "a", "x"), ev(2, "b", "x"), ev(1, "a", "x")],
+      (e) => e.message ?? "",
+    );
+    expect(rows.map((r) => [r.ev.seq, r.count])).toEqual([
+      [5, 3],
+      [2, 1],
+      [1, 1],
+    ]);
+  });
+});
+
+describe("attention", () => {
+  const now = 1_800_000_000;
+  const t = (o: Partial<Ticket>) =>
+    ({ stage: "implementing", spent_cents: 0, budget_cents: 500, updated_at: now, ...o }) as Ticket;
+  test("flags waiting, failed, over budget and stale open tickets", () => {
+    expect(needsAttention(t({}), now)).toBe(false);
+    expect(needsAttention(t({ stage: "waiting_human" }), now)).toBe(true);
+    expect(needsAttention(t({ stage: "failed" }), now)).toBe(true);
+    expect(needsAttention(t({ spent_cents: 501 }), now)).toBe(true);
+    expect(needsAttention(t({ updated_at: now - 6 * 3600 - 1 }), now)).toBe(true);
+    expect(needsAttention(t({ updated_at: now - 3600 }), now)).toBe(false);
+  });
+  test("never flags live or cancelled tickets", () => {
+    expect(needsAttention(t({ stage: "live", spent_cents: 9999 }), now)).toBe(false);
+    expect(needsAttention(t({ stage: "cancelled", updated_at: 1 }), now)).toBe(false);
+  });
+  test("spinning uses the project's research cap, else 8", () => {
+    const p = { blueprint: { max_research_rounds: 2 } } as Project;
+    expect(isSpinning({ research_rounds: 3 }, p)).toBe(true);
+    expect(isSpinning({ research_rounds: 3 })).toBe(false);
+    expect(isSpinning({ research_rounds: 9 })).toBe(true);
+  });
+});
+
+describe("budget input", () => {
+  test("dollars to cents, rejecting empty or non-positive input", () => {
+    expect(parseDollarsToCents("140")).toBe(14000);
+    expect(parseDollarsToCents("$12.5")).toBe(1250);
+    expect(parseDollarsToCents("")).toBeNull();
+    expect(parseDollarsToCents("-3")).toBeNull();
+    expect(parseDollarsToCents("abc")).toBeNull();
+  });
+  test("reads the top-up back out of an approval note", () => {
+    expect(addedBudgetFromNote("已在 Kobo 控制台批准（追加 $140）")).toBe("$140");
+    expect(addedBudgetFromNote("ok")).toBe("");
   });
 });

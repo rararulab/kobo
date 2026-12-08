@@ -14,7 +14,9 @@ import { Button } from "@/components/ui/button";
 import { useRoute } from "@/hooks/use-route";
 import { useTelemetry } from "@/hooks/use-telemetry";
 import { useTheme } from "@/hooks/use-theme";
+import { eventMatches, gateMatches } from "@/lib/console";
 import { extractRuns, filterTickets, selectAgentAlerts } from "@kobo/sdk";
+import { Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentHealthBanner } from "./components/agent-health-banner";
 
@@ -154,10 +156,12 @@ export function App() {
 
   const pendingGates = gates.filter((g) => g.status === "pending").length;
   const projectCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
+    const counts: Record<string, { active: number; total: number }> = {};
     for (const t of tickets) {
-      if (t.stage === "live" || t.stage === "cancelled" || t.stage === "failed") continue;
-      counts[t.project_id] = (counts[t.project_id] ?? 0) + 1;
+      const c = counts[t.project_id] ?? { active: 0, total: 0 };
+      c.total += 1;
+      if (t.stage !== "live" && t.stage !== "cancelled" && t.stage !== "failed") c.active += 1;
+      counts[t.project_id] = c;
     }
     return counts;
   }, [tickets]);
@@ -208,11 +212,13 @@ export function App() {
                 onCopied={() => notify("已复制运行输出")}
                 client={client}
                 onNotify={notify}
+                project={projects.find((p) => p.id === selectedTicket.project_id)}
                 lease={leases.find((l) => l.ticket_id === selectedTicket.id)}
                 pendingGate={gates.find(
                   (g) => g.ticket_id === selectedTicket.id && g.status === "pending",
                 )}
                 onGateResolved={onGateResolved}
+                onChanged={onGateResolved}
               />
             </div>
           ) : (
@@ -220,6 +226,8 @@ export function App() {
               <Topbar
                 lead={VIEW_LEADS[view]}
                 showLayoutToggle={view === "pipeline"}
+                // Agents are shared across projects and have nothing to search.
+                showFilters={view !== "gateway"}
                 layoutMode={layoutMode}
                 projects={projects}
                 selectedProject={selectedProject}
@@ -272,6 +280,7 @@ export function App() {
                   layoutMode === "board" ? (
                     <BoardView
                       tickets={visibleTickets}
+                      projects={projects}
                       usage={usage}
                       runs={runs}
                       activeRuns={activeRuns}
@@ -281,6 +290,7 @@ export function App() {
                   ) : (
                     <PipelineView
                       tickets={visibleTickets}
+                      projects={projects}
                       usage={usage}
                       selectedTicketId={selectedTicketId}
                       onSelectTicket={openTicket}
@@ -288,11 +298,15 @@ export function App() {
                   )
                 ) : view === "gates" ? (
                   <GatesView
-                    gates={
-                      selectedProject
-                        ? gates.filter((g) => g.project_id === selectedProject)
-                        : gates
-                    }
+                    gates={gates.filter(
+                      (g) =>
+                        (!selectedProject || g.project_id === selectedProject) &&
+                        gateMatches(
+                          g,
+                          tickets.find((t) => t.id === g.ticket_id),
+                          search,
+                        ),
+                    )}
                     tickets={tickets}
                     client={client}
                     onResolved={onGateResolved}
@@ -302,8 +316,14 @@ export function App() {
                   <GatewayView gateway={data?.gateway} usage={usage} />
                 ) : view === "incidents" ? (
                   <IncidentsView
-                    incidents={incidents}
-                    events={events}
+                    incidents={incidents.filter(
+                      (i) =>
+                        (!selectedProject || i.project_id === selectedProject) &&
+                        `${i.id} ${i.summary} ${i.linked_ticket_id}`
+                          .toLowerCase()
+                          .includes(search.trim().toLowerCase()),
+                    )}
+                    events={events.filter((ev) => eventMatches(ev, selectedProject, search))}
                     selfUpgrade={data?.self_upgrade}
                     onSelectTicket={openTicket}
                   />
@@ -350,10 +370,21 @@ export function App() {
         onToggleTheme={toggleTheme}
       />
 
+      {projects.length > 0 ? (
+        <button
+          type="button"
+          onClick={() => setComposerOpen(true)}
+          aria-label="新需求"
+          className="fixed bottom-5 right-5 z-30 grid h-12 w-12 cursor-pointer place-items-center rounded-full bg-primary text-primary-foreground shadow-lg active:scale-95 md:hidden"
+        >
+          <Plus className="h-5 w-5" />
+        </button>
+      ) : null}
+
       {toastMsg ? (
         <div
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-40 rounded-lg border border-surface-border bg-popover px-3.5 py-2 text-xs font-medium text-popover-foreground shadow-lg"
+          className="fixed bottom-20 right-4 md:bottom-4 z-40 rounded-lg border border-surface-border bg-popover px-3.5 py-2 text-xs font-medium text-popover-foreground shadow-lg"
         >
           {toastMsg}
         </div>
