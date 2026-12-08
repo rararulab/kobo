@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/rararulab/kobo/compare/v0.7.1...v0.8.0) (2026-12-08)
+
+
+### Features
+
+* **console:** per-ticket steering, attention flags, decision history ([#87](https://github.com/rararulab/kobo/issues/87)) ([c859fb1](https://github.com/rararulab/kobo/commit/c859fb1c125aa5a8d287fe8bf455b98e5939c0b5))
+
 ## [0.7.1](https://github.com/rararulab/kobo/compare/v0.7.0...v0.7.1) (2026-12-08)
 
 
