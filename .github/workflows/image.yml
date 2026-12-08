@@ -1,26 +1,19 @@
 name: Build Kobo Image
 
+# arm64 only: the one node that runs Kobo (local-rara) is Apple Silicon. On amd64, build locally
+# (deploy/README.md).
 on:
-  push:
-    branches: [main]
-    paths:
-      - "src/**"
-      - "vendor/**"
-      - "build.zig"
-      - "build.zig.zon"
-      - "deploy/**"
-      - ".github/workflows/image.yml"
+  # By hand: publishes only :<sha> of the chosen branch, which Flux never deploys.
   workflow_dispatch:
-  # release.yml: the same build, also tagged with the release version (e.g. 0.3.1).
+  # release.yml, after the gates passed on `ref`: also tags the release version and `latest`.
   workflow_call:
     inputs:
+      ref:
+        type: string
+        required: true
       version:
         type: string
         required: true
-
-concurrency:
-  group: image-${{ inputs.version || 'main' }}
-  cancel-in-progress: ${{ !inputs.version }}
 
 permissions:
   contents: read
@@ -28,15 +21,15 @@ permissions:
 
 jobs:
   build:
-    strategy:
-      matrix:
-        include:
-          - { platform: linux/amd64, runner: ubuntu-latest, arch: amd64 }
-          - { platform: linux/arm64, runner: ubuntu-24.04-arm, arch: arm64 } # local-rara (Apple Silicon)
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    env:
+      # Sandbox pods pull kobo:<sha> (KOBO_IMAGE_SHA), so this tag must exist for every release.
+      IMAGE: ghcr.io/rararulab/kobo:${{ inputs.ref || github.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -47,30 +40,16 @@ jobs:
         with:
           context: .
           file: deploy/Dockerfile
-          platforms: ${{ matrix.platform }}
-          build-args: GIT_SHA=${{ github.sha }}
+          platforms: linux/arm64
+          build-args: GIT_SHA=${{ inputs.ref || github.sha }}
           push: true
-          tags: ghcr.io/rararulab/kobo:${{ github.sha }}-${{ matrix.arch }}
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha,scope=arm64
+          cache-to: type=gha,mode=max,scope=arm64
       - name: Smoke the image
-        run: docker run --rm --entrypoint kobo ghcr.io/rararulab/kobo:${{ github.sha }}-${{ matrix.arch }} version
-
-  manifest:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish multi-arch tags
+        run: docker run --rm --entrypoint kobo "$IMAGE" version
+      - name: Tag the release (Flux deploys the version tag)
+        if: inputs.version
         env:
           VERSION: ${{ inputs.version }}
-        run: |
-          docker buildx imagetools create \
-            -t ghcr.io/rararulab/kobo:${{ github.sha }} -t ghcr.io/rararulab/kobo:latest \
-            ${VERSION:+-t ghcr.io/rararulab/kobo:$VERSION} \
-            ghcr.io/rararulab/kobo:${{ github.sha }}-amd64 ghcr.io/rararulab/kobo:${{ github.sha }}-arm64
+        run: docker buildx imagetools create -t "ghcr.io/rararulab/kobo:$VERSION" -t ghcr.io/rararulab/kobo:latest "$IMAGE"

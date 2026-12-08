@@ -15,8 +15,9 @@ cp deploy/kobo.env.example deploy/kobo.env   # fill in tokens; never commit it
 docker compose -f deploy/compose.yml up -d --scale worker=4
 ```
 
-The image is published as `ghcr.io/rararulab/kobo:latest` (and `:<sha>`) on every main push that
-touches the binary or `deploy/`. Containers do not self-upgrade; pull a new image instead.
+Each release publishes the image, for arm64 only, as `ghcr.io/rararulab/kobo:X.Y.Z`, `:<sha>` and
+`:latest`. On amd64, add `--build` to the command above. Containers do not self-upgrade; pull a new
+image instead.
 
 Limits: SQLite needs every role on one host (or one volume with working POSIX locks). Agent
 logins come from env (`CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `GEMINI_API_KEY`); sandboxes use backend `none`
@@ -32,10 +33,14 @@ change any of that, edit the YAML in kobo-gitops; don't `kubectl apply` it here.
 and the CloudNativePG operator.
 
 Releases: release-please keeps a release PR open on this repo. Merging it tags `vX.Y.Z`, and
-`release.yml` reruns the gates, attaches binaries and publishes `ghcr.io/rararulab/kobo:X.Y.Z`. Flux
+`release.yml` runs the full gates on that commit, then publishes `ghcr.io/rararulab/kobo:X.Y.Z`. Flux
 image automation commits that tag to kobo-gitops within about 5 minutes and rolls the
-deployments. Main commits still publish `:<sha>` images (used by sandboxes and for testing), but
-only release tags deploy. `kobo version` shows what is running.
+deployments. The same image is tagged `:<sha>`, which sandbox pods pull. `kobo version` shows what
+is running.
+
+To save Actions minutes, other main pushes build no image, and run the gates only when no PR run has
+passed them on the same tree. On demand: `gh workflow run image.yml --ref <branch>` for a `:<sha>`
+test image, `gh workflow run binaries.yml -f tag=vX.Y.Z` for downloadable binaries.
 
 Node prerequisites (local-rara): OrbStack with k8s enabled, `orb config set network_proxy none`
 (LESSONS #18), and `app.start_at_login true`. Flux is pinned to v2.9.1 (v2.10 needs Kubernetes ≥1.35).

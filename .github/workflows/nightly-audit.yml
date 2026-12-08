@@ -8,6 +8,7 @@ on:
 jobs:
   nightly-audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: goto-bus-stop/setup-zig@v2

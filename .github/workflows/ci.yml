@@ -1,14 +1,29 @@
 name: Kobo CI & Architectural Gate
 
+# The full gates, in one job (GitHub bills every job rounded up to a minute). They run on every PR,
+# and from release.yml on a release commit or on a main commit whose tree no PR run has tested.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to verify
+        type: string
+        required: true
+
+# A new push to a PR cancels the run it replaces. Runs called from release.yml are never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # Production runs on Postgres: the store tests in src/runtime/pg_store_test.zig run against it
     # (they skip without -Dpg-test-url and wipe the database's public schema).
     services:
@@ -27,27 +42,33 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - uses: goto-bus-stop/setup-zig@v2
         with:
-          version: 0.16.0
-      - name: Build, AST Architectural Lint, TigerStyle & Unit/DST Tests
-        run: zig build && zig build check
-      - name: Unit Tests Against Postgres 16
-        run: zig build test -Dpg-test-url=postgres://kobo:kobo@127.0.0.1:5432/kobo_test --summary all
-      - name: External Black-Box Holdout Verification
-        run: ./holdout/verify.sh
-
-  web-verify:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v4
+          ref: ${{ inputs.ref }} # empty on a PR: its merge commit
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
-      - name: Install Bun workspace dependencies
-        run: bun install --frozen-lockfile
       - name: Biome Lint, TypeScript Strict, Unit Tests, Vite Build & Wrangler Dry-Run
-        run: bun run check
+        working-directory: web
+        run: bun install --frozen-lockfile && bun run check
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.16.0
+      - name: Build, AST Architectural Lint, TigerStyle & Unit/DST Tests (Postgres 16 included)
+        run: zig build && zig build check -Dpg-test-url=postgres://kobo:kobo@127.0.0.1:5432/kobo_test --summary all
+      - name: External Black-Box Holdout Verification
+        run: ./holdout/verify.sh
+
+      # Proof that this exact tree passed. release.yml looks it up by name, so merging a PR that was
+      # tested against the current main does not run the same gates again.
+      - name: Name the verified tree
+        id: tree
+        run: |
+          echo "sha=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+          git rev-parse HEAD > "$RUNNER_TEMP/verified-commit"
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true # without the proof, main just runs the gates again
+        with:
+          name: gates-${{ steps.tree.outputs.sha }}
+          path: ${{ runner.temp }}/verified-commit
+          retention-days: 14
+          overwrite: true

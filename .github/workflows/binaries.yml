@@ -1,0 +1,39 @@
+name: Release Binaries
+
+# By hand, for a release someone wants to download: `gh workflow run binaries.yml -f tag=vX.Y.Z`.
+# Building them for every release took about 14 billed minutes, and none was ever downloaded.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (vX.Y.Z)
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  binaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.16.0
+      - name: Build and attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          for target in x86_64-linux aarch64-linux aarch64-macos; do # zig cross-compiles, sqlite included
+            zig build -Doptimize=ReleaseSafe -Dtarget="$target" -Dcpu=baseline -Dgit-sha="$(git rev-parse HEAD)"
+            name="kobo-$TAG-$target"
+            mkdir "$name" && cp zig-out/bin/kobo README.md "$name"/
+            tar -czf "$name.tar.gz" "$name"
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+            gh release upload "$TAG" "$name.tar.gz" "$name.tar.gz.sha256" --clobber
+          done
