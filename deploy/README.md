@@ -46,3 +46,15 @@ secret; without it Kobo keeps using `<state_dir>/kobo.db` (SQLite).
 Moving an existing SQLite ledger: scale Kobo to 0, then from a pod with the volume run
 `kobo --state-dir /work/repo/.factory db copy-to "$KOBO_DATABASE_URL"` (refuses a non-empty
 database). Store tests against a live Postgres: `zig build test -Dpg-test-url=postgres://...`.
+
+### Sandbox (one pod per run)
+
+With `KOBO_SANDBOX=k8s` (set on coordinator and workers) every agent, verify and holdout step runs
+in its own short-lived pod (`engine/k8s_sandbox.zig`), attached with `kubectl run --rm -i` so
+output and exit code flow back as before (about 2s overhead). The pod mounts only its ticket's
+workspace (a subPath of `kobo-work`) and `agent-home` as `$HOME`. It cannot see other tickets,
+the holdouts or the database, and gets no service-account token and no Kobo secrets. It runs
+non-root with all capabilities dropped, RuntimeDefault seccomp, CPU/memory limits and a 1h
+deadline. `KOBO_SANDBOX_RUNTIME_CLASS` adds gVisor/Kata on nodes that have it. OrbStack's
+docker runtime does not, so local-rara uses runc. Agent CLI logins live in `agent-home`: log in
+once with `kubectl -n kobo exec -it deploy/kobo-worker -- claude` (or `codex login`).

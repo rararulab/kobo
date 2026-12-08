@@ -12,6 +12,7 @@ pub const engine = struct {
     pub const audit = @import("engine/audit.zig");
     pub const blueprint = @import("engine/blueprint.zig");
     pub const ci_watch = @import("engine/ci_watch.zig");
+    pub const k8s_sandbox = @import("engine/k8s_sandbox.zig");
     pub const feedback = @import("engine/feedback.zig");
     pub const row_merge = @import("engine/row_merge.zig");
     pub const commands = @import("engine/commands.zig");
@@ -65,6 +66,7 @@ test {
     _ = engine.audit;
     _ = engine.blueprint;
     _ = engine.ci_watch;
+    _ = engine.k8s_sandbox;
     _ = engine.feedback;
     _ = engine.row_merge;
     _ = engine.commands;

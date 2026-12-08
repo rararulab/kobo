@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const k8s_sandbox = @import("../engine/k8s_sandbox.zig");
 const runner = @import("runner.zig");
 const model = @import("../core/model.zig");
 const remote = @import("remote.zig");
@@ -21,8 +22,13 @@ pub const SandboxBackend = enum {
 pub const SandboxPolicy = struct {
     backend: SandboxBackend = .auto,
     docker_image: []const u8 = "ubuntu:24.04",
-    k8s_namespace: []const u8 = "meta-factory",
-    k8s_image: []const u8 = "ghcr.io/opc/meta-factory-worker:latest",
+    // k8s: one pod per run (engine/k8s_sandbox.zig). The worker shares `k8s_pvc` (mounted at
+    // `k8s_pvc_root`) with the sandbox pods; set from KOBO_SANDBOX_* env by the CLI.
+    k8s_namespace: []const u8 = "kobo",
+    k8s_image: []const u8 = "",
+    k8s_pvc: []const u8 = "kobo-work",
+    k8s_pvc_root: []const u8 = "/work",
+    k8s_runtime_class: []const u8 = "",
     ssh_host: []const u8 = "",
     ssh_remote_dir: []const u8 = "~/code/rararulab/kobo",
     memory_limit: []const u8 = "4g",
@@ -33,6 +39,18 @@ pub const SandboxPolicy = struct {
     hidden_read_dir: ?[]const u8 = null,
     /// Explicit caller-injected home directory (avoids libc `getenv` for static zero-libc Linux builds).
     home_dir: []const u8 = "/tmp",
+
+    /// k8s sandbox settings from KOBO_NAMESPACE / KOBO_SANDBOX_{IMAGE,PVC,PVC_ROOT,RUNTIME_CLASS}.
+    pub fn withK8sEnv(self: SandboxPolicy, env: ?*const std.process.Environ.Map) SandboxPolicy {
+        const m = env orelse return self;
+        var p = self;
+        p.k8s_namespace = m.get("KOBO_NAMESPACE") orelse p.k8s_namespace;
+        p.k8s_image = m.get("KOBO_SANDBOX_IMAGE") orelse p.k8s_image;
+        p.k8s_pvc = m.get("KOBO_SANDBOX_PVC") orelse p.k8s_pvc;
+        p.k8s_pvc_root = m.get("KOBO_SANDBOX_PVC_ROOT") orelse p.k8s_pvc_root;
+        p.k8s_runtime_class = m.get("KOBO_SANDBOX_RUNTIME_CLASS") orelse p.k8s_runtime_class;
+        return p;
+    }
 };
 
 pub const SandboxHandle = struct {
@@ -139,14 +157,6 @@ pub fn provision(
     const cloned = probeCommand(gpa, io, &.{ "git", "clone", "--no-hardlinks", src_abs, workspace_dir });
     if (!cloned) try Io.Dir.cwd().createDirPath(io, workspace_dir);
 
-    if (effective == .k8s) {
-        const manifest = try renderK8sJobManifest(gpa, ticket_id, policy);
-        defer gpa.free(manifest);
-        const manifest_path = try std.fmt.allocPrint(gpa, "{s}/k8s-job.yaml", .{root_dir});
-        defer gpa.free(manifest_path);
-        try Io.Dir.cwd().writeFile(io, .{ .sub_path = manifest_path, .data = manifest });
-    }
-
     return .{ .ticket_id = try gpa.dupe(u8, ticket_id), .root_dir = root_dir, .workspace_dir = workspace_dir, .effective_backend = effective, .isolated_clone = cloned };
 }
 
@@ -236,14 +246,34 @@ fn execSeatbelt(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
     return runner.runArgv(gpa, io, sb_argv.items, req.handle.workspace_dir, req.state_dir, req.run_id, req.summary_cmd, req.extra_env);
 }
 
+/// One pod per run, attached: output and exit code come back through `kubectl run --rm -i`. The
+/// pod gets only `extra_env` (agent account dirs), never the worker's own secrets.
 fn execK8s(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
-    const manifest = try renderK8sJobManifest(gpa, req.handle.ticket_id, req.policy);
-    defer gpa.free(manifest);
-    const manifest_path = try std.fmt.allocPrint(gpa, "{s}/k8s-job-{s}.yaml", .{ req.handle.root_dir, req.run_id });
-    defer gpa.free(manifest_path);
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = manifest_path, .data = manifest });
-
-    return runner.runArgv(gpa, io, &.{ "kubectl", "apply", "-f", manifest_path }, req.handle.workspace_dir, req.state_dir, req.run_id, req.summary_cmd, req.extra_env);
+    const p = req.policy;
+    if (p.k8s_image.len == 0) return error.MissingSandboxImage;
+    const env = try gpa.alloc(k8s_sandbox.EnvVar, req.extra_env.len);
+    defer gpa.free(env);
+    for (req.extra_env, env) |kv, *e| e.* = .{ .name = kv.key, .value = kv.value };
+    var name_buf: [63]u8 = undefined;
+    var nonce: u64 = undefined;
+    io.random(std.mem.asBytes(&nonce));
+    const spec: k8s_sandbox.PodSpec = .{
+        .name = k8s_sandbox.podName(&name_buf, req.handle.ticket_id, req.run_id, nonce),
+        .namespace = p.k8s_namespace,
+        .image = p.k8s_image,
+        .runtime_class = p.k8s_runtime_class,
+        .pvc = p.k8s_pvc,
+        .pvc_root = p.k8s_pvc_root,
+        .workspace = req.handle.workspace_dir,
+        .argv = req.argv,
+        .env = env,
+        .cpu = p.cpu_limit,
+    };
+    const overrides = try k8s_sandbox.overridesJsonAlloc(gpa, spec);
+    defer gpa.free(overrides);
+    const argv = try k8s_sandbox.kubectlArgvAlloc(gpa, spec, overrides);
+    defer gpa.free(argv);
+    return runner.runArgv(gpa, io, argv, req.handle.workspace_dir, req.state_dir, req.run_id, req.summary_cmd, &.{});
 }
 
 fn execSsh(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
@@ -318,53 +348,7 @@ pub fn buildMacosSeatbeltProfile(gpa: Allocator, sandbox_root: []const u8, allow
     , .{ hide_rule, sandbox_root, home_str, home_str, home_str, home_str, home_str, home_str, home_str, net_rule });
 }
 
-pub fn renderK8sJobManifest(gpa: Allocator, ticket_id: []const u8, policy: SandboxPolicy) ![]u8 {
-    var job_name: std.ArrayList(u8) = .empty;
-    defer job_name.deinit(gpa);
-    try job_name.appendSlice(gpa, "factory-");
-    for (ticket_id) |ch| {
-        try job_name.append(gpa, if (std.ascii.isAlphanumeric(ch)) std.ascii.toLower(ch) else '-');
-    }
-    return std.fmt.allocPrint(gpa,
-        \\apiVersion: batch/v1
-        \\kind: Job
-        \\metadata:
-        \\  name: {s}
-        \\  namespace: {s}
-        \\  labels:
-        \\    app.kubernetes.io/managed-by: meta-factory
-        \\spec:
-        \\  backoffLimit: 0
-        \\  ttlSecondsAfterFinished: 3600
-        \\  template:
-        \\    spec:
-        \\      restartPolicy: Never
-        \\      securityContext:
-        \\        runAsNonRoot: true
-        \\        seccompProfile:
-        \\          type: RuntimeDefault
-        \\      containers:
-        \\        - name: worker
-        \\          image: {s}
-        \\          securityContext:
-        \\            allowPrivilegeEscalation: false
-        \\            capabilities:
-        \\              drop: ["ALL"]
-        \\          resources:
-        \\            limits:
-        \\              cpu: "{s}"
-        \\              memory: "{s}"
-        \\          volumeMounts:
-        \\            - name: workspace
-        \\              mountPath: /workspace
-        \\      volumes:
-        \\        - name: workspace
-        \\          emptyDir: {{}}
-        \\
-    , .{ job_name.items, policy.k8s_namespace, policy.k8s_image, policy.cpu_limit, policy.memory_limit });
-}
-
-test "sandbox driver isolates workspace and renders hardened K8s Job" {
+test "sandbox driver isolates workspace" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     const base_dir = ".factory/test-sandbox";
@@ -404,10 +388,6 @@ test "sandbox driver isolates workspace and renders hardened K8s Job" {
         defer blocked.deinit(gpa);
         try std.testing.expect(!blocked.passed);
     }
-
-    const k8s_yaml = try renderK8sJobManifest(gpa, "META-T42", .{});
-    defer gpa.free(k8s_yaml);
-    try std.testing.expect(std.mem.indexOf(u8, k8s_yaml, "name: factory-meta-t42") != null);
 }
 
 test "sandbox GC prunes terminal tickets and only the build cache of ones awaiting a human" {
