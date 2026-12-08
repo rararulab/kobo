@@ -15,13 +15,14 @@ import { Input } from "@/components/ui/input";
 import {
   CLOSED_STAGES,
   TERMINAL_STAGES,
+  actionErrorText,
   collapseEvents,
   eventKindLabel,
   formatEventTime,
   parseDollarsToCents,
 } from "@/lib/console";
 import { cn } from "@/lib/utils";
-import type { HumanGate, KoboClient, Project, TicketLease } from "@kobo/sdk";
+import type { HumanGate, KoboClient, Project, TicketAction, TicketLease } from "@kobo/sdk";
 import {
   type ActiveRunRecord,
   type LedgerEvent,
@@ -51,6 +52,7 @@ import {
   GitCommitHorizontal,
   Loader2,
   PauseCircle,
+  Pencil,
   Play,
   RotateCcw,
   Terminal,
@@ -237,6 +239,9 @@ export function TicketDetail({
   const ticketEvents = selectTicketEvents(mergeBySeq(history, events), ticket.id);
 
   const latestUsage = ticketUsage[0] ?? null;
+  // Live, cancelled and failed tickets refuse every edit; only a failed one can still be retried.
+  const locked = CLOSED_STAGES.has(ticket.stage);
+  const [editing, setEditing] = useState(false);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -290,9 +295,24 @@ export function TicketDetail({
                 <span className="font-mono text-xs text-faint-foreground">{ticket.project_id}</span>
                 <TicketFlags ticket={ticket} project={project} />
               </div>
-              <h1 className="text-xl font-semibold leading-tight tracking-tight text-foreground">
-                {ticket.title}
-              </h1>
+              <div className="flex items-start gap-2">
+                <h1 className="min-w-0 flex-1 text-xl font-semibold leading-tight tracking-tight text-foreground">
+                  {ticket.title}
+                </h1>
+                {locked ? null : (
+                  <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
+                    <Pencil className="h-3.5 w-3.5" />
+                    编辑
+                  </Button>
+                )}
+              </div>
+              <EditTicketDialog
+                ticket={ticket}
+                client={client}
+                open={editing}
+                onOpenChange={setEditing}
+                onDone={onChanged}
+              />
             </div>
 
             {pendingGate ? (
@@ -468,9 +488,12 @@ export function TicketDetail({
                 </dd>
 
                 <dt className="text-muted-foreground">优先级</dt>
-                <dd className="flex items-center gap-1.5 font-mono text-foreground">
-                  <PriorityBars priority={ticket.priority} />P{ticket.priority}
-                </dd>
+                <PriorityField
+                  ticket={ticket}
+                  client={client}
+                  disabled={locked}
+                  onDone={onChanged}
+                />
 
                 <dt className="text-muted-foreground">项目</dt>
                 <dd className="font-mono text-foreground">{ticket.project_id}</dd>
@@ -504,9 +527,7 @@ export function TicketDetail({
             <div className="border-t border-surface-border pt-4">
               <div className="mb-1.5 flex items-center justify-between text-xs">
                 <span className="text-muted-foreground">预算</span>
-                <span className="font-mono text-[11.5px] tabular-nums text-foreground">
-                  {formatUsd(ticket.spent_cents)} / {formatUsd(ticket.budget_cents)}
-                </span>
+                <BudgetField ticket={ticket} client={client} disabled={locked} onDone={onChanged} />
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-border">
                 <div
@@ -663,16 +684,28 @@ function CollapsibleBrief({ brief }: { brief: string }) {
   );
 }
 
-type ActionKind = "rework" | "hold" | "reject" | "approve";
+const PRIORITY_LABEL = ["紧急", "高", "普通", "低"] as const;
 
-const ACTION_DONE: Record<ActionKind, string> = {
-  rework: "已退回重做",
-  hold: "已暂停，等你决定",
-  reject: "已取消",
-  approve: "已追加预算，继续执行",
-};
+/** One ticket action through `POST /api/v1/tickets/actions`; errors (409 etc.) go to the toast. */
+function useTicketAction(client: KoboClient, ticketId: string, onDone: (msg: string) => void) {
+  const [busy, setBusy] = useState(false);
+  async function run(action: TicketAction, okMsg: string): Promise<boolean> {
+    setBusy(true);
+    try {
+      await client.ticketAction({ ticket_id: ticketId, ...action });
+      onDone(`${ticketId} ${okMsg}`);
+      return true;
+    } catch (err) {
+      onDone(`操作失败：${actionErrorText(err)}`);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, run };
+}
 
-/** Per-ticket steering, sent as the slash commands the comment endpoint already understands. */
+/** Per-ticket steering: retry, hold/resume, top up the budget, cancel. */
 function TicketActions({
   ticket,
   client,
@@ -684,28 +717,24 @@ function TicketActions({
   pendingGate?: HumanGate;
   onDone: (msg: string) => void;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [dialog, setDialog] = useState<"reject" | "approve" | null>(null);
+  const { busy, run } = useTicketAction(client, ticket.id, onDone);
+  const [dialog, setDialog] = useState<"cancel" | "budget" | null>(null);
   const [amount, setAmount] = useState("10");
-  const stage = ticket.stage;
-  // `/rework` only moves a ticket that is past implementing; `/hold` needs a running ticket with
-  // no open decision; `/approve` resolves the open decision, so it needs one.
-  const canRework = REWORKABLE.has(stage);
-  const canHold = !pendingGate && RUNNABLE.has(stage);
+  const failed = ticket.stage === "failed";
+  const parked = ticket.stage === "waiting_human";
+  // `retry` brings back a failed ticket or approves a parked one's gate; `resume` needs that gate.
+  const canRetry = failed || (parked && Boolean(pendingGate));
   const cents = parseDollarsToCents(amount);
 
-  async function run(kind: ActionKind, body: string) {
-    setBusy(true);
-    try {
-      await client.commentTicket({ ticket_id: ticket.id, body });
-      setDialog(null);
-      onDone(`${ticket.id} ${ACTION_DONE[kind]}`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "未知错误";
-      onDone(`操作失败：${msg === "CommandNotApplicable" ? "当前状态下不能执行这个操作" : msg}`);
-    } finally {
-      setBusy(false);
-    }
+  async function topUp(add: number) {
+    const ok = await run(
+      { action: "set_budget", budget_cents: ticket.budget_cents + add },
+      `已追加 ${formatUsd(add)}`,
+    );
+    if (!ok) return;
+    setDialog(null);
+    // A ticket parked on its budget only moves on once that decision is answered.
+    if (pendingGate?.category === "billing_budget") await run({ action: "resume" }, "继续执行");
   }
 
   return (
@@ -713,41 +742,59 @@ function TicketActions({
       <Button
         size="sm"
         variant="outline"
-        disabled={busy || !canRework}
-        title={canRework ? "退回开发阶段重做" : "只在调研、验证、评审、留出测试或发布阶段可用"}
-        onClick={() => void run("rework", "/rework")}
+        disabled={busy || !canRetry}
+        title={canRetry ? "回到开发阶段，重试次数清零" : "只在失败或等你决定时可用"}
+        onClick={() => void run({ action: "retry" }, "已重试")}
       >
         <RotateCcw className="hidden h-3.5 w-3.5 sm:block" />
         重试
       </Button>
+      {parked ? (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy || !pendingGate}
+          title="批准当前待决事项，工单继续"
+          onClick={() => void run({ action: "resume" }, "继续执行")}
+        >
+          <Play className="hidden h-3.5 w-3.5 sm:block" />
+          继续
+        </Button>
+      ) : (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy || failed}
+          title={failed ? "工单已失败，先重试" : "停下来等你决定"}
+          onClick={() => void run({ action: "hold" }, "已暂停，等你决定")}
+        >
+          <PauseCircle className="hidden h-3.5 w-3.5 sm:block" />
+          暂停
+        </Button>
+      )}
       <Button
         size="sm"
         variant="outline"
-        disabled={busy || !canHold}
-        title={canHold ? "停下来等你决定" : "只在工单运行中、没有待决事项时可用"}
-        onClick={() => void run("hold", "/hold")}
-      >
-        <PauseCircle className="hidden h-3.5 w-3.5 sm:block" />
-        暂停
-      </Button>
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={busy || !pendingGate}
-        title={pendingGate ? "追加预算并让工单继续" : "只在工单等你决定时可用"}
-        onClick={() => setDialog("approve")}
+        disabled={busy || failed}
+        title={failed ? "工单已失败，先重试" : "提高这个工单的预算上限"}
+        onClick={() => setDialog("budget")}
       >
         <Wallet className="hidden h-3.5 w-3.5 sm:block" />
         追加预算
       </Button>
-      <Button size="sm" variant="destructive" disabled={busy} onClick={() => setDialog("reject")}>
+      <Button
+        size="sm"
+        variant="destructive"
+        disabled={busy || failed}
+        onClick={() => setDialog("cancel")}
+      >
         <Ban className="hidden h-3.5 w-3.5 sm:block" />
         取消工单
       </Button>
 
       <Dialog open={dialog !== null} onOpenChange={(o) => !o && setDialog(null)}>
         <DialogContent className="flex flex-col gap-3 p-5">
-          {dialog === "reject" ? (
+          {dialog === "cancel" ? (
             <>
               <DialogTitle className="text-body font-semibold">取消 {ticket.id}？</DialogTitle>
               <DialogDescription className="text-label text-muted-foreground">
@@ -760,7 +807,9 @@ function TicketActions({
                 <Button
                   variant="destructive"
                   disabled={busy}
-                  onClick={() => void run("reject", "/reject")}
+                  onClick={() =>
+                    void run({ action: "cancel" }, "已取消").then((ok) => ok && setDialog(null))
+                  }
                 >
                   确认取消
                 </Button>
@@ -771,7 +820,10 @@ function TicketActions({
               <DialogTitle className="text-body font-semibold">给 {ticket.id} 追加预算</DialogTitle>
               <DialogDescription className="text-label text-muted-foreground">
                 已花费 {formatUsd(ticket.spent_cents)}，上限 {formatUsd(ticket.budget_cents)}
-                。追加后会批准当前待决事项，工单继续执行。
+                {cents === null ? "" : `，追加后上限 ${formatUsd(ticket.budget_cents + cents)}`}。
+                {pendingGate?.category === "billing_budget"
+                  ? "工单正卡在预算上，追加后会继续执行。"
+                  : ""}
               </DialogDescription>
               <span className="flex items-center gap-2 text-label text-muted-foreground">
                 追加 $
@@ -793,7 +845,7 @@ function TicketActions({
                 <Button
                   disabled={busy || cents === null}
                   onClick={() => {
-                    if (cents !== null) void run("approve", `/approve ${cents}`);
+                    if (cents !== null) void topUp(cents);
                   }}
                 >
                   {cents === null ? "追加" : `追加 ${formatUsd(cents)}`}
@@ -807,22 +859,181 @@ function TicketActions({
   );
 }
 
-const RUNNABLE: ReadonlySet<string> = new Set([
-  "queued",
-  "researching",
-  "implementing",
-  "verifying",
-  "reviewing",
-  "holdout",
-  "releasing",
-]);
-const REWORKABLE: ReadonlySet<string> = new Set([
-  "researching",
-  "verifying",
-  "reviewing",
-  "holdout",
-  "releasing",
-]);
+/** Priority as a select: `set_priority` on change. */
+function PriorityField({
+  ticket,
+  client,
+  disabled,
+  onDone,
+}: {
+  ticket: Ticket;
+  client: KoboClient;
+  disabled: boolean;
+  onDone: (msg: string) => void;
+}) {
+  const { busy, run } = useTicketAction(client, ticket.id, onDone);
+  return (
+    <dd className="flex items-center gap-1.5 font-mono text-foreground">
+      <PriorityBars priority={ticket.priority} />
+      <select
+        aria-label="优先级"
+        value={ticket.priority}
+        disabled={disabled || busy}
+        onChange={(e) => {
+          const p = Number(e.target.value) as 0 | 1 | 2 | 3;
+          void run({ action: "set_priority", priority: p }, `优先级改为 P${p}`);
+        }}
+        className="h-6 cursor-pointer rounded-md border border-transparent bg-transparent px-1 text-xs text-foreground hover:border-input disabled:cursor-default disabled:hover:border-transparent"
+      >
+        {PRIORITY_LABEL.map((label, p) => (
+          <option key={label} value={p}>
+            P{p} · {label}
+          </option>
+        ))}
+      </select>
+    </dd>
+  );
+}
+
+/** Budget cap edited in place: `set_budget` with the new total, never below what is spent. */
+function BudgetField({
+  ticket,
+  client,
+  disabled,
+  onDone,
+}: {
+  ticket: Ticket;
+  client: KoboClient;
+  disabled: boolean;
+  onDone: (msg: string) => void;
+}) {
+  const { busy, run } = useTicketAction(client, ticket.id, onDone);
+  const [draft, setDraft] = useState<string | null>(null);
+  const cents = draft === null ? null : parseDollarsToCents(draft);
+  const valid = cents !== null && cents >= ticket.spent_cents;
+
+  async function save() {
+    if (cents === null || !valid) return;
+    if (cents === ticket.budget_cents) return setDraft(null);
+    if (await run({ action: "set_budget", budget_cents: cents }, `预算改为 ${formatUsd(cents)}`)) {
+      setDraft(null);
+    }
+  }
+
+  if (draft === null) {
+    return (
+      <span className="flex items-center gap-1">
+        <span className="font-mono text-[11.5px] tabular-nums text-foreground">
+          {formatUsd(ticket.spent_cents)} / {formatUsd(ticket.budget_cents)}
+        </span>
+        {disabled ? null : (
+          <button
+            type="button"
+            aria-label="修改预算"
+            title="修改预算"
+            onClick={() => setDraft(String(ticket.budget_cents / 100))}
+            className="grid h-5 w-5 cursor-pointer place-items-center rounded text-faint-foreground hover:bg-surface-hover hover:text-foreground"
+          >
+            <Pencil className="h-3 w-3" />
+          </button>
+        )}
+      </span>
+    );
+  }
+  return (
+    <form
+      className="flex items-center gap-1"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <span className="text-muted-foreground">$</span>
+      <Input
+        autoFocus
+        type="number"
+        inputMode="decimal"
+        min={ticket.spent_cents / 100}
+        step={5}
+        aria-label="预算上限（美元）"
+        title={valid ? "" : `不能低于已花费的 ${formatUsd(ticket.spent_cents)}`}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => e.key === "Escape" && setDraft(null)}
+        className="h-6 w-20 px-1.5 text-xs tabular-nums"
+      />
+      <Button type="submit" size="sm" className="h-6 px-2" disabled={busy || !valid}>
+        保存
+      </Button>
+    </form>
+  );
+}
+
+/** Title and brief, edited in a dialog: `edit` sends only the fields that changed. */
+function EditTicketDialog({
+  ticket,
+  client,
+  open,
+  onOpenChange,
+  onDone,
+}: {
+  ticket: Ticket;
+  client: KoboClient;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onDone: (msg: string) => void;
+}) {
+  const { busy, run } = useTicketAction(client, ticket.id, onDone);
+  const [title, setTitle] = useState(ticket.title);
+  const [brief, setBrief] = useState(ticket.brief);
+  // Reopening starts from the ticket as it is now.
+  useEffect(() => {
+    if (open) {
+      setTitle(ticket.title);
+      setBrief(ticket.brief);
+    }
+  }, [open, ticket.title, ticket.brief]);
+
+  const changed = {
+    ...(title.trim() && title.trim() !== ticket.title ? { title: title.trim() } : {}),
+    ...(brief.trim() && brief.trim() !== ticket.brief ? { brief: brief.trim() } : {}),
+  };
+  const dirty = Object.keys(changed).length > 0;
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="top-[14%] flex w-[min(680px,94vw)] flex-col gap-3 p-5">
+        <DialogTitle className="text-body font-semibold">编辑 {ticket.id}</DialogTitle>
+        <DialogDescription className="text-label text-muted-foreground">
+          改动会带进下一轮开发。
+        </DialogDescription>
+        <Input aria-label="标题" value={title} onChange={(e) => setTitle(e.target.value)} />
+        <textarea
+          aria-label="说明"
+          value={brief}
+          onChange={(e) => setBrief(e.target.value)}
+          rows={10}
+          className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed"
+        />
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            取消
+          </Button>
+          <Button
+            disabled={busy || !dirty}
+            onClick={() =>
+              void run({ action: "edit", ...changed }, "已更新").then(
+                (ok) => ok && onOpenChange(false),
+              )
+            }
+          >
+            保存
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 /** The ticket's own event history from the API (telemetry holds only the newest 80 overall). */
 function useTicketHistory(client: KoboClient, ticketId: string, version: string): LedgerEvent[] {

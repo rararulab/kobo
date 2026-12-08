@@ -4,13 +4,17 @@ import { Composer } from "@/components/composer-bar";
 import { GatesView } from "@/components/gates-view";
 import { GatewayView } from "@/components/gateway-view";
 import { IncidentsView } from "@/components/incidents-view";
+import { IntakeJobRow } from "@/components/intake-jobs";
 import { LoginGate } from "@/components/login-gate";
 import { PipelineView } from "@/components/pipeline-view";
+import { ProjectsView } from "@/components/projects-view";
 import { ReceiptsView } from "@/components/receipts-view";
+import { SpendView } from "@/components/spend-view";
 import { TicketDetail } from "@/components/ticket-detail";
 import { type ConsoleView, TopNav } from "@/components/top-nav";
 import { type IssueLayoutMode, Topbar } from "@/components/topbar";
 import { Button } from "@/components/ui/button";
+import { Section } from "@/components/ui/section";
 import { useRoute } from "@/hooks/use-route";
 import { useTelemetry } from "@/hooks/use-telemetry";
 import { useTheme } from "@/hooks/use-theme";
@@ -23,6 +27,8 @@ import { AgentHealthBanner } from "./components/agent-health-banner";
 const VIEW_LEADS: Record<ConsoleView, string> = {
   pipeline: "工厂正在规划、开发、验证或等你处理的所有工单。",
   gates: "只有你能做的决定。你回复之前，工厂会一直在这里等。",
+  projects: "工厂在做的每个项目：仓库、预算、发布，以及模拟盘和实盘。",
+  spend: "智能体花了多少钱：按天、按项目、按智能体。",
   gateway: "Kobo 可调用的智能体：每个现在能不能跑，各花了多少钱。",
   incidents: "事故、金丝雀状态和事件流：工厂自己做了些什么。",
   receipts: "每一次智能体运行和验证运行，以及输出和结果。",
@@ -128,6 +134,10 @@ export function App() {
   const activeRuns = data?.active_runs ?? [];
   const leases = data?.leases ?? [];
   const intakeJobs = data?.intake_jobs ?? [];
+  // The newest planner requests, so a request can be followed to the tickets it became.
+  const visibleIntake = intakeJobs
+    .filter((j) => !selectedProject || j.project_id === selectedProject)
+    .slice(0, 5);
   const agentAlerts = useMemo(
     () => (data ? selectAgentAlerts(data.gateway, data.node.timestamp) : []),
     [data],
@@ -140,9 +150,10 @@ export function App() {
     [tickets, selectedProject, search],
   );
 
+  // Under `#/projects` the second path segment is a project id, not a ticket.
   const selectedTicket = useMemo(
-    () => tickets.find((t) => t.id === selectedTicketId) ?? null,
-    [tickets, selectedTicketId],
+    () => (view === "projects" ? null : (tickets.find((t) => t.id === selectedTicketId) ?? null)),
+    [tickets, selectedTicketId, view],
   );
 
   const activeNodeName = data?.node.name ?? "local-rara";
@@ -227,7 +238,7 @@ export function App() {
                 lead={VIEW_LEADS[view]}
                 showLayoutToggle={view === "pipeline"}
                 // Agents are shared across projects and have nothing to search.
-                showFilters={view !== "gateway"}
+                showFilters={view !== "gateway" && view !== "projects" && view !== "spend"}
                 layoutMode={layoutMode}
                 projects={projects}
                 selectedProject={selectedProject}
@@ -277,25 +288,51 @@ export function App() {
                     <Button onClick={() => void refresh()}>重新连接</Button>
                   </div>
                 ) : view === "pipeline" ? (
-                  layoutMode === "board" ? (
-                    <BoardView
-                      tickets={visibleTickets}
-                      projects={projects}
-                      usage={usage}
-                      runs={runs}
-                      activeRuns={activeRuns}
-                      selectedTicketId={selectedTicketId}
-                      onSelectTicket={openTicket}
-                    />
-                  ) : (
-                    <PipelineView
-                      tickets={visibleTickets}
-                      projects={projects}
-                      usage={usage}
-                      selectedTicketId={selectedTicketId}
-                      onSelectTicket={openTicket}
-                    />
-                  )
+                  <>
+                    {visibleIntake.length > 0 ? (
+                      <div className="mb-6">
+                        <Section label="需求" count={visibleIntake.length}>
+                          {visibleIntake.map((j) => (
+                            <IntakeJobRow key={j.id} job={j} onOpenTicket={openTicket} />
+                          ))}
+                        </Section>
+                      </div>
+                    ) : null}
+                    {layoutMode === "board" ? (
+                      <BoardView
+                        tickets={visibleTickets}
+                        projects={projects}
+                        usage={usage}
+                        runs={runs}
+                        activeRuns={activeRuns}
+                        selectedTicketId={selectedTicketId}
+                        onSelectTicket={openTicket}
+                      />
+                    ) : (
+                      <PipelineView
+                        tickets={visibleTickets}
+                        projects={projects}
+                        usage={usage}
+                        selectedTicketId={selectedTicketId}
+                        onSelectTicket={openTicket}
+                      />
+                    )}
+                  </>
+                ) : view === "projects" ? (
+                  <ProjectsView
+                    projects={projects}
+                    tickets={tickets}
+                    gates={gates}
+                    releases={data?.ledger.releases ?? []}
+                    projectCounts={projectCounts}
+                    projectId={selectedTicketId}
+                    client={client}
+                    onOpenProject={(id) => navigate({ view: "projects", ticketId: id })}
+                    onOpenTicket={openTicket}
+                    onResolved={onGateResolved}
+                  />
+                ) : view === "spend" ? (
+                  <SpendView client={client} projects={projects} />
                 ) : view === "gates" ? (
                   <GatesView
                     gates={gates.filter(
@@ -308,6 +345,7 @@ export function App() {
                         ),
                     )}
                     tickets={tickets}
+                    projects={projects}
                     client={client}
                     onResolved={onGateResolved}
                     onOpenTicket={openTicket}
@@ -355,6 +393,7 @@ export function App() {
             notify(msg);
             void refresh();
           }}
+          onOpenTicket={openTicket}
         />
       ) : null}
 

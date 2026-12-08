@@ -1,4 +1,13 @@
-import type { HumanGate, LedgerEvent, Project, Ticket, TicketStage } from "@kobo/sdk";
+import type {
+  HumanGate,
+  IntakeJob,
+  LedgerEvent,
+  Project,
+  ReleaseReceipt,
+  SpendReport,
+  Ticket,
+  TicketStage,
+} from "@kobo/sdk";
 
 /** Stages after which nothing more happens to a ticket. */
 export const TERMINAL_STAGES: ReadonlySet<TicketStage> = new Set(["live", "cancelled"]);
@@ -133,4 +142,113 @@ export function eventMatches(ev: LedgerEvent, projectId: string, query: string):
   return [ev.kind, eventKindLabel(ev.kind), ev.message ?? "", ev.entity_id].some((s) =>
     s.toLowerCase().includes(q),
   );
+}
+
+/** Server error names from the ticket actions API, in words. */
+const ACTION_ERROR: Record<string, string> = {
+  InvalidTransition: "当前状态下不能这样做",
+  TicketNotFound: "工单不存在",
+  InvalidRequest: "请求无效",
+  UnknownAction: "不支持的操作",
+};
+
+export function actionErrorText(err: unknown): string {
+  const name = err instanceof Error ? err.message : "未知错误";
+  return ACTION_ERROR[name] ? `${ACTION_ERROR[name]}（${name}）` : name;
+}
+
+/** A project's daily cap in cents, null when uncapped. Mirrors `engine/budget.zig` `dailyCap`. */
+export function dailyCapCents(p: Pick<Project, "id" | "daily_cap_cents">): number | null {
+  const cap = p.daily_cap_cents;
+  if (cap === undefined || cap === null) return p.id === "META" ? null : 2000;
+  return cap === 0 ? null : cap;
+}
+
+export interface SpendDay {
+  /** "2026-12-08", UTC. */
+  day: string;
+  cents: number;
+  estimated_cents: number;
+  /** One segment per project, in `projectOrder`. */
+  parts: { project_id: string; cents: number }[];
+}
+
+const DAY_S = 86_400;
+const isoDay = (unixSec: number) => new Date(unixSec * 1000).toISOString().slice(0, 10);
+
+/** The report as one bar per day of its window (empty days included), oldest first. */
+export function spendDays(report: SpendReport, projectOrder: readonly string[]): SpendDay[] {
+  const days: SpendDay[] = [];
+  const byDay = new Map<string, SpendDay>();
+  for (let i = 0; i < report.days; i++) {
+    const day = isoDay(report.since + i * DAY_S);
+    const d: SpendDay = { day, cents: 0, estimated_cents: 0, parts: [] };
+    days.push(d);
+    byDay.set(day, d);
+  }
+  for (const row of report.by_day) {
+    const d = byDay.get(row.day);
+    if (!d) continue;
+    d.cents += row.cents;
+    d.estimated_cents += row.estimated_cents;
+    d.parts.push({ project_id: row.project_id, cents: row.cents });
+  }
+  const rank = (id: string) => {
+    const i = projectOrder.indexOf(id);
+    return i < 0 ? projectOrder.length : i;
+  };
+  for (const d of days) d.parts.sort((a, b) => rank(a.project_id) - rank(b.project_id));
+  return days;
+}
+
+export interface ProjectSpend {
+  cents: number;
+  estimated_cents: number;
+  /** Spend on the window's last day (today, UTC). */
+  today_cents: number;
+}
+
+export function spendByProject(report: SpendReport): Map<string, ProjectSpend> {
+  const today = isoDay(report.since + (report.days - 1) * DAY_S);
+  const out = new Map<string, ProjectSpend>();
+  for (const row of report.by_day) {
+    const p = out.get(row.project_id) ?? { cents: 0, estimated_cents: 0, today_cents: 0 };
+    p.cents += row.cents;
+    p.estimated_cents += row.estimated_cents;
+    if (row.day === today) p.today_cents += row.cents;
+    out.set(row.project_id, p);
+  }
+  return out;
+}
+
+export const INTAKE_STATUS_LABEL: Record<IntakeJob["status"], string> = {
+  pending: "排队中",
+  running: "规划中",
+  done: "已完成",
+  failed: "失败",
+};
+
+/** Ticket ids a finished intake created (its `result` is "A-T1,A-T2"; a failed one's is an error). */
+export function intakeTicketIds(job: Pick<IntakeJob, "status" | "result">): string[] {
+  if (job.status !== "done") return [];
+  return job.result
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** `ticket_id` of the release receipt recording the tag a venture's paper deploy follows. */
+export const PAPER_MARKER = "PAPER";
+
+/** The project's newest paper marker (`paper`), or its newest real release. */
+export function latestRelease(
+  releases: readonly ReleaseReceipt[],
+  projectId: string,
+  paper: boolean,
+): ReleaseReceipt | undefined {
+  for (let i = releases.length - 1; i >= 0; i--) {
+    const r = releases[i];
+    if (r && r.project_id === projectId && (r.ticket_id === PAPER_MARKER) === paper) return r;
+  }
+  return undefined;
 }

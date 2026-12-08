@@ -1,5 +1,7 @@
 import { MarkdownContent } from "@/components/markdown-content";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { parseDollarsToCents } from "@/lib/console";
 import type { HumanGate, KoboClient, Ticket } from "@kobo/sdk";
@@ -24,6 +26,8 @@ export const CATEGORY_LABEL: Record<string, string> = {
 interface GateCardProps {
   gate: HumanGate;
   ticket?: Ticket;
+  /** Shown instead of a ticket link on ticketless gates (`promote_live`). */
+  projectName?: string;
   client: KoboClient;
   onResolved: (msg: string) => void;
   onOpenTicket?: (ticketId: string) => void;
@@ -34,13 +38,18 @@ interface GateCardProps {
 export function GateCard({
   gate,
   ticket,
+  projectName,
   client,
   onResolved,
   onOpenTicket,
   inline = false,
 }: GateCardProps) {
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const isBudget = gate.category === "billing_budget";
+  // Approving a live promotion puts a venture on real money: it takes a second, explicit step.
+  const isPromote = gate.category === "promote_live";
+  const subject = gate.ticket_id || projectName || gate.project_id;
   const [amount, setAmount] = useState(() =>
     isBudget ? String(suggestedTopUpCents(ticket) / 100) : "",
   );
@@ -58,7 +67,12 @@ export function GateCard({
         note: approve && topUp > 0 ? `${base}（追加 ${formatUsd(topUp)}）` : base,
         extra_budget_cents: approve ? topUp : 0,
       });
-      onResolved(approve ? `${gate.ticket_id} 继续执行` : `${gate.ticket_id} 已取消`);
+      setConfirming(false);
+      onResolved(
+        isPromote
+          ? `${subject} ${approve ? "已批准上线实盘" : "暂不上线"}`
+          : `${subject} ${approve ? "继续执行" : "已取消"}`,
+      );
     } catch (err) {
       onResolved(`操作失败：${err instanceof Error ? err.message : "未知错误"}`);
     } finally {
@@ -74,8 +88,11 @@ export function GateCard({
           <span className="font-medium text-[var(--state-warn)]">
             {CATEGORY_LABEL[gate.category] ?? gate.category.replace(/_/g, " ")}
           </span>
+          {isPromote ? <Badge variant="danger">真实资金</Badge> : null}
           {inline ? null : <span>·</span>}
-          {inline ? null : onOpenTicket ? (
+          {inline ? null : !gate.ticket_id ? (
+            <span>{subject}</span>
+          ) : onOpenTicket ? (
             <button
               type="button"
               className="font-mono hover:text-foreground hover:underline"
@@ -126,12 +143,33 @@ export function GateCard({
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <Button variant="outline" disabled={busy} onClick={() => void resolve(false)}>
-          取消工单
+          {isPromote ? "暂不上线" : "取消工单"}
         </Button>
-        <Button disabled={busy || (isBudget && topUp <= 0)} onClick={() => void resolve(true)}>
-          {isBudget ? `追加 ${formatUsd(topUp)} 并继续` : "批准"}
+        <Button
+          disabled={busy || (isBudget && topUp <= 0)}
+          onClick={() => (isPromote ? setConfirming(true) : void resolve(true))}
+        >
+          {isBudget ? `追加 ${formatUsd(topUp)} 并继续` : isPromote ? "批准上线" : "批准"}
         </Button>
       </div>
+      {isPromote ? (
+        <Dialog open={confirming} onOpenChange={setConfirming}>
+          <DialogContent className="flex flex-col gap-3 p-5">
+            <DialogTitle className="text-body font-semibold">把 {subject} 上线实盘？</DialogTitle>
+            <DialogDescription className="text-label text-muted-foreground">
+              批准后 Kobo 会开一个 kobo-gitops PR，合并后用真实资金运行。这一步无法自动撤回。
+            </DialogDescription>
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={() => setConfirming(false)}>
+                再想想
+              </Button>
+              <Button variant="destructive" disabled={busy} onClick={() => void resolve(true)}>
+                确认上线实盘
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </div>
   );
 }

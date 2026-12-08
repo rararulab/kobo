@@ -1,15 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import type { LedgerEvent, Project, Ticket } from "@kobo/sdk";
+import type { LedgerEvent, Project, ReleaseReceipt, SpendReport, Ticket } from "@kobo/sdk";
 import { suggestedTopUpCents } from "../components/gate-card";
 import { splitSummaryUrl } from "../components/incidents-view";
 import { formatRoute, parseRoute } from "../hooks/use-route";
 import {
   addedBudgetFromNote,
   collapseEvents,
+  dailyCapCents,
   formatEventTime,
+  intakeTicketIds,
   isSpinning,
+  latestRelease,
   needsAttention,
   parseDollarsToCents,
+  spendByProject,
+  spendDays,
 } from "./console";
 
 describe("console routes", () => {
@@ -18,6 +23,18 @@ describe("console routes", () => {
     expect(formatRoute(r)).toBe("#/issues/META-T3?project=META");
     expect(parseRoute(formatRoute(r))).toEqual(r);
     expect(parseRoute("#/inbox")).toEqual({ view: "gates", ticketId: "", project: "" });
+  });
+  test("spend and project pages, with the project id as the second segment", () => {
+    expect(parseRoute("#/spend")).toEqual({ view: "spend", ticketId: "", project: "" });
+    expect(parseRoute("#/projects")).toEqual({ view: "projects", ticketId: "", project: "" });
+    expect(parseRoute("#/projects/TRADER")).toEqual({
+      view: "projects",
+      ticketId: "TRADER",
+      project: "",
+    });
+    expect(formatRoute({ view: "projects", ticketId: "TRADER", project: "" })).toBe(
+      "#/projects/TRADER",
+    );
   });
   test("unknown or empty hashes land on issues", () => {
     expect(parseRoute("").view).toBe("pipeline");
@@ -115,5 +132,58 @@ describe("budget input", () => {
   test("reads the top-up back out of an approval note", () => {
     expect(addedBudgetFromNote("已在 Kobo 控制台批准（追加 $140）")).toBe("$140");
     expect(addedBudgetFromNote("ok")).toBe("");
+  });
+});
+
+describe("spend chart", () => {
+  // 2026-12-06 00:00 UTC, a 3-day window ending 2026-12-08.
+  const since = Date.UTC(2026, 11, 6) / 1000;
+  const report: SpendReport = {
+    days: 3,
+    since,
+    total_cents: 900,
+    estimated_cents: 100,
+    estimated_share: 1 / 9,
+    by_day: [
+      { day: "2026-12-06", project_id: "TRADER", cents: 200, estimated_cents: 0 },
+      { day: "2026-12-06", project_id: "META", cents: 300, estimated_cents: 100 },
+      { day: "2026-12-08", project_id: "TRADER", cents: 400, estimated_cents: 0 },
+    ],
+    by_profile: [],
+  };
+  test("one bar per day, empty days kept, stacked in project order", () => {
+    const days = spendDays(report, ["META", "TRADER"]);
+    expect(days.map((d) => [d.day, d.cents, d.estimated_cents])).toEqual([
+      ["2026-12-06", 500, 100],
+      ["2026-12-07", 0, 0],
+      ["2026-12-08", 400, 0],
+    ]);
+    expect(days[0]?.parts.map((p) => p.project_id)).toEqual(["META", "TRADER"]);
+  });
+  test("per project totals and today's spend", () => {
+    const by = spendByProject(report);
+    expect(by.get("TRADER")).toEqual({ cents: 600, estimated_cents: 0, today_cents: 400 });
+    expect(by.get("META")).toEqual({ cents: 300, estimated_cents: 100, today_cents: 0 });
+  });
+  test("daily cap mirrors the engine: META uncapped, ventures $20, 0 opts out", () => {
+    expect(dailyCapCents({ id: "META" })).toBeNull();
+    expect(dailyCapCents({ id: "TRADER" })).toBe(2000);
+    expect(dailyCapCents({ id: "TRADER", daily_cap_cents: 0 })).toBeNull();
+    expect(dailyCapCents({ id: "META", daily_cap_cents: 500 })).toBe(500);
+  });
+});
+
+describe("intake and releases", () => {
+  test("only a finished intake's result is a ticket list", () => {
+    expect(intakeTicketIds({ status: "done", result: "A-T1, A-T2" })).toEqual(["A-T1", "A-T2"]);
+    expect(intakeTicketIds({ status: "failed", result: "AgentUnavailable" })).toEqual([]);
+  });
+  test("paper marker and real releases are told apart, newest wins", () => {
+    const r = (ticket_id: string, sha: string) =>
+      ({ project_id: "TRADER", ticket_id, candidate_sha: sha }) as ReleaseReceipt;
+    const releases = [r("PAPER", "v0.1.0"), r("TRADER-T1", "abc"), r("PAPER", "v0.2.0")];
+    expect(latestRelease(releases, "TRADER", true)?.candidate_sha).toBe("v0.2.0");
+    expect(latestRelease(releases, "TRADER", false)?.candidate_sha).toBe("abc");
+    expect(latestRelease(releases, "META", false)).toBeUndefined();
   });
 });

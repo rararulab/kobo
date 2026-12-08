@@ -3,11 +3,20 @@ import { cn } from "@/lib/utils";
 import type { AuthUser } from "@kobo/sdk";
 import { Loader2, LogOut, Moon, Play, Plus, RefreshCw, Search, Sun } from "lucide-react";
 
-export type ConsoleView = "pipeline" | "gates" | "gateway" | "incidents" | "receipts";
+export type ConsoleView =
+  | "pipeline"
+  | "gates"
+  | "projects"
+  | "spend"
+  | "gateway"
+  | "incidents"
+  | "receipts";
 
 export const VIEW_TABS: { id: ConsoleView; label: string }[] = [
   { id: "pipeline", label: "工单" },
   { id: "gates", label: "待办" },
+  { id: "projects", label: "项目" },
+  { id: "spend", label: "花费" },
   { id: "gateway", label: "智能体" },
   { id: "incidents", label: "运维" },
   { id: "receipts", label: "运行记录" },
@@ -33,7 +42,7 @@ interface TopNavProps {
 const iconBtn =
   "grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-lg text-muted-foreground transition-colors duration-150 hover:bg-surface-hover hover:text-foreground disabled:opacity-45";
 
-/** One bar: brand, the five views as a segmented control, and the few global actions. */
+/** One bar: brand, the views as a segmented control, and the few global actions. */
 export function TopNav(p: TopNavProps) {
   return (
     <header className="flex h-14 shrink-0 items-center gap-3 px-3 sm:px-5">
