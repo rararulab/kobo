@@ -5,6 +5,7 @@ const http = std.http;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
+const http_stream = @import("http_stream.zig");
 const store_mod = @import("../runtime/store.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
 const telemetry = @import("../runtime/telemetry.zig");
@@ -55,19 +56,36 @@ pub fn serve(s: *store_mod.Store, host: []const u8, port: u16, expected_token: ?
 
     std.debug.print("Kobo Control Plane listening on http://{s}:{d}\n", .{ host, port });
 
+    // Connections run concurrently (a slow client or an event stream must not stall the rest);
+    // the store is single-connection state, so every store access holds `shared.mutex`.
+    var shared: Shared = .{ .store = s, .token = expected_token };
+    var group: Io.Group = .init;
+    defer group.cancel(s.io);
     while (true) { // unbounded: daemon loop
         const stream = tcp_server.accept(s.io) catch |err| {
             std.debug.print("accept error: {s}\n", .{@errorName(err)});
             continue;
         };
-        defer stream.close(s.io);
-        handleConnection(s, stream, expected_token) catch |err| {
-            std.debug.print("connection error: {s}\n", .{@errorName(err)});
-        };
+        group.concurrent(s.io, serveConnection, .{ &shared, stream }) catch serveConnection(&shared, stream);
     }
 }
 
-fn handleConnection(s: *store_mod.Store, stream: Io.net.Stream, expected_token: ?[]const u8) !void {
+const Shared = struct {
+    store: *store_mod.Store,
+    token: ?[]const u8,
+    mutex: Io.Mutex = .init,
+};
+
+fn serveConnection(sh: *Shared, stream: Io.net.Stream) void {
+    defer stream.close(sh.store.io);
+    handleConnection(sh, stream) catch |err| {
+        std.debug.print("connection error: {s}\n", .{@errorName(err)});
+    };
+}
+
+fn handleConnection(sh: *Shared, stream: Io.net.Stream) !void {
+    const s = sh.store;
+    const expected_token = sh.token;
     var in_buf: [16 * 1024]u8 = undefined;
     var out_buf: [16 * 1024]u8 = undefined;
     var net_reader = stream.reader(s.io, &in_buf);
@@ -82,12 +100,12 @@ fn handleConnection(s: *store_mod.Store, stream: Io.net.Stream, expected_token: 
 
     var auth_header_copy: ?[]u8 = null;
     defer if (auth_header_copy) |a| s.gpa.free(a);
+    var last_event_id: ?[]u8 = null;
+    defer if (last_event_id) |v| s.gpa.free(v);
     var it = req.iterateHeaders();
     while (it.next()) |hdr| {
-        if (std.ascii.eqlIgnoreCase(hdr.name, "authorization")) {
-            auth_header_copy = try s.gpa.dupe(u8, hdr.value);
-            break;
-        }
+        if (auth_header_copy == null and std.ascii.eqlIgnoreCase(hdr.name, "authorization")) auth_header_copy = try s.gpa.dupe(u8, hdr.value);
+        if (last_event_id == null and std.ascii.eqlIgnoreCase(hdr.name, "last-event-id")) last_event_id = try s.gpa.dupe(u8, hdr.value);
     }
 
     var body_buf: std.ArrayList(u8) = .empty;
@@ -107,11 +125,16 @@ fn handleConnection(s: *store_mod.Store, stream: Io.net.Stream, expected_token: 
     const path_only = if (std.mem.indexOfScalar(u8, target_copy, '?')) |q| target_copy[0..q] else target_copy;
     const is_public_health = std.mem.eql(u8, path_only, "/healthz");
     const is_unauth_api = std.mem.startsWith(u8, path_only, "/api/") and !isAuthorized(auth_header_copy, expected_token);
-    if (!is_public_health and !is_unauth_api) {
-        try s.reload();
+    if (method == .GET and !is_unauth_api and std.mem.eql(u8, path_only, "/api/v1/stream")) {
+        return http_stream.serve(s, &sh.mutex, &req, last_event_id);
     }
 
-    var resp = try routeRequestWithAuth(s, s.gpa, method, target_copy, body_buf.items, auth_header_copy, expected_token);
+    var resp = blk: {
+        sh.mutex.lockUncancelable(s.io);
+        defer sh.mutex.unlock(s.io);
+        if (!is_public_health and !is_unauth_api) try s.reload();
+        break :blk try routeRequestWithAuth(s, s.gpa, method, target_copy, body_buf.items, auth_header_copy, expected_token);
+    };
     defer resp.deinit(s.gpa);
 
     try req.respond(resp.body, .{

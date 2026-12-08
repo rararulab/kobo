@@ -30,7 +30,6 @@ pub const Store = struct {
     merge_conflicts: u32 = 0,
     /// This node's name in telemetry (`KOBO_NODE_NAME`); set by the CLI.
     node_name: []const u8 = "local",
-
     const SavedRow = struct { doc: []u8, version: i64 };
 
     pub fn init(gpa: Allocator, io: Io, state_dir: []const u8) !Store {
@@ -99,7 +98,9 @@ pub const Store = struct {
     pub fn intakeRecentJsonAlloc(self: *Store, gpa: Allocator) ![]u8 {
         return queues.intakeRecentJsonAlloc(&self.db, gpa);
     }
-
+    pub fn eventsSseAlloc(self: *Store, gpa: Allocator, after_id: i64, limit: u32) !queues.SseBatch {
+        return queues.eventsSseAlloc(&self.db, gpa, after_id, limit);
+    }
     pub fn syncClock(self: *Store) void {
         const ts = Io.Timestamp.now(self.io, .real);
         const secs: i64 = @intCast(@divTrunc(ts.nanoseconds, std.time.ns_per_s));
