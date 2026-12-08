@@ -148,6 +148,7 @@ fn agentStarvedStages(store: *store_mod.Store, hooks: driver.StepHooks) !std.Enu
         set.insert(.queued);
     }
     if (hooks.review_cmd == null and !gw.groupAvailable("review")) set.insert(.reviewing);
+    if (hooks.research_poc_cmd == null and !gw.groupAvailable("research")) set.insert(.researching);
     return set;
 }
 
@@ -313,7 +314,7 @@ test "runtime parallel worker pool processes multiple tickets concurrently acros
         .hooks = .{
             .implement_cmd = impl_cmd,
             .verify_cmd = verify_cmd,
-            .review_cmd = "true",
+            .review_cmd = "echo 'KOBO_VERDICT: APPROVE'",
             .holdout_cmd = verify_cmd,
             .release_cmd = "true",
             .adr_dir = ".factory/test-pool/adr",
@@ -376,7 +377,7 @@ test "runtime parallel worker pool rendezvous fails when serialized to single wo
         .hooks = .{
             .implement_cmd = impl_cmd,
             .verify_cmd = "true",
-            .review_cmd = "true",
+            .review_cmd = "echo 'KOBO_VERDICT: APPROVE'",
             .holdout_cmd = "true",
             .research_poc_cmd = "false",
             .release_cmd = "true",
@@ -452,7 +453,7 @@ test "runtime parallel worker pool verify_mutex blocks concurrent verify rendezv
         .hooks = .{
             .implement_cmd = impl_cmd,
             .verify_cmd = verify_cmd,
-            .review_cmd = "true",
+            .review_cmd = "echo 'KOBO_VERDICT: APPROVE'",
             .holdout_cmd = "true",
             .research_poc_cmd = "false",
             .release_cmd = "true",
@@ -529,7 +530,7 @@ test "runtime parallel worker pool allows concurrent verify when serialize_verif
         .hooks = .{
             .implement_cmd = impl_cmd,
             .verify_cmd = verify_cmd,
-            .review_cmd = "true",
+            .review_cmd = "echo 'KOBO_VERDICT: APPROVE'",
             .holdout_cmd = "true",
             .release_cmd = "true",
             .adr_dir = ".factory/test-pool-verify-parallel/adr",

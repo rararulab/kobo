@@ -30,6 +30,10 @@ pub fn adopt(store: *store_mod.Store, opts: AdoptOptions) !AdoptResult {
     if (opts.create and !run(gpa, io, ".", &.{ "gh", "repo", "create", opts.slug, "--private", "--add-readme" })) return error.RepoCreateFailed;
     const dir = try cloneOrPull(gpa, io, store.state_dir, opts.slug, name);
     errdefer gpa.free(dir);
+    const ctx = try detectContext(gpa, io, dir); // on main, before the paved road adds files
+    defer gpa.free(ctx.agent_docs);
+    const release_cmd = try releaseCmd(gpa, io);
+    defer gpa.free(release_cmd);
 
     const assets = bootstrap_io.readHostAssets(gpa, io);
     defer bootstrap_io.freeHostAssets(gpa, assets);
@@ -39,11 +43,67 @@ pub fn adopt(store: *store_mod.Store, opts: AdoptOptions) !AdoptResult {
 
     const pid = try std.ascii.allocUpperString(gpa, opts.id orelse name);
     errdefer gpa.free(pid);
-    _ = try store.ledger.registerProject(.{ .id = pid, .name = name, .repo_path = dir, .verify_cmd = bp.config.verify_cmd, .holdout_cmd = bp.config.holdout_cmd });
+    _ = try store.ledger.registerProject(.{
+        .id = pid,
+        .name = name,
+        .repo_path = dir,
+        .verify_cmd = bp.config.verify_cmd,
+        .holdout_cmd = bp.config.holdout_cmd,
+        .gitops_deploy_cmd = release_cmd,
+        .agent_docs = ctx.agent_docs,
+        .stack = ctx.stack,
+    });
     try store.save();
 
     const gitops = try proposeGitops(gpa, io, store.state_dir, opts.gitops_slug, name);
     return .{ .project_id = pid, .repo_path = dir, .paved_pr = paved, .gitops_pr = gitops };
+}
+
+/// Where the container image installs Kobo's PR release hook (see deploy/Dockerfile).
+pub const image_release_script = "/usr/local/share/kobo/pr_release.sh";
+
+/// The venture's release command: the image's copy of `tools/pr_release.sh`, or outside a container
+/// the one in this Kobo checkout (absolute: the release step runs in the venture's repo).
+fn releaseCmd(gpa: Allocator, io: Io) ![]u8 {
+    if (Io.Dir.cwd().access(io, image_release_script, .{})) |_| return gpa.dupe(u8, image_release_script) else |_| {}
+    const cwd = try std.process.currentPathAlloc(io, gpa);
+    defer gpa.free(cwd);
+    const path = try std.fs.path.join(gpa, &.{ cwd, "tools/pr_release.sh" });
+    limits.assert(std.fs.path.isAbsolute(path));
+    return path;
+}
+
+const RepoContext = struct { stack: []const u8, agent_docs: []u8 };
+
+/// First marker found names the stack; none means the zig paved road `adopt` proposes.
+const stack_markers = [_]struct { file: []const u8, stack: []const u8 }{
+    .{ .file = "build.zig", .stack = "zig" },
+    .{ .file = "Cargo.toml", .stack = "rust" },
+    .{ .file = "go.mod", .stack = "go" },
+    .{ .file = "package.json", .stack = "ts" },
+};
+const doc_files = [_][]const u8{ "AGENTS.md", "README.md" };
+
+/// What the venture's agents should read and which toolchain it uses, from its repo files.
+fn detectContext(gpa: Allocator, io: Io, dir: []const u8) !RepoContext {
+    var d = try Io.Dir.cwd().openDir(io, dir, .{});
+    defer d.close(io);
+    var stack: []const u8 = "zig";
+    for (stack_markers) |m| {
+        if (d.access(io, m.file, .{})) |_| {
+            stack = m.stack;
+            break;
+        } else |_| {}
+    }
+    var docs: std.ArrayList(u8) = .empty;
+    errdefer docs.deinit(gpa);
+    for (doc_files) |f| {
+        if (d.access(io, f, .{})) |_| {
+            if (docs.items.len > 0) try docs.append(gpa, ',');
+            try docs.appendSlice(gpa, f);
+        } else |_| {}
+    }
+    return .{ .stack = stack, .agent_docs = try docs.toOwnedSlice(gpa) };
 }
 
 /// Keeps every adopted venture's clone on main (coordinator cycle). Kobo's own repo is pulled by
@@ -184,4 +244,28 @@ fn run(gpa: Allocator, io: Io, cwd: []const u8, argv: []const []const u8) bool {
 test "an existing codebase keeps its own build and sources" {
     try std.testing.expect(isSource("src/main.zig") and isSource("build.zig") and isSource("build.zig.zon"));
     try std.testing.expect(!isSource("holdout/verify.sh") and !isSource(".github/workflows/release.yml") and !isSource("Dockerfile"));
+}
+
+test "adopt points ventures at a real release command and their own docs and stack" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const cmd = try releaseCmd(gpa, io);
+    defer gpa.free(cmd);
+    try std.testing.expect(std.mem.endsWith(u8, cmd, "pr_release.sh"));
+    try Io.Dir.cwd().access(io, cmd, .{}); // the image copy or this checkout's: it exists
+
+    const dir = ".factory/test-venture-detect";
+    Io.Dir.cwd().deleteTree(io, dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, dir) catch {};
+    try Io.Dir.cwd().createDirPath(io, dir);
+    const empty = try detectContext(gpa, io, dir);
+    defer gpa.free(empty.agent_docs);
+    try std.testing.expectEqualStrings("zig", empty.stack);
+    try std.testing.expectEqualStrings("", empty.agent_docs);
+
+    inline for (.{ "Cargo.toml", "README.md", "AGENTS.md" }) |f| try Io.Dir.cwd().writeFile(io, .{ .sub_path = dir ++ "/" ++ f, .data = "x" });
+    const rust = try detectContext(gpa, io, dir);
+    defer gpa.free(rust.agent_docs);
+    try std.testing.expectEqualStrings("rust", rust.stack);
+    try std.testing.expectEqualStrings("AGENTS.md,README.md", rust.agent_docs);
 }

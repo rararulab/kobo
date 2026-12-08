@@ -102,6 +102,11 @@ pub const Project = struct {
     holdout_cmd: []const u8 = "./holdout/verify.sh",
     gitops_deploy_cmd: []const u8 = "",
     gitops_rollback_cmd: []const u8 = "",
+    /// Comma-separated repo paths the project's agents must read (e.g. "AGENTS.md,README.md").
+    /// Empty: Kobo's docs for the control plane, the repo's README for anything else.
+    agent_docs: []const u8 = "",
+    /// The project's toolchain ("zig", "rust", "go", "ts"); empty when unknown.
+    stack: []const u8 = "",
     blueprint: BlueprintConfig = .{},
     created_at: i64 = 0,
 };
@@ -246,6 +251,14 @@ pub fn gateCategoryFromString(s: []const u8) ?GateCategory {
 
 pub fn severityFromString(s: []const u8) ?Severity {
     return std.meta.stringToEnum(Severity, s);
+}
+
+test "a project stored before agent_docs/stack existed still loads, with both empty" {
+    const old = "{\"id\":\"V\",\"name\":\"v\",\"repo_path\":\"/w/v\",\"gitops_deploy_cmd\":\"\"}";
+    const parsed = try std.json.parseFromSlice(Project, std.testing.allocator, old, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("", parsed.value.agent_docs);
+    try std.testing.expectEqualStrings("", parsed.value.stack);
 }
 
 test "stage helpers" {
