@@ -22,6 +22,38 @@ if (!fs.existsSync(path.join(distDir, "index.html"))) {
 
 const nowSec = Math.floor(Date.now() / 1000);
 
+function profile(id, kind, unavailable_reason = "") {
+  return {
+    id,
+    kind,
+    bin: kind,
+    model: "auto",
+    approval_mode: "auto",
+    print_timeout: "10m",
+    cooldown_secs: 300,
+    cooldown_until: 0,
+    unavailable_reason,
+    enabled: true,
+  };
+}
+
+/** `kobo agent status --save` as k8s sees it without RBAC to read secrets. */
+function connectEntry(id, kind, over = {}) {
+  return {
+    id,
+    kind,
+    bin: kind,
+    binary: true,
+    secret_name: `kobo-agent-${id}`,
+    secret: "unknown",
+    home: "agent-home",
+    home_login: null,
+    credentials: "unknown",
+    state: "unknown",
+    ...over,
+  };
+}
+
 const MOCK_TELEMETRY = {
   node: { name: "local-rara", timestamp: nowSec, state_dir: ".factory" },
   ledger: {
@@ -125,6 +157,17 @@ const MOCK_TELEMETRY = {
     research: [],
     knowledge: [],
     releases: [
+      // An old incident under a newer delivery: the overview must not headline it.
+      {
+        release_id: "REL-0",
+        project_id: "META",
+        ticket_id: "META-T1",
+        candidate_sha: "0aa1b2c3333333",
+        active_sha: "cd0b2a59876543",
+        status: "rollback_failed",
+        note: "Rollback hook failed",
+        created_at: nowSec - 3 * 86400,
+      },
       {
         release_id: "REL-1",
         project_id: "META",
@@ -139,33 +182,35 @@ const MOCK_TELEMETRY = {
   },
   gateway: {
     version: 1,
+    // Like production: agy unsupported on k8s, claude not logged in, gemini with a stale
+    // "missing" reason although the image has it, and one connected codex.
     profiles: [
-      {
-        id: "agy-primary",
-        kind: "agy",
-        bin: "/Users/rara/.local/bin/agy",
-        model: "auto",
-        approval_mode: "auto",
-        print_timeout: "10m",
-        cooldown_secs: 300,
-        cooldown_until: 0,
-        enabled: true,
-      },
-      {
-        id: "codex-review",
-        kind: "codex",
-        bin: "codex",
-        model: "gpt-5.4",
-        approval_mode: "auto",
-        print_timeout: "10m",
-        cooldown_secs: 300,
-        cooldown_until: 0,
-        enabled: true,
-      },
+      profile("agy-impl", "agy", "missing: agent binary not found"),
+      profile("agy-plan", "agy", "missing: agent binary not found"),
+      profile("gemini-plan", "gemini", "missing: agent binary not found"),
+      profile("codex-impl", "codex"),
+      profile("claude-impl", "claude", "auth: Not logged in"),
     ],
     groups: [
-      { name: "implement", strategy: "failover", cursor: 0, members: ["agy-primary", "codex-review"] },
-      { name: "review", strategy: "round_robin", cursor: 1, members: ["codex-review", "agy-primary"] },
+      {
+        name: "implement",
+        strategy: "failover",
+        cursor: 0,
+        members: ["agy-impl", "codex-impl", "claude-impl"],
+      },
+      { name: "review", strategy: "failover", cursor: 0, members: ["agy-plan", "gemini-plan", "codex-impl"] },
+    ],
+  },
+  agent_connect: {
+    checked_at: nowSec - 600,
+    in_cluster: true,
+    shared_secret: "kobo-agent-env",
+    profiles: [
+      connectEntry("agy-impl", "agy", { binary: false, state: "unconnected" }),
+      connectEntry("agy-plan", "agy", { binary: false, state: "unconnected" }),
+      connectEntry("gemini-plan", "gemini"),
+      connectEntry("codex-impl", "codex", { set_keys: ["CODEX_API_KEY"], state: "connected", credentials: "secret", secret: "present" }),
+      connectEntry("claude-impl", "claude"),
     ],
   },
   self_upgrade: {
@@ -197,12 +242,26 @@ const MOCK_TELEMETRY = {
   ],
   usage: [
     {
+      timestamp: nowSec - 3600,
+      run_id: "impl-META-T3-40",
+      group: "implement",
+      profile_id: "claude-impl",
+      agent_kind: "claude",
+      model: "opus",
+      attempt: 1,
+      exit_code: 1,
+      passed: false,
+      rate_limited: false,
+      duration_ms: 1200,
+      receipt_path: ".factory/runs/impl-META-T3-40.json",
+    },
+    {
       timestamp: nowSec - 120,
       run_id: "impl-META-T3-41",
       group: "implement",
-      profile_id: "agy-primary",
-      agent_kind: "agy",
-      model: "auto",
+      profile_id: "codex-impl",
+      agent_kind: "codex",
+      model: "gpt-5.4",
       attempt: 1,
       exit_code: 0,
       passed: true,
@@ -214,7 +273,7 @@ const MOCK_TELEMETRY = {
       timestamp: nowSec - 60,
       run_id: "verify-META-T5-42",
       group: "review",
-      profile_id: "codex-review",
+      profile_id: "codex-impl",
       agent_kind: "codex",
       model: "gpt-5.4",
       attempt: 1,
@@ -413,9 +472,27 @@ async function main() {
 
     // Check Agents & Runtimes view
     await page.getByRole("button", { name: "智能体", exact: true }).first().click();
-    await page.getByText("agy-primary").first().waitFor({ timeout: 5000 });
+    await page.getByText("Claude · 开发").first().waitFor({ timeout: 5000 });
+    await page.getByText("未接入 · 还没登录，点「接入」").first().waitFor({ timeout: 5000 });
+    await page.getByText("显示其余 2 个").waitFor({ timeout: 5000 });
+    const agentsText = await page.locator("main").innerText();
+    for (const banned of ["missing", "0/1 成功", "agy-impl", "路由组", "分工顺序"]) {
+      if (agentsText.includes(banned)) throw new Error(`[agents] should not show "${banned}" before expanding`);
+    }
+    // Usable agents lead; unsupported agy stays folded.
+    if (agentsText.indexOf("Codex · 开发") > agentsText.indexOf("Claude · 开发")) {
+      throw new Error("[agents] connected codex should be listed before unconnected claude");
+    }
+    await assertCleanDom("agents-light");
+    await page.screenshot({ path: path.join(outDir, "agents-light.png"), fullPage: true });
+    await page.getByText("显示其余 2 个").click();
+    await page.getByRole("button", { name: "高级" }).click();
+    await page.getByText("分工顺序").waitFor({ timeout: 5000 });
+    await page.getByRole("button", { name: "切换主题" }).click();
+    await page.waitForTimeout(400);
     await assertCleanDom("agents-dark");
-    await page.screenshot({ path: path.join(outDir, "agents-dark.png") });
+    await page.screenshot({ path: path.join(outDir, "agents-dark.png"), fullPage: true });
+    await page.getByRole("button", { name: "切换主题" }).click();
 
     // Check Autopilots & Event Stream message rendering
     await page.getByRole("button", { name: "运维", exact: true }).first().click();
@@ -434,7 +511,46 @@ async function main() {
     await mobilePage.goto(`${baseUrl}/#/issues`, { waitUntil: "networkidle" });
     await mobilePage.getByText("META-T3").first().waitFor({ timeout: 10000 });
     await mobilePage.screenshot({ path: path.join(outDir, "mobile-board-dark.png") });
+    await mobilePage.goto(`${baseUrl}/#/agents`, { waitUntil: "networkidle" });
+    await mobilePage.getByText("Claude · 开发").first().waitFor({ timeout: 10000 });
+    const agentsOverflow = await mobilePage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (agentsOverflow > 2) throw new Error(`[mobile-agents] Horizontal overflow (${agentsOverflow}px)`);
+    await mobilePage.screenshot({ path: path.join(outDir, "mobile-agents.png"), fullPage: true });
     await mobileCtx.close();
+
+    // Production at v0.19.0: every agent failed with an auth error, so none is connected. The
+    // overview must say so and offer 去接入, not just "智能体都不可用".
+    const unconnected = structuredClone(MOCK_TELEMETRY);
+    for (const p of unconnected.gateway.profiles) {
+      if (p.kind !== "agy") p.unavailable_reason = "auth: Not logged in";
+    }
+    unconnected.agent_connect.profiles = unconnected.agent_connect.profiles.map((c) =>
+      c.kind === "agy" ? c : connectEntry(c.id, c.kind),
+    );
+    for (const [width, height, name] of [
+      [1440, 900, "overview-unconnected"],
+      [390, 844, "mobile-overview-unconnected"],
+    ]) {
+      const c = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2 });
+      await c.route((url) => url.pathname === "/api/v1/telemetry", (route) =>
+        route.fulfill({ contentType: "application/json", body: JSON.stringify(unconnected) }),
+      );
+      const pg = await c.newPage();
+      pg.on("pageerror", (err) => errors.push(`${name} pageerror: ${err.message}`));
+      await pg.goto(baseUrl, { waitUntil: "networkidle" });
+      await pg.getByText("还没有接入智能体，工厂停下了。").waitFor({ timeout: 10000 });
+      await pg.getByRole("button", { name: "去接入" }).waitFor({ timeout: 5000 });
+      const overflow = await pg.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (overflow > 2) throw new Error(`[${name}] Horizontal overflow (${overflow}px)`);
+      const shot = async (theme) =>
+        pg.screenshot({ path: path.join(outDir, `${name}-${theme}.png`), fullPage: true });
+      const first = await pg.evaluate(() => (document.documentElement.classList.contains("dark") ? "dark" : "light"));
+      await shot(first);
+      await pg.getByRole("button", { name: "切换主题" }).click();
+      await pg.waitForTimeout(400);
+      await shot(first === "dark" ? "light" : "dark");
+      await c.close();
+    }
 
     if (errors.length > 0) {
       throw new Error(`Console/page errors detected:\n${errors.join("\n")}`);

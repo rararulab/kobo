@@ -20,7 +20,7 @@ import { useRoute } from "@/hooks/use-route";
 import { useTelemetry } from "@/hooks/use-telemetry";
 import { useTheme } from "@/hooks/use-theme";
 import { eventMatches, gateMatches } from "@/lib/console";
-import { extractRuns, filterTickets, selectAgentAlerts } from "@kobo/sdk";
+import { extractRuns, filterTickets, selectAgentAlerts, selectAgentCounts } from "@kobo/sdk";
 import { Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentHealthBanner } from "./components/agent-health-banner";
@@ -143,10 +143,17 @@ export function App() {
     .filter((j) => !selectedProject || j.project_id === selectedProject)
     .slice(0, 5);
   const agentAlerts = useMemo(
-    () => (data ? selectAgentAlerts(data.gateway, data.node.timestamp) : []),
+    () => (data ? selectAgentAlerts(data.gateway, data.node.timestamp, data.agent_connect) : []),
     [data],
   );
-  const enabledAgents = data?.gateway.profiles.filter((p) => p.enabled).length ?? 0;
+  const agentCounts = useMemo(
+    () =>
+      data
+        ? selectAgentCounts(data.gateway, data.agent_connect, data.node.timestamp)
+        : { enabled: 0, connected: 0, available: 0 },
+    [data],
+  );
+  const enabledAgents = agentCounts.enabled;
   const runs = useMemo(() => extractRuns(data), [data]);
 
   const visibleTickets = useMemo(
@@ -298,10 +305,7 @@ export function App() {
                     gates={gates}
                     releases={data?.ledger.releases ?? []}
                     intakeJobs={intakeJobs}
-                    agents={{
-                      enabled: enabledAgents,
-                      available: enabledAgents - agentAlerts.length,
-                    }}
+                    agents={agentCounts}
                     activeRuns={activeRuns.length}
                     nowSec={data?.node.timestamp ?? Math.floor(Date.now() / 1000)}
                     onOpenProject={(id) => navigate({ view: "projects", ticketId: id })}

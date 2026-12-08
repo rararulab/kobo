@@ -2,13 +2,16 @@ import { describe, expect, test } from "bun:test";
 import type { AgentConnectProfile, AgentConnectReport } from "./agent-connect";
 import {
   AGENT_TILES,
+  agentDisplayName,
   agentLoginCommand,
+  agentRowRank,
   agentStatusLine,
   credentialErrorText,
   credentialValueError,
   filterAgentTiles,
   formatRecoverIn,
   isTileConfigured,
+  selectAgentCounts,
 } from "./agent-credentials";
 import { KoboClient } from "./client";
 
@@ -84,8 +87,68 @@ describe("agent credential helpers", () => {
     expect(agentStatusLine(p, { ...ok, label: "未接入", tone: "danger" }, 100).text).toBe(
       "未接入 · 点「接入」",
     );
+    const noLogin = {
+      label: "未接入",
+      tone: "danger",
+      reason: "还没登录：auth: x",
+      hint: "",
+    } as const;
+    expect(agentStatusLine(p, noLogin, 100).text).toBe("未接入 · 还没登录，点「接入」");
+    const authNoReport = { ...p, unavailable_reason: "auth: Not logged in" };
+    expect(agentStatusLine(authNoReport, null, 100).text).toBe("未接入 · 还没登录，点「接入」");
+    expect(agentStatusLine(p, null, 100).text).toBe("就绪 · 可用");
     expect(formatRecoverIn(90)).toBe("2 分钟后恢复");
     expect(formatRecoverIn(5)).toBe("5 秒后恢复");
+  });
+
+  test("display name is brand and role; the id stays secondary", () => {
+    expect(agentDisplayName({ id: "claude-impl", kind: "claude" })).toBe("Claude · 开发");
+    expect(agentDisplayName({ id: "codex-impl", kind: "codex" })).toBe("Codex · 开发");
+    expect(agentDisplayName({ id: "gemini-plan", kind: "gemini" })).toBe("Gemini · 规划/评审");
+    expect(agentDisplayName({ id: "codex-review", kind: "codex" })).toBe("Codex");
+  });
+
+  test("rows sort usable first and unsupported last", () => {
+    const line = (tone: "live" | "warn" | "danger" | "off") => ({ tone, text: "" });
+    const ranks = [
+      agentRowRank({ kind: "agy" }, line("off")),
+      agentRowRank({ kind: "claude" }, line("danger")),
+      agentRowRank({ kind: "codex" }, line("live")),
+      agentRowRank({ kind: "gemini" }, line("warn")),
+    ];
+    expect(ranks).toEqual([4, 2, 0, 1]);
+  });
+
+  test("counts: auth failures and agy are not connected; stale missing is ignored", () => {
+    const prof = (id: string, kind: string, unavailable_reason = "") => ({
+      id,
+      kind,
+      bin: kind,
+      model: "",
+      approval_mode: "",
+      print_timeout: "",
+      cooldown_secs: 0,
+      cooldown_until: 0,
+      unavailable_reason,
+      enabled: true,
+    });
+    const gw = {
+      profiles: [
+        prof("agy-impl", "agy"),
+        prof("claude-impl", "claude", "auth: Not logged in"),
+        prof("codex-impl", "codex", "other: 401 Unauthorized"),
+      ],
+    };
+    const rep = report(
+      entry({ id: "claude-impl", kind: "claude", bin: "claude" }),
+      entry({ id: "codex-impl" }),
+      entry({ id: "agy-impl", kind: "agy", bin: "agy", binary: false }),
+    );
+    expect(selectAgentCounts(gw, rep, 100)).toEqual({ enabled: 3, connected: 0, available: 0 });
+    const stale = { profiles: [prof("gemini-impl", "gemini", "missing: agent binary not found")] };
+    const gem = report(entry({ id: "gemini-impl", kind: "gemini", bin: "gemini" }));
+    expect(selectAgentCounts(stale, gem, 100)).toEqual({ enabled: 1, connected: 1, available: 1 });
+    expect(selectAgentCounts(stale, null, 100)).toEqual({ enabled: 1, connected: 0, available: 0 });
   });
 
   test("login command and error names", () => {

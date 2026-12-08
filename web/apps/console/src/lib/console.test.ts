@@ -15,6 +15,7 @@ import {
   latestRelease,
   needsAttention,
   parseDollarsToCents,
+  plainTitle,
   prHref,
   spendByProject,
   spendDays,
@@ -239,5 +240,13 @@ describe("delivery trail", () => {
     expect(chain[3]).toMatchObject({ href: "https://github.com/o/r/pull/9", note: "未合并" });
     expect(issueNumberFromTitle("no prefix")).toBeNull();
     expect(prHref({ pr_number: 9 })).toBeNull();
+  });
+
+  test("plain titles drop priority, issue and commit-type tags", () => {
+    expect(plainTitle("[p0] ci:Kobo CI barrier fix")).toBe("Kobo CI barrier fix");
+    expect(plainTitle("[GH#12] 登录页")).toBe("登录页");
+    expect(plainTitle("feat(console): projects home")).toBe("projects home");
+    expect(plainTitle("Note: keep this")).toBe("Note: keep this");
+    expect(plainTitle("[p1]")).toBe("[p1]");
   });
 });

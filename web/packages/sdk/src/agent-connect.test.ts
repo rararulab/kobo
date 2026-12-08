@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
   type AgentConnectProfile,
   type AgentConnectReport,
+  isAuthReason,
+  liveUnavailableReason,
   selectAgentConnection,
 } from "./agent-connect";
 
@@ -69,6 +71,34 @@ describe("selectAgentConnection", () => {
       report(entry({ secret: "unknown", credentials: "unknown", state: "unknown" })),
       100,
     );
+    expect(c?.label).toBe("未知");
+  });
+
+  test("an auth failure with no saved key is a missing login, not an unknown", () => {
+    const unknown = entry({ secret: "unknown", credentials: "unknown", state: "unknown" });
+    for (const reason of ["auth: Not logged in", "other: 401 Unauthorized"]) {
+      const c = selectAgentConnection(
+        { ...prof, unavailable_reason: reason },
+        report(unknown),
+        100,
+      );
+      expect(c?.label).toBe("未接入");
+      expect(c?.reason.startsWith("还没登录")).toBe(true);
+    }
+    // A key saved from the console since: Kobo cannot tell yet, so it stays unknown.
+    const saved = { ...unknown, set_keys: ["CLAUDE_CODE_OAUTH_TOKEN"] };
+    const after = { ...prof, unavailable_reason: "auth: Not logged in" };
+    expect(selectAgentConnection(after, report(saved), 100)?.label).toBe("未知");
+    expect(isAuthReason("quota: resets in 1h")).toBe(false);
+  });
+
+  test("a missing-binary reason is dropped once the image has the binary", () => {
+    const p = { unavailable_reason: "missing: agent binary not found" };
+    expect(liveUnavailableReason(p, { binary: true })).toBe("");
+    expect(liveUnavailableReason(p, { binary: false })).toBe(p.unavailable_reason);
+    expect(liveUnavailableReason(p, undefined)).toBe(p.unavailable_reason);
+    const cooling = { ...prof, ...p, cooldown_until: 200 };
+    const c = selectAgentConnection(cooling, report(entry({ state: "unknown" })), 100);
     expect(c?.label).toBe("未知");
   });
 });

@@ -109,7 +109,7 @@ interface Row {
 export function OverviewView(p: OverviewViewProps) {
   const [showAll, setShowAll] = useState(false);
   const pendingGates = p.gates.filter((g) => g.status === "pending").length;
-  const { enabled, available } = p.agents;
+  const { enabled, connected, available } = p.agents;
   const rows: Row[] = p.projects
     .map((proj) => {
       const tickets = p.tickets.filter((t) => t.project_id === proj.id);
@@ -148,6 +148,16 @@ export function OverviewView(p: OverviewViewProps) {
               activeRuns: p.activeRuns,
               agents: p.agents,
             })}
+            {connected === 0 ? (
+              <button
+                type="button"
+                onClick={p.onOpenAgents}
+                className="ml-2 inline-flex cursor-pointer items-center gap-0.5 font-medium text-foreground underline-offset-4 hover:underline"
+              >
+                去接入
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
           </p>
           <div className="flex shrink-0 gap-4">
             <BigNumber
@@ -171,15 +181,15 @@ export function OverviewView(p: OverviewViewProps) {
         </div>
       </section>
 
-      {enabled === 0 ? (
+      {available === 0 && connected > 0 ? (
         <a
           href="#/agents"
           className="-mt-4 flex items-center gap-3 rounded-2xl border border-surface-border bg-surface px-5 py-3.5 text-body text-foreground transition-colors duration-150 hover:bg-surface-hover"
         >
           <Dot color="var(--state-warn)" />
-          <span className="min-w-0 flex-1">还没有接入任何智能体，工厂暂停中</span>
+          <span className="min-w-0 flex-1">接入的智能体暂时都不可用，工厂停下了</span>
           <span className="inline-flex shrink-0 items-center gap-1 font-medium">
-            去接入
+            去看看
             <ArrowRight className="h-4 w-4" />
           </span>
         </a>

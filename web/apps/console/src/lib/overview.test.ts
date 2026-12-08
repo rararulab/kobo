@@ -22,7 +22,7 @@ const base = (over: Partial<ProjectStatusInput> = {}): ProjectStatusInput => ({
   tickets: [],
   gates: [],
   intakeJobs: [],
-  agents: { enabled: 2, available: 2 },
+  agents: { enabled: 2, connected: 2, available: 2 },
   nowSec: NOW,
   ...over,
 });
@@ -135,14 +135,21 @@ describe("project status", () => {
         .status,
     ).toBe("active");
     expect(
-      deriveProjectStatus(base({ tickets: work, agents: { enabled: 2, available: 0 } })).reasons,
+      deriveProjectStatus(
+        base({ tickets: work, agents: { enabled: 2, connected: 2, available: 0 } }),
+      ).reasons,
     ).toEqual(["智能体都不可用"]);
   });
   test("no agent connected pauses open work", () => {
     const r = deriveProjectStatus(
-      base({ tickets: [tk("a", "queued")], agents: { enabled: 0, available: 0 } }),
+      base({ tickets: [tk("a", "queued")], agents: { enabled: 0, connected: 0, available: 0 } }),
     );
     expect(r).toEqual({ status: "paused", reasons: ["还没有接入智能体"] });
+    // Enabled but none logged in is the same: nothing to fix but connecting one.
+    const unlogged = deriveProjectStatus(
+      base({ tickets: [tk("a", "queued")], agents: { enabled: 6, connected: 0, available: 0 } }),
+    );
+    expect(unlogged).toEqual(r);
   });
   test("holding every open ticket pauses rather than blocks", () => {
     const held = gate({ ticket_id: "a", category: "strategic_decision", prompt: "On hold busy" });
@@ -156,15 +163,30 @@ describe("project status", () => {
 });
 
 describe("factory sentence", () => {
-  const agents = { enabled: 2, available: 2 };
+  const agents = { enabled: 2, connected: 2, available: 2 };
   const none = { pendingGates: 0, activeRuns: 0 };
   test("no agent connected or none healthy says the factory stopped", () => {
     expect(
-      factorySentence({ statuses: ["active"], ...none, agents: { enabled: 0, available: 0 } }),
-    ).toBe("还没有接入智能体，工厂暂停中。");
-    expect(factorySentence({ statuses: [], ...none, agents: { enabled: 2, available: 0 } })).toBe(
-      "智能体都不可用，工厂停下了。",
-    );
+      factorySentence({
+        statuses: ["active"],
+        ...none,
+        agents: { enabled: 0, connected: 0, available: 0 },
+      }),
+    ).toBe("还没有接入智能体，工厂停下了。");
+    expect(
+      factorySentence({
+        statuses: [],
+        ...none,
+        agents: { enabled: 6, connected: 0, available: 0 },
+      }),
+    ).toBe("还没有接入智能体，工厂停下了。");
+    expect(
+      factorySentence({
+        statuses: [],
+        ...none,
+        agents: { enabled: 2, connected: 2, available: 0 },
+      }),
+    ).toBe("智能体都不可用，工厂停下了。");
   });
   test("names what is moving and what waits for the founder", () => {
     expect(
@@ -207,13 +229,37 @@ describe("latest outcome and spend", () => {
         note: "",
       }) as ReleaseReceipt;
     expect(latestOutcome("P", tickets, [rel("released", "P-T1")], now)?.text).toBe(
-      "昨天 上线了登录页",
+      "昨天 上线了：登录页",
     );
-    expect(latestOutcome("P", tickets, [rel("rolled_back", "P-T2")], now)).toEqual({
-      text: "昨天 回滚了支付",
+    expect(latestOutcome("P", [], [rel("released", "PAPER")], now)).toBeNull();
+  });
+  test("a failed release leads only while unresolved and newer than the last delivery", () => {
+    const rel = (status: ReleaseReceipt["status"], ticket_id: string, day: number) =>
+      ({
+        project_id: "P",
+        ticket_id,
+        status,
+        created_at: sec(new Date(2026, 11, day)),
+        note: "Rollback hook failed",
+      }) as ReleaseReceipt;
+    const doing = [tk("P-T3", "failed", { title: "[p0] ci: 支付" })];
+    expect(latestOutcome("P", doing, [rel("rollback_failed", "P-T3", 7)], now)).toEqual({
+      text: "昨天 上线出了问题，自动撤回也没成功：支付",
       tone: "danger",
     });
-    expect(latestOutcome("P", [], [rel("released", "PAPER")], now)).toBeNull();
+    // Its ticket went live since: the delivery leads.
+    const fixed = [tk("P-T3", "live", { title: "[GH#12] 支付", updated_at: sec(now) })];
+    expect(latestOutcome("P", fixed, [rel("rollback_failed", "P-T3", 7)], now)).toEqual({
+      text: "今天 交付：支付",
+      tone: "live",
+    });
+    // An older failure under a newer release, or a newer delivered ticket, is history.
+    const old = [rel("rolled_back", "P-T3", 3), rel("released", "P-T4", 5)];
+    expect(latestOutcome("P", doing, old, now)?.tone).toBe("live");
+    const newer = [...doing, tk("P-T5", "live", { title: "导出", updated_at: sec(now) })];
+    expect(latestOutcome("P", newer, [rel("rollback_failed", "P-T3", 7)], now)?.text).toBe(
+      "今天 交付：导出",
+    );
   });
   test("today's spend only counts projects whose day counter is today", () => {
     const ps = [
