@@ -1,4 +1,5 @@
 const std = @import("std");
+const build_info = @import("build_info");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const model = @import("../core/model.zig");
@@ -91,6 +92,9 @@ pub fn executeWithEnv(gpa: Allocator, io: Io, raw_args: []const []const u8, env:
     if (argv.len == 0 or std.mem.eql(u8, argv[0], "help") or std.mem.eql(u8, argv[0], "--help")) {
         try printUsage(out);
         return;
+    }
+    if (argv.len > 0 and (std.mem.eql(u8, argv[0], "version") or std.mem.eql(u8, argv[0], "--version"))) {
+        return out.print("kobo {s} ({s})\n", .{ build_info.version, build_info.git_sha });
     }
 
     const handler = command_table.get(argv[0]) orelse {

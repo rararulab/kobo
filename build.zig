@@ -35,6 +35,11 @@ pub fn build(b: *std.Build) void {
     const test_opts = b.addOptions();
     test_opts.addOption([]const u8, "pg_url", b.option([]const u8, "pg-test-url", "Postgres URL for store tests") orelse "");
 
+    // `kobo version`: the semver in build.zig.zon (bumped by release-please) and the commit.
+    const info_opts = b.addOptions();
+    info_opts.addOption([]const u8, "version", @import("build.zig.zon").version);
+    info_opts.addOption([]const u8, "git_sha", b.option([]const u8, "git-sha", "Commit embedded in `kobo version`") orelse "dev");
+
     const mod = b.addModule("factory", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -44,6 +49,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "sqlite_c", .module = sqlite_c.createModule() },
             .{ .name = "pg", .module = pg_mod },
             .{ .name = "test_config", .module = test_opts.createModule() },
+            .{ .name = "build_info", .module = info_opts.createModule() },
         },
     });
     mod.addIncludePath(b.path("vendor/sqlite"));
