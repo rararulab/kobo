@@ -64,6 +64,24 @@ pub fn cooldownFor(health: AgentHealth, strikes: u32) i64 {
     return secs;
 }
 
+/// One agent profile's persisted health. Each profile has its own stored row, so a worker that
+/// updates one profile never rewrites another's.
+pub const Health = struct {
+    cooldown_until: i64 = 0,
+    unavailable_reason: []const u8 = "",
+    unavailable_strikes: u32 = 0,
+};
+
+/// What to store when this worker recorded `mine` and another worker may have stored `stored`
+/// meanwhile. A success (`cleared`) proves the agent works, so it wins. A failure never shortens
+/// a cooldown that is still running: a concurrent task failure must not lift a quota cooldown.
+pub fn mergeHealth(stored: Health, mine: Health, cleared: bool, now: i64) Health {
+    limits.assert(!cleared or (mine.cooldown_until == 0 and mine.unavailable_strikes == 0));
+    if (cleared) return mine;
+    if (stored.cooldown_until > now and stored.cooldown_until > mine.cooldown_until) return stored;
+    return mine;
+}
+
 fn tail(text: []const u8) []const u8 {
     return text[text.len - @min(text.len, rate_limit_tail_bytes) ..];
 }
@@ -172,4 +190,20 @@ test "a CLI that rejects Kobo's flags is an unusable agent, not a failed ticket"
     try std.testing.expectEqual(FailureKind.misconfigured, h.kind);
     try std.testing.expect(std.mem.indexOf(u8, h.evidence, "--full-auto") != null);
     try std.testing.expectEqual(FailureKind.task, classifyFailure(1, "", "test failed: unexpected argument in parser").kind);
+}
+
+test "a merged health keeps the longest running cooldown, and a success clears it" {
+    const now: i64 = 1000;
+    const quota: Health = .{ .cooldown_until = now + 5 * 3600, .unavailable_reason = "quota: Resets in 5h", .unavailable_strikes = 1 };
+    const task: Health = .{ .cooldown_until = now + 120 };
+    // A concurrent task failure does not lift another worker's quota cooldown.
+    try std.testing.expectEqualStrings(quota.unavailable_reason, mergeHealth(quota, task, false, now).unavailable_reason);
+    try std.testing.expectEqual(quota.cooldown_until, mergeHealth(quota, task, false, now).cooldown_until);
+    // A longer cooldown of mine replaces a shorter stored one.
+    try std.testing.expectEqual(quota.cooldown_until, mergeHealth(task, quota, false, now).cooldown_until);
+    // An expired stored cooldown does not compete, whatever its length was.
+    const expired: Health = .{ .cooldown_until = now - 1, .unavailable_reason = "auth: x", .unavailable_strikes = 3 };
+    try std.testing.expectEqual(@as(u32, 0), mergeHealth(expired, task, false, now).unavailable_strikes);
+    // A success clears even a running cooldown.
+    try std.testing.expectEqual(@as(i64, 0), mergeHealth(quota, .{}, true, now).cooldown_until);
 }

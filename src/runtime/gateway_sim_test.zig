@@ -4,6 +4,7 @@ const model = @import("../core/model.zig");
 const store_mod = @import("store.zig");
 const driver = @import("driver.zig");
 const gateway_mod = @import("gateway.zig");
+const agent_health = @import("../engine/agent_health.zig");
 
 // A ticket through implement and review with no `--*-cmd` overrides: every agent step goes through
 // the gateway, whose profiles are shell-kind fakes (rate-limited, timed-out, approving). The
@@ -47,7 +48,10 @@ fn profile(store: *store_mod.Store, id: []const u8) !struct { cooling_for: i64, 
     defer gw.deinit();
     const p = gw.findProfile(id).?;
     const reason = p.unavailable_reason;
-    return .{ .cooling_for = p.cooldown_until - gw.nowUnix(), .reason_prefix = if (std.mem.indexOfScalar(u8, reason, ':')) |i| reason[0..i] else reason };
+    const prefix = if (std.mem.indexOfScalar(u8, reason, ':')) |i| reason[0..i] else reason;
+    // `reason` lives in the gateway's arena, freed on return: hand back a static string.
+    const kind = std.meta.stringToEnum(agent_health.FailureKind, prefix);
+    return .{ .cooling_for = p.cooldown_until - gw.nowUnix(), .reason_prefix = if (kind) |k| @tagName(k) else if (prefix.len == 0) "" else "?" };
 }
 
 test "simulation: implement and review through the gateway with rate limits, timeouts and an approval" {

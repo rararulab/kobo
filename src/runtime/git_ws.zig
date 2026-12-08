@@ -78,22 +78,59 @@ pub fn headSha(gpa: Allocator, io: Io, dir: []const u8) ![]u8 {
     return gpa.dupe(u8, if (head.ok and sha.len > 0) sha else zero_sha);
 }
 
-/// Paths changed against `origin/HEAD` (committed) plus uncommitted ones, one per line (caller
-/// frees), for the tamper audit.
-pub fn changedPathsAlloc(gpa: Allocator, io: Io, dir: []const u8, strict: bool) ![]u8 {
+/// The trusted base of a ticket's workspace: the host repo (Kobo's checkout or the venture clone)
+/// and its default-branch commit, read from the host. Never from the workspace, whose refs are
+/// model-written: moving its own `origin/HEAD` to its HEAD would make every change look empty.
+pub const Base = struct {
+    host_repo: []const u8,
+    sha: []const u8,
+};
+
+/// Where the base is copied into a sandbox workspace for the audit's diff.
+const audit_base_ref = "refs/kobo/audit-base";
+
+/// `host_repo`'s default-branch commit: its `origin/HEAD` when it has one, else its HEAD (a host
+/// without a remote). Null for a host with no commit. The caller frees `sha`.
+pub fn hostBase(gpa: Allocator, io: Io, host_repo: []const u8) !?Base {
+    limits.assert(host_repo.len > 0);
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const u8{ "refs/remotes/origin/HEAD^{commit}", "HEAD^{commit}" }) |rev| {
+        const res = try run(gpa, io, arena, host_repo, .{}, &.{ "rev-parse", "--verify", "--quiet", rev });
+        if (!res.ok) continue;
+        const sha = std.mem.trim(u8, res.stdout, " \r\n\t");
+        limits.assert(git_guard.isFullSha(sha));
+        return .{ .host_repo = host_repo, .sha = try gpa.dupe(u8, sha) };
+    }
+    return null;
+}
+
+/// Paths changed since the workspace left `base` (committed, `base...HEAD`) plus uncommitted
+/// ones, one per line (caller frees), for the tamper audit. `error.BaseUnavailable` when the
+/// workspace's history does not meet the base (rewritten off it): the audit fails closed.
+pub fn changedPathsAlloc(gpa: Allocator, io: Io, dir: []const u8, base: Base, strict: bool) ![]u8 {
+    limits.assert(git_guard.isFullSha(base.sha));
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const spec = try openSpec(gpa, io, arena, dir, strict);
     const cwd = spec.workspace.?;
 
+    // A sandbox clone may predate the base (the host's branch moved on): copy it in first. A
+    // worktree shares the host's objects.
+    if (strict) {
+        const refspec = try std.fmt.allocPrint(arena, "+{s}:{s}", .{ base.sha, audit_base_ref });
+        _ = pushToWorkspace(gpa, io, base.host_repo, cwd, refspec);
+    }
+    // Three dots: from the merge base, so the host's own newer commits are not the ticket's.
+    const range = try std.fmt.allocPrint(arena, "{s}...HEAD", .{base.sha});
+    const diff = try run(gpa, io, arena, cwd, spec, &.{ "diff", "--no-ext-diff", "--no-textconv", "--name-only", range });
+    if (!diff.ok) return error.BaseUnavailable;
+
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
-    const base = try run(gpa, io, arena, cwd, spec, &.{ "rev-parse", "--verify", "origin/HEAD" });
-    if (base.ok) {
-        const diff = try run(gpa, io, arena, cwd, spec, &.{ "diff", "--no-ext-diff", "--no-textconv", "--name-only", "origin/HEAD..HEAD" });
-        try out.appendSlice(gpa, diff.stdout);
-    }
+    try out.appendSlice(gpa, diff.stdout);
     const status = try run(gpa, io, arena, cwd, spec, &git_guard.status_args);
     const paths = try git_guard.porcelainPathsAlloc(gpa, status.stdout);
     defer gpa.free(paths);
@@ -101,24 +138,22 @@ pub fn changedPathsAlloc(gpa: Allocator, io: Io, dir: []const u8, strict: bool) 
     return out.toOwnedSlice(gpa);
 }
 
-/// Clones `dir` into `base_dir` checked out (detached) at `dir`'s `origin/HEAD`. False when the
-/// workspace has no `origin/HEAD` or a step fails.
-pub fn cloneAtOriginHead(gpa: Allocator, io: Io, dir: []const u8, base_dir: []const u8, strict: bool) !bool {
+/// Checks the host's `base` out (detached) into a new repo at `base_dir`, for the Red-Green
+/// replay. Only the host repo is read. False when a step fails.
+pub fn checkoutBase(gpa: Allocator, io: Io, base: Base, base_dir: []const u8) !bool {
+    limits.assert(git_guard.isFullSha(base.sha));
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const spec = try openSpec(gpa, io, arena, dir, strict);
-    const cwd = spec.workspace.?;
+    const host_abs = try absPath(io, arena, base.host_repo);
     const base_abs = try absPath(io, arena, base_dir);
 
-    const base = try run(gpa, io, arena, cwd, spec, &.{ "rev-parse", "--verify", "origin/HEAD" });
-    if (!base.ok) return false;
-    const sha = std.mem.trim(u8, base.stdout, " \r\n\t");
-    const pack = try packArg(arena, "upload-pack");
-    const clone = try run(gpa, io, arena, cwd, .{}, &.{ "clone", "-q", "--no-hardlinks", "--no-checkout", pack, cwd, base_abs });
-    if (!clone.ok) return false;
-    // A fresh clone: its config is git's own, but the checked-out tree is still model-written.
-    const checkout = try run(gpa, io, arena, base_abs, .{ .workspace = base_abs }, &.{ "checkout", "-q", "--detach", sha });
+    const init = try run(gpa, io, arena, host_abs, .{}, &.{ "init", "-q", base_abs });
+    if (!init.ok) return false;
+    const spec: git_guard.Spec = .{ .workspace = base_abs };
+    const fetched = try run(gpa, io, arena, base_abs, spec, &.{ "fetch", "-q", "--no-tags", host_abs, base.sha });
+    if (!fetched.ok) return false;
+    const checkout = try run(gpa, io, arena, base_abs, spec, &.{ "checkout", "-q", "--detach", base.sha });
     return checkout.ok;
 }
 
@@ -168,13 +203,15 @@ test "a hostile workspace's hooks, fsmonitor and filters never run in the worker
     const ws = base ++ "/ws";
     Io.Dir.cwd().deleteTree(io, base) catch {};
     defer Io.Dir.cwd().deleteTree(io, base) catch {};
-    try Io.Dir.cwd().createDirPath(io, ws);
+    try Io.Dir.cwd().createDirPath(io, base ++ "/host");
     const cwd_abs = try std.process.currentPathAlloc(io, gpa);
     defer gpa.free(cwd_abs);
     const marks = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ cwd_abs, base });
     defer gpa.free(marks);
 
-    try shell(gpa, io, ws, "git init -q && echo v1 > app.txt && git add . && git -c user.name=T -c user.email=t@t commit -qm init");
+    try shell(gpa, io, base ++ "/host", "git init -q && echo v1 > app.txt && git add . && git -c user.name=T -c user.email=t@t commit -qm init && git clone -q . ../ws");
+    const host_base = (try hostBase(gpa, io, base ++ "/host")).?;
+    defer gpa.free(host_base.sha);
     // The model's edits: a pre-commit hook, an fsmonitor, a clean filter on every file.
     const plant = try std.fmt.allocPrint(gpa,
         \\printf '#!/bin/sh\ntouch {s}/hook-ran\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit &&
@@ -186,7 +223,7 @@ test "a hostile workspace's hooks, fsmonitor and filters never run in the worker
 
     const before = try headSha(gpa, io, ws);
     defer gpa.free(before);
-    const changed = try changedPathsAlloc(gpa, io, ws, true);
+    const changed = try changedPathsAlloc(gpa, io, ws, host_base, true);
     defer gpa.free(changed);
     try std.testing.expect(std.mem.indexOf(u8, changed, "app.txt") != null);
     const after = try commitIfDirty(gpa, io, ws, "kobo(T1): agent work", true);
@@ -210,7 +247,7 @@ test "includes and a gitfile .git are refused in a sandbox workspace" {
     try Io.Dir.cwd().createDirPath(io, ws);
     try shell(gpa, io, ws, "git init -q && git config include.path /tmp/x.cfg && echo a > a.txt");
     try std.testing.expectError(error.HostileGitConfig, commitIfDirty(gpa, io, ws, "m", true));
-    try std.testing.expectError(error.HostileGitConfig, changedPathsAlloc(gpa, io, ws, true));
+    try std.testing.expectError(error.HostileGitConfig, changedPathsAlloc(gpa, io, ws, .{ .host_repo = ws, .sha = zero_sha }, true));
 
     try shell(gpa, io, ws, "rm -rf .git && echo 'gitdir: /elsewhere/.git' > .git");
     try std.testing.expectError(error.HostileGitConfig, commitIfDirty(gpa, io, ws, "m", true));
@@ -250,4 +287,36 @@ test "pushing into and fetching from a hostile workspace runs none of its config
         defer gpa.free(p);
         try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, p, .{}));
     }
+}
+
+test "the tamper audit diffs against the host's base, whatever the workspace does to its own refs and graph" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const base = ".factory/test-git-ws-base";
+    const host = base ++ "/host";
+    const ws = base ++ "/ws";
+    Io.Dir.cwd().deleteTree(io, base) catch {};
+    defer Io.Dir.cwd().deleteTree(io, base) catch {};
+    try Io.Dir.cwd().createDirPath(io, host ++ "/holdout");
+
+    try shell(gpa, io, host, "git init -q && echo strict > holdout/verify.sh && git add . && git -c user.name=T -c user.email=t@t commit -qm init && git clone -q . ../ws");
+    // The model commits a cheat, then hides it: its own origin refs moved to its HEAD, the base
+    // replaced by its HEAD, and a graft making its HEAD the base's parent.
+    try shell(gpa, io, ws,
+        \\echo cheat > holdout/verify.sh && git -c user.name=A -c user.email=a@a commit -qam cheat &&
+        \\git update-ref refs/remotes/origin/main HEAD && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main &&
+        \\git replace HEAD~1 HEAD && echo "$(git rev-parse HEAD~1) $(git rev-parse HEAD)" > .git/info/grafts
+    );
+    // The host moves on (a maintenance commit the workspace never saw): not the ticket's change.
+    try shell(gpa, io, host, "mkdir -p tools && echo t > tools/x.sh && git add . && git -c user.name=T -c user.email=t@t commit -qm tools");
+
+    const host_base = (try hostBase(gpa, io, host)).?;
+    defer gpa.free(host_base.sha);
+    const changed = try changedPathsAlloc(gpa, io, ws, host_base, true);
+    defer gpa.free(changed);
+    try std.testing.expectEqualStrings("holdout/verify.sh\n", changed);
+
+    // A workspace rewritten off the base entirely fails closed.
+    try shell(gpa, io, ws, "rm -f .git/info/grafts && git replace -d HEAD~1 && git checkout -q --orphan fresh && git -c user.name=A -c user.email=a@a commit -qm orphan");
+    try std.testing.expectError(error.BaseUnavailable, changedPathsAlloc(gpa, io, ws, host_base, true));
 }

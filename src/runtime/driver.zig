@@ -294,7 +294,10 @@ fn execReviewStep(store: *store_mod.Store, pid: []const u8, repo_path: []const u
         defer env.deinit(store.gpa);
 
         if (env.sandbox != null or env.worktree != null) {
-            var audit = try holdout_io.auditWorkspaceDiff(store.gpa, store.io, env.cwd, kind, env.sandbox != null);
+            // The base is read from the host repo: the workspace's own refs are model-written.
+            const base = try git_ws.hostBase(store.gpa, store.io, repo_path);
+            defer if (base) |b| store.gpa.free(b.sha);
+            var audit = try holdout_io.auditWorkspaceDiff(store.gpa, store.io, env.cwd, base, kind, env.sandbox != null);
             if (!audit.passed) {
                 tamper_msg = audit.summary;
                 break :blk null;
@@ -341,7 +344,9 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
         const sr: holdout_io.ScriptRunner = .{ .sandbox = if (env.sandbox) |*s| s else null, .policy = hooks.sandbox_policy };
         const ext = try holdout_io.runExternalHoldouts(store.gpa, store.io, env.log, holdouts, sr, pid, tid, env.cwd, run_id);
         const need_rg = ext.passed and (kind == .bug or kind == .incident);
-        const rg = if (need_rg) try holdout_io.verifyRedGreenOnBase(store.gpa, store.io, env.log, holdouts, sr, state_dir, tid, env.cwd, run_id) else null;
+        const base = if (need_rg) try git_ws.hostBase(store.gpa, store.io, repo_path) else null;
+        defer if (base) |b| store.gpa.free(b.sha);
+        const rg = if (need_rg) try holdout_io.verifyRedGreenOnBase(store.gpa, store.io, env.log, holdouts, sr, state_dir, tid, base, run_id) else null;
         break :blk .{ .repo = repo_out, .ext = ext, .rg = rg };
     };
     var repo_out = bundle.repo;
