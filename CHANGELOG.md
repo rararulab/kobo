@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.1](https://github.com/rararulab/kobo/compare/v0.19.0...v0.19.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **console:** live polish for agents and overview ([#123](https://github.com/rararulab/kobo/issues/123)) ([0a0927f](https://github.com/rararulab/kobo/commit/0a0927ff48b7bcf27b6c2afeb64d93081b31e6fb))
+
 ## [0.19.0](https://github.com/rararulab/kobo/compare/v0.18.0...v0.19.0) (2026-12-08)
 
 
