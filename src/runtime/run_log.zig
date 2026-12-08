@@ -104,9 +104,26 @@ pub const RunLog = struct {
         defer q.deinit();
         return collect(ActiveRow, arena, &q, limit);
     }
+
+    /// Closes runs orphaned by a dead worker (open past `orphan_sweep_after_s`): exit code -1 and
+    /// an "orphaned" note, so they stop looking live forever. Returns how many were closed.
+    pub fn sweepOrphans(self: *RunLog, now: i64) !u32 {
+        limits.assert(now > orphan_sweep_after_s);
+        self.side.lock();
+        defer self.side.unlock();
+        const n = try self.side.db.run(
+            \\UPDATE runs SET finished_at = ?1, exit_code = -1, stderr = stderr || ?2
+            \\WHERE finished_at = 0 AND started_at < ?3
+        , .{ now, "\n[kobo] orphaned: its worker died before the run finished", now - orphan_sweep_after_s });
+        limits.assert(n >= 0);
+        return @intCast(n);
+    }
 };
 
 pub const orphan_after_s: i64 = 2 * 3600;
+/// The runner kills every subprocess at `max_subprocess_seconds`, so a run open this long lost its
+/// process (worker killed by a rollout or crash) and will never finish on its own.
+pub const orphan_sweep_after_s: i64 = limits.max_subprocess_seconds + 15 * 60;
 
 /// About one finish in `run_log_prune_every` also deletes runs past retention.
 fn prunesOnFinish(run_id: []const u8) bool {
@@ -211,6 +228,40 @@ test "run log records a run from start to finish and lists active and finished r
 
     log.start("r1", "zig build", 20_000); // same id again: a fresh run
     try std.testing.expectEqual(@as(usize, 0), (try log.recentFinished(a, 10)).len);
+}
+
+test "the orphan sweep closes runs whose worker died, and leaves live and finished runs alone" {
+    const store_mod = @import("store.zig");
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const dir = ".factory/test-run-log-orphans";
+    Io.Dir.cwd().deleteTree(io, dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, dir) catch {};
+    var s = try store_mod.Store.init(gpa, io, dir);
+    defer s.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const log = s.runs;
+    const now: i64 = 10 * 24 * 3600;
+
+    log.start("dead", "codex exec", now - orphan_sweep_after_s - 1);
+    log.progress("dead", "half", "way");
+    log.start("live", "zig build", now - limits.max_subprocess_seconds + 60);
+    log.start("done", "true", now - orphan_sweep_after_s - 100);
+    try log.finish(.{ .run_id = "done", .finished_at = now - orphan_sweep_after_s - 90, .exit_code = 0, .duration_ms = 1, .stdout = "", .stderr = "" });
+
+    try std.testing.expectEqual(@as(u32, 1), try log.sweepOrphans(now));
+    try std.testing.expectEqual(@as(u32, 0), try log.sweepOrphans(now + 1)); // idempotent
+
+    const done = try log.recentFinished(arena.allocator(), 10);
+    try std.testing.expectEqual(@as(usize, 2), done.len);
+    const dead = if (std.mem.eql(u8, done[0].run_id, "dead")) done[0] else done[1];
+    try std.testing.expectEqualStrings("dead", dead.run_id);
+    try std.testing.expectEqual(@as(i64, -1), dead.exit_code);
+    try std.testing.expect(std.mem.startsWith(u8, dead.stderr, "way\n[kobo] orphaned"));
+    const live = try log.active(arena.allocator(), now, 16);
+    try std.testing.expectEqual(@as(usize, 1), live.len);
+    try std.testing.expectEqualStrings("live", live[0].run_id);
 }
 
 test "a throttled finish prunes runs older than the retention window" {

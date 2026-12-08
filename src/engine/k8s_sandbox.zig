@@ -55,6 +55,15 @@ pub fn profileHomeSubPath(buf: *[max_home_sub_path_len]u8, profile_id: []const u
 /// DNS-1123 pod name: "sbx-<ticket>-<hash of run id and nonce>", at most 63 chars. The caller's
 /// random `nonce` keeps a retried run id from colliding with a pod that is still terminating.
 pub fn podName(buf: *[63]u8, ticket_id: []const u8, run_id: []const u8, nonce: u64) []const u8 {
+    var n = ticketPrefix(buf, ticket_id);
+    const hex = std.fmt.bufPrint(buf[n..], "-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(nonce, run_id)))}) catch unreachable;
+    n += hex.len;
+    limits.assert(n <= 63);
+    return buf[0..n];
+}
+
+/// Writes "sbx-<ticket slug>" (the part of `podName` before the hash); returns its length.
+fn ticketPrefix(buf: *[63]u8, ticket_id: []const u8) usize {
     const prefix = "sbx-";
     @memcpy(buf[0..prefix.len], prefix);
     var n: usize = prefix.len;
@@ -63,10 +72,33 @@ pub fn podName(buf: *[63]u8, ticket_id: []const u8, run_id: []const u8, nonce: u
         buf[n] = if (std.ascii.isAlphanumeric(ch)) std.ascii.toLower(ch) else '-';
         n += 1;
     }
-    const hex = std.fmt.bufPrint(buf[n..], "-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(nonce, run_id)))}) catch unreachable;
-    n += hex.len;
-    limits.assert(n <= 63);
-    return buf[0..n];
+    return n;
+}
+
+/// A sandbox pod is orphaned when no ticket with a live lease could have started it: its worker
+/// died mid-run (a rollout, a crash) and `kubectl run --rm` never cleaned it up. A pod's lease is
+/// taken before the pod starts, so list pods first, then read leases.
+pub fn isOrphanPod(pod_name: []const u8, leased_ticket_ids: []const []const u8) bool {
+    if (!std.mem.startsWith(u8, pod_name, "sbx-")) return false;
+    const hash_len = "-01234567".len;
+    var buf: [63]u8 = undefined;
+    for (leased_ticket_ids) |tid| {
+        const n = ticketPrefix(&buf, tid);
+        if (pod_name.len == n + hash_len and std.mem.startsWith(u8, pod_name, buf[0..n]) and pod_name[n] == '-') return false;
+    }
+    return true;
+}
+
+test "a sandbox pod is orphaned only when no leased ticket owns it" {
+    var buf: [63]u8 = undefined;
+    const t1 = podName(&buf, "META-T1", "impl-META-T1-3", 1);
+    try std.testing.expect(!isOrphanPod(t1, &.{ "META-T12", "META-T1" }));
+    try std.testing.expect(isOrphanPod(t1, &.{"META-T12"})); // a longer id never claims a shorter one
+    try std.testing.expect(isOrphanPod(t1, &.{}));
+    var buf2: [63]u8 = undefined;
+    const t12 = podName(&buf2, "META-T12", "verify-META-T12-4", 2);
+    try std.testing.expect(isOrphanPod(t12, &.{"META-T1"}));
+    try std.testing.expect(!isOrphanPod("kobo-worker-0", &.{})); // not a sandbox pod
 }
 
 /// `kubectl run` argv; `overrides` from `overridesJsonAlloc`. Caller frees the slice only.

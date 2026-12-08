@@ -60,6 +60,7 @@ pub const runtime = struct {
     pub const lifecycle = @import("runtime/lifecycle.zig");
     pub const pool = @import("runtime/pool.zig");
     pub const leases = @import("runtime/leases.zig");
+    pub const k8s_gc = @import("runtime/k8s_gc.zig");
     pub const platform_ops = @import("runtime/platform_ops.zig");
     pub const notify_io = @import("runtime/notify_io.zig");
     pub const repo_sync_io = @import("runtime/repo_sync_io.zig");
