@@ -2,9 +2,11 @@ import type { ConsoleView } from "@/components/top-nav";
 import { useCallback, useEffect, useState } from "react";
 
 /** Where the console is, kept in the URL hash so back/forward, reload and shared links work:
- *  `#/issues`, `#/issues/META-T3`, `#/inbox`, `#/agents`, `#/ops`, `#/runs`, plus `?project=META`. */
+ *  `#/issues`, `#/issues/META-T3`, `#/inbox`, `#/agents`, `#/ops`, `#/runs`, `#/spend`,
+ *  `#/projects`, `#/projects/TRADER`, plus `?project=META`. */
 export interface Route {
   view: ConsoleView;
+  /** The second path segment: a ticket id, or under `#/projects` a project id. */
   ticketId: string;
   project: string;
 }
@@ -12,6 +14,8 @@ export interface Route {
 const SLUGS: Record<ConsoleView, string> = {
   pipeline: "issues",
   gates: "inbox",
+  projects: "projects",
+  spend: "spend",
   gateway: "agents",
   incidents: "ops",
   receipts: "runs",

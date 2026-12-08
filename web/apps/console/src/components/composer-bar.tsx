@@ -1,3 +1,4 @@
+import { IntakeJobRow } from "@/components/intake-jobs";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -13,6 +14,7 @@ interface ComposerProps {
   defaultProject: string;
   onOpenChange: (open: boolean) => void;
   onSuccess: (message: string) => void;
+  onOpenTicket: (ticketId: string) => void;
 }
 
 const select = "h-8 rounded-md border border-input bg-background px-2 text-label text-foreground";
@@ -27,6 +29,7 @@ export function Composer({
   defaultProject,
   onOpenChange,
   onSuccess,
+  onOpenTicket,
 }: ComposerProps) {
   const [mode, setMode] = useState<"plan" | "issue">("plan");
   const [projectId, setProjectId] = useState(defaultProject || projects[0]?.id || "META");
@@ -186,20 +189,18 @@ export function Composer({
         </div>
 
         {mode === "plan" && recent.length > 0 ? (
-          <ul
-            aria-label="最近的需求"
-            className="flex flex-col gap-1 border-t border-border px-5 py-3 text-caption text-muted-foreground"
-          >
+          <div aria-label="最近的需求" className="border-t border-border px-1 py-1">
             {recent.map((j) => (
-              <li key={j.id} className="flex gap-2 truncate">
-                <span className="shrink-0 font-mono">{j.status}</span>
-                <span className="truncate">
-                  {j.requirement.split("\n")[0]}
-                  {j.result ? ` → ${j.result}` : ""}
-                </span>
-              </li>
+              <IntakeJobRow
+                key={j.id}
+                job={j}
+                onOpenTicket={(id) => {
+                  onOpenChange(false);
+                  onOpenTicket(id);
+                }}
+              />
             ))}
-          </ul>
+          </div>
         ) : null}
       </DialogContent>
     </Dialog>

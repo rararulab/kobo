@@ -3,7 +3,7 @@ import { MarkdownContent } from "@/components/markdown-content";
 import { Section } from "@/components/ui/section";
 import { addedBudgetFromNote, formatEventTime } from "@/lib/console";
 import { cn } from "@/lib/utils";
-import type { HumanGate, KoboClient, Ticket } from "@kobo/sdk";
+import type { HumanGate, KoboClient, Project, Ticket } from "@kobo/sdk";
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 
@@ -17,12 +17,21 @@ const categoryLabel = (c: string) => CATEGORY_LABEL[c] ?? c.replace(/_/g, " ");
 interface GatesViewProps {
   gates: HumanGate[];
   tickets: Ticket[];
+  projects: Project[];
   client: KoboClient;
   onResolved: (msg: string) => void;
   onOpenTicket: (ticketId: string) => void;
 }
 
-export function GatesView({ gates, tickets, client, onResolved, onOpenTicket }: GatesViewProps) {
+export function GatesView({
+  gates,
+  tickets,
+  projects,
+  client,
+  onResolved,
+  onOpenTicket,
+}: GatesViewProps) {
+  const projectName = (id: string) => projects.find((p) => p.id === id)?.name || id;
   const pending = gates.filter((g) => g.status === "pending");
   const resolved = gates.filter((g) => g.status !== "pending");
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -40,6 +49,7 @@ export function GatesView({ gates, tickets, client, onResolved, onOpenTicket }: 
               key={g.id}
               gate={g}
               ticket={tickets.find((t) => t.id === g.ticket_id)}
+              projectName={projectName(g.project_id)}
               client={client}
               onResolved={onResolved}
               onOpenTicket={onOpenTicket}
@@ -76,7 +86,7 @@ export function GatesView({ gates, tickets, client, onResolved, onOpenTicket }: 
                     </div>
                     <div className="text-caption text-muted-foreground">
                       {GATE_STATUS_LABEL[g.status] ?? g.status} · {categoryLabel(g.category)} ·{" "}
-                      <span className="font-mono">{g.ticket_id}</span>
+                      <span className="font-mono">{g.ticket_id || projectName(g.project_id)}</span>
                       {g.resolved_at ? ` · ${formatEventTime(g.resolved_at)}` : ""}
                     </div>
                   </div>
@@ -127,13 +137,15 @@ export function GatesView({ gates, tickets, client, onResolved, onOpenTicket }: 
                         <MarkdownContent content={g.prompt || "—"} />
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onOpenTicket(g.ticket_id)}
-                      className="w-fit cursor-pointer text-label text-[var(--brand)] hover:underline"
-                    >
-                      打开工单 {g.ticket_id} →
-                    </button>
+                    {g.ticket_id ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenTicket(g.ticket_id)}
+                        className="w-fit cursor-pointer text-label text-[var(--brand)] hover:underline"
+                      >
+                        打开工单 {g.ticket_id} →
+                      </button>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
