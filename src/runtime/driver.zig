@@ -18,6 +18,8 @@ const gateway_mod = @import("gateway.zig");
 const holdout_io = @import("holdout_io.zig");
 const RunLog = @import("run_log.zig").RunLog;
 const state_db = @import("state_db.zig");
+const lease_policy = @import("../engine/lease_policy.zig");
+const leases = @import("leases.zig");
 
 /// Imperative Runtime Driver: executes `StepAction`s emitted by Sans-I/O `src/engine/`
 /// inside sandboxes/worktrees/gateways and feeds `StepOutcome` back into `src/engine/`.
@@ -37,6 +39,9 @@ pub const StepHooks = struct {
     sandbox_policy: sandbox_mod.SandboxPolicy = .{ .backend = .none },
     ledger_mutex: ?*Io.Mutex = null,
     verify_mutex: ?*Io.Mutex = null,
+    /// The pool worker's ticket lease, renewed in the background (`leases.Keeper`); read under
+    /// `ledger_mutex`. A step that finishes after losing it is discarded, never saved.
+    lease: ?*const lease_policy.LeaseState = null,
 };
 
 pub const IntakeResult = struct {
@@ -177,7 +182,7 @@ fn execResearchStep(store: *store_mod.Store, repo_path: []const u8, state_dir: [
         .cost_cents = outcome.cost_cents orelse hooks.step_cost_cents,
     }, verdict, &outcome);
     limits.assert(out.poc_passed == verdict.resolved);
-    const res = try applyAndSave(store, r.ticket_id, .{ .research = .{
+    const res = try applyAndSave(store, hooks, r.ticket_id, .{ .research = .{
         .record_id = out.record_id,
         .poc_passed = out.poc_passed,
         .adr_path = out.adr_path,
@@ -238,7 +243,7 @@ fn execImplementStep(store: *store_mod.Store, pid: []const u8, repo_path: []cons
         const p = store.ledger.findProjectConst(t.project_id) orelse break :blk false;
         break :blk blueprint.isSoftBudgetExceeded(t, p);
     };
-    const res = try applyAndSave(store, tid, .{ .implement = .{
+    const res = try applyAndSave(store, hooks, tid, .{ .implement = .{
         .passed = outcome.passed,
         .candidate_sha = sha,
         .exit_code = outcome.exit_code,
@@ -296,7 +301,7 @@ fn execVerifyStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []c
     };
     defer outcome.deinit(store.gpa);
 
-    const res = try applyAndSave(store, tid, .{ .verify = .{
+    const res = try applyAndSave(store, hooks, tid, .{ .verify = .{
         .passed = outcome.passed,
         .exit_code = outcome.exit_code,
         .run_ref = outcome.run_ref,
@@ -331,7 +336,7 @@ fn execReviewStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []c
 
     // The verdict line decides, not the CLI exit code (an agent exits 0 whatever it concluded).
     const verdict: review_mod.Verdict = if (outcome) |o| review_mod.verdictFor(o.exit_code, o.stdout) else .{ .reject = "tamper guard" };
-    const res = try applyAndSave(store, tid, .{ .review = .{
+    const res = try applyAndSave(store, hooks, tid, .{ .review = .{
         .passed = verdict.approved(),
         .reason = if (verdict.approved()) "" else verdict.reject,
         .tamper_violation = tamper_msg,
@@ -378,12 +383,12 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
     const err_msg = if (!repo_out.passed) "Holdout scenario failed" else if (!ext_ok) ext_opt.?.summary else if (!rg_ok) rg_opt.?.summary else "";
     const run_ref = if (ext_opt) |e| (if (e.run_ref.len > 0) e.run_ref else repo_out.run_ref) else repo_out.run_ref;
 
-    const res = try applyAndSave(store, tid, .{ .holdout = .{ .passed = all_ok, .failure_summary = err_msg, .run_ref = run_ref } });
+    const res = try applyAndSave(store, hooks, tid, .{ .holdout = .{ .passed = all_ok, .failure_summary = err_msg, .run_ref = run_ref } });
     return res;
 }
 
 fn execReleaseStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []const u8, tid: []const u8, deploy_cmd: []const u8, seq: u64, hooks: StepHooks) !blueprint.TickResult {
-    if (deploy_cmd.len == 0) return applyAndSave(store, tid, .{ .release = .{ .passed = false, .no_command = true } });
+    if (deploy_cmd.len == 0) return applyAndSave(store, hooks, tid, .{ .release = .{ .passed = false, .no_command = true } });
     const run_id = try std.fmt.allocPrint(store.gpa, "release-{s}-{d}", .{ tid, seq });
     defer store.gpa.free(run_id);
 
@@ -421,7 +426,7 @@ fn execReleaseStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []
     defer outcome.deinit(store.gpa);
 
     const log_tail = if (outcome.stdout.len > 3000) outcome.stdout[outcome.stdout.len - 3000 ..] else outcome.stdout;
-    const res = try applyAndSave(store, tid, .{ .release = .{ .passed = outcome.passed, .exit_code = outcome.exit_code, .failure_summary = log_tail } });
+    const res = try applyAndSave(store, hooks, tid, .{ .release = .{ .passed = outcome.passed, .exit_code = outcome.exit_code, .failure_summary = log_tail } });
     return res;
 }
 
@@ -524,7 +529,12 @@ fn runPlannerOrOverride(store: *store_mod.Store, proj: *const model.Project, req
 
 /// Every step outcome lands here: counters are refreshed first so ids created by the outcome
 /// (gates, research, releases) never collide with ones another process just made.
-fn applyAndSave(store: *store_mod.Store, tid: []const u8, outcome: blueprint.StepOutcome) !blueprint.TickResult {
+fn applyAndSave(store: *store_mod.Store, hooks: StepHooks, tid: []const u8, outcome: blueprint.StepOutcome) !blueprint.TickResult {
+    if (hooks.lease) |lease| {
+        store.syncClock();
+        // Another worker may have run this step meanwhile: two outcomes must never both land.
+        if (lease_policy.stepVerdict(lease.*, store.ledger.clock_unix, leases.default_ttl_s) == .discard) return error.LeaseLost;
+    }
     try store.syncCounters();
     const res = try blueprint.applyStepOutcome(&store.ledger, tid, outcome);
     try store.save();

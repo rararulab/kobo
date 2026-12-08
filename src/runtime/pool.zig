@@ -40,6 +40,8 @@ const SharedPoolState = struct {
     out_buf: std.ArrayList(u8) = .empty,
     /// This process's lease owner id ("<host>:<random>").
     owner: []u8,
+    /// Renews workers' leases during long steps; slot `worker_id - 1` is that worker's.
+    keeper: leases.Keeper,
 
     fn deinit(self: *SharedPoolState) void {
         self.queue.deinit();
@@ -60,10 +62,11 @@ const SharedPoolState = struct {
         return null;
     }
 
-    fn releaseLease(self: *SharedPoolState, ticket_id: []const u8) void {
+    fn releaseLease(self: *SharedPoolState, ticket_id: []const u8, slot: usize) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        leases.release(self.store, ticket_id, self.owner) catch {};
+        self.keeper.drop(slot);
+        leases.release(self.store, ticket_id, self.owner) catch {}; // owner-scoped: never another's
     }
 };
 
@@ -105,16 +108,23 @@ pub fn runParallelPool(
     limits.assert(steps_per_ticket_max <= limits.max_steps_per_ticket);
     var bounded_opts = opts;
     bounded_opts.max_steps_per_ticket = steps_per_ticket_max;
+    const owner = try leases.newOwnerId(store.gpa, store.io);
     var shared: SharedPoolState = .{
         .gpa = store.gpa,
         .io = store.io,
         .store = store,
         .queue = queue,
         .options = bounded_opts,
-        .owner = try leases.newOwnerId(store.gpa, store.io),
+        .owner = owner,
+        .keeper = .{ .store = store, .owner = owner },
     };
     defer shared.deinit();
 
+    const keeper_thread = try std.Thread.spawn(.{}, leases.Keeper.run, .{ &shared.keeper, &shared.mutex });
+    defer {
+        shared.keeper.stop.store(true, .release);
+        keeper_thread.join();
+    }
     {
         var threads: std.ArrayList(std.Thread) = .empty;
         defer threads.deinit(store.gpa);
@@ -162,10 +172,14 @@ fn workerLoop(shared: *SharedPoolState, worker_id: usize) void {
     }
     limits.assert(shared.options.max_steps_per_ticket <= limits.max_steps_per_ticket);
 
+    const slot = worker_id - 1;
     for (0..limits.max_tickets) |_| {
         const ticket_id = (shared.claimNext() catch return) orelse break;
         defer shared.gpa.free(ticket_id);
-        defer shared.releaseLease(ticket_id);
+        defer shared.releaseLease(ticket_id, slot);
+        shared.mutex.lockUncancelable(shared.io);
+        hooks.lease = shared.keeper.hold(slot, ticket_id);
+        shared.mutex.unlock(shared.io);
         // Claimed tickets stay in `in_flight` for the whole pool run: a ticket that errors or
         // stays runnable is retried next cycle, never re-claimed in a hot loop up to max_tickets.
 
@@ -179,8 +193,7 @@ fn workerLoop(shared: *SharedPoolState, worker_id: usize) void {
 
             // Renew before every step; a lost lease (expired, then taken by another worker) means
             // this worker must stop, or two workers would run the same ticket.
-            const held = leases.tryAcquire(shared.store, ticket_id, shared.owner, leases.default_ttl_s) catch false;
-            if (!held) {
+            if (!shared.keeper.renewNow(slot)) {
                 appendLog(shared, "[worker-{d}] {s}: lease lost, stopping\n", .{ worker_id, ticket_id });
                 break;
             }
