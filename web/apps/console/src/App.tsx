@@ -1,4 +1,3 @@
-import { AppRail, type ConsoleView } from "@/components/app-rail";
 import { BoardView } from "@/components/board-view";
 import { CommandPalette } from "@/components/command-palette";
 import { ComposerBar } from "@/components/composer-bar";
@@ -8,8 +7,8 @@ import { IncidentsView } from "@/components/incidents-view";
 import { LoginGate } from "@/components/login-gate";
 import { PipelineView } from "@/components/pipeline-view";
 import { ReceiptsView } from "@/components/receipts-view";
-import { SpacePanel } from "@/components/space-panel";
 import { TicketDetail } from "@/components/ticket-detail";
+import { type ConsoleView, TopNav } from "@/components/top-nav";
 import { type IssueLayoutMode, Topbar } from "@/components/topbar";
 import { Button } from "@/components/ui/button";
 import { useTelemetry } from "@/hooks/use-telemetry";
@@ -18,12 +17,12 @@ import { extractRuns, filterTickets, selectAgentAlerts } from "@kobo/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentHealthBanner } from "./components/agent-health-banner";
 
-const VIEW_TITLES: Record<ConsoleView, string> = {
-  pipeline: "Issues",
-  gates: "Human Gates",
-  gateway: "Agents & Runtimes",
-  incidents: "Autopilots & Ops",
-  receipts: "Execution Runs",
+const VIEW_LEADS: Record<ConsoleView, string> = {
+  pipeline: "Every issue the factory is planning, building, verifying or waiting on you for.",
+  gates: "Decisions only a human can make. The factory waits here until you answer.",
+  gateway: "The agents Kobo can run, whether each one can run right now, and what they cost.",
+  incidents: "Incidents, canary state and the event stream: what the factory did on its own.",
+  receipts: "Every agent and verify run, with its output and outcome.",
 };
 
 function fmtTime(ts?: number): string {
@@ -38,8 +37,7 @@ function fmtTime(ts?: number): string {
 
 export function App() {
   const [view, setView] = useState<ConsoleView>("pipeline");
-  const [layoutMode, setLayoutMode] = useState<IssueLayoutMode>("board");
-  const [selectedNode, setSelectedNode] = useState("");
+  const [layoutMode, setLayoutMode] = useState<IssueLayoutMode>("list");
   const [selectedProject, setSelectedProject] = useState("");
   const [selectedTicketId, setSelectedTicketId] = useState("");
   const [selectedReceipt, setSelectedReceipt] = useState("");
@@ -47,14 +45,12 @@ export function App() {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [composerOpen, setComposerOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [loopTriggering, setLoopTriggering] = useState(false);
   const [toastMsg, setToastMsg] = useState("");
 
   const searchRef = useRef<HTMLInputElement | null>(null);
   const { theme, toggleTheme } = useTheme();
-  const { client, auth, nodes, data, loading, syncing, pollIntervalMs, error, refresh } =
-    useTelemetry(selectedNode, autoRefresh);
+  const { client, auth, data, loading, syncing, error, refresh } = useTelemetry("", autoRefresh);
 
   const notify = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -147,10 +143,14 @@ export function App() {
     [tickets, selectedTicketId],
   );
 
-  const activeNodeName = data?.node.name ?? (selectedNode || "local-rara");
+  const activeNodeName = data?.node.name ?? "local-rara";
   const connected = !error || Boolean(data);
   const connLabel =
-    error && !data ? "Disconnected" : `${activeNodeName} · ${fmtTime(data?.node.timestamp)}`;
+    error && !data
+      ? "disconnected"
+      : [activeNodeName, data?.node.timestamp ? fmtTime(data.node.timestamp) : ""]
+          .filter(Boolean)
+          .join(" · ");
 
   const pendingGates = gates.filter((g) => g.status === "pending").length;
   const openIncidents = incidents.filter((i) => i.status !== "resolved").length;
@@ -160,12 +160,13 @@ export function App() {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-app-shell text-foreground">
-      <AppRail
+    <div className="flex h-screen flex-col overflow-hidden bg-app-shell text-foreground">
+      <TopNav
         view={view}
-        pendingGates={pendingGates}
-        openIncidents={openIncidents}
+        badges={{ gates: pendingGates, incidents: openIncidents }}
         theme={theme}
+        syncing={syncing}
+        loopTriggering={loopTriggering}
         authUser={auth?.user}
         authMode={auth?.mode}
         onSelectView={(v) => {
@@ -173,76 +174,48 @@ export function App() {
           setView(v);
         }}
         onOpenCommand={() => setCmdOpen(true)}
+        onOpenComposer={() => setComposerOpen((v) => !v)}
+        onTriggerLoop={() => void handleTriggerLoop()}
+        onRefresh={() => void refresh()}
         onToggleTheme={toggleTheme}
       />
 
-      <SpacePanel
-        open={sidebarOpen}
-        view={view}
-        nodeName={activeNodeName}
-        nodes={nodes}
-        selectedNode={selectedNode}
-        projects={projects}
-        selectedProject={selectedProject}
-        counts={{
-          pipeline: tickets.length,
-          gates: pendingGates,
-          agents: data?.gateway.profiles.length ?? 0,
-          incidents: openIncidents,
-          runs: runs.length,
-        }}
-        selfUpgrade={data?.self_upgrade}
-        loopTriggering={loopTriggering}
-        connected={connected}
-        onSelectView={(v) => {
-          setSelectedTicketId("");
-          setView(v);
-          setSidebarOpen(false);
-        }}
-        onSelectNode={setSelectedNode}
-        onToggleProject={(pid) => setSelectedProject((cur) => (cur === pid ? "" : pid))}
-        onOpenComposer={() => setComposerOpen((v) => !v)}
-        onOpenCommand={() => setCmdOpen(true)}
-        onTriggerLoop={() => void handleTriggerLoop()}
-      />
-
-      <div className="flex min-w-0 flex-1 flex-col p-1.5 pl-0 lg:p-2 lg:pl-0">
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border-[0.5px] border-surface-border bg-page-canvas shadow-[var(--surface-shadow)]">
+      <div className="scrollbar-slim min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col">
           {selectedTicket ? (
-            <TicketDetail
-              ticket={selectedTicket}
-              runs={runs}
-              activeRuns={activeRuns}
-              usage={usage}
-              events={events}
-              loopTriggering={loopTriggering}
-              onBack={() => setSelectedTicketId("")}
-              onTriggerLoop={() => void handleTriggerLoop()}
-              onCopied={() => notify("Copied run output")}
-              client={client}
-              onNotify={notify}
-              lease={leases.find((l) => l.ticket_id === selectedTicket.id)}
-            />
+            <div className="m-2 flex-1 overflow-hidden rounded-2xl border border-surface-border bg-surface shadow-[var(--surface-shadow)] sm:m-4">
+              <TicketDetail
+                ticket={selectedTicket}
+                runs={runs}
+                activeRuns={activeRuns}
+                usage={usage}
+                events={events}
+                loopTriggering={loopTriggering}
+                onBack={() => setSelectedTicketId("")}
+                onTriggerLoop={() => void handleTriggerLoop()}
+                onCopied={() => notify("Copied run output")}
+                client={client}
+                onNotify={notify}
+                lease={leases.find((l) => l.ticket_id === selectedTicket.id)}
+              />
+            </div>
           ) : (
             <>
               <Topbar
-                title={VIEW_TITLES[view]}
+                lead={VIEW_LEADS[view]}
                 showLayoutToggle={view === "pipeline"}
                 layoutMode={layoutMode}
+                projects={projects}
                 selectedProject={selectedProject}
                 search={search}
                 searchInputRef={searchRef}
                 connected={connected}
                 connLabel={connLabel}
                 autoRefresh={autoRefresh}
-                syncing={syncing}
-                pollIntervalMs={pollIntervalMs}
-                onToggleSidebar={() => setSidebarOpen((v) => !v)}
                 onLayoutModeChange={setLayoutMode}
-                onClearProject={() => setSelectedProject("")}
+                onToggleProject={(pid) => setSelectedProject((cur) => (cur === pid ? "" : pid))}
                 onSearchChange={setSearch}
                 onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
-                onRefresh={() => void refresh()}
               />
 
               {composerOpen ? (
@@ -259,19 +232,21 @@ export function App() {
               ) : null}
 
               {data?.source?.mode === "snapshot" ? (
-                <output className="block mx-4 mt-3 rounded-lg border border-[var(--state-warn)] px-3 py-2 text-xs text-[var(--state-warn)]">
+                <output className="mx-3 mb-6 block rounded-xl border border-surface-border bg-[var(--state-warn-soft)] px-4 py-2.5 text-label text-[var(--state-warn)] sm:mx-6">
                   Read-only: {data.source.reason}. Showing {activeNodeName}'s last pushed snapshot (
                   {fmtTime(data.node.timestamp)}); actions fail until the live API is back.
                 </output>
               ) : null}
 
-              <AgentHealthBanner
-                alerts={agentAlerts}
-                enabledCount={enabledAgents}
-                nodeName={activeNodeName}
-              />
+              {view !== "pipeline" ? null : (
+                <AgentHealthBanner
+                  alerts={agentAlerts}
+                  enabledCount={enabledAgents}
+                  nodeName={activeNodeName}
+                />
+              )}
 
-              <main className="min-h-0 flex-1 overflow-y-auto">
+              <main className="flex-1 px-3 pb-10 sm:px-6">
                 {loading ? (
                   <div className="grid grid-cols-1 gap-3 p-4 md:grid-cols-3">
                     <div className="h-64 rounded-xl bg-surface opacity-70" />
@@ -315,25 +290,16 @@ export function App() {
                     }}
                   />
                 ) : view === "gateway" ? (
-                  <GatewayView
-                    node={data?.node}
-                    gateway={data?.gateway}
-                    selfUpgrade={data?.self_upgrade}
-                    usage={usage}
-                    loopTriggering={loopTriggering}
-                    onTriggerLoop={() => void handleTriggerLoop()}
-                  />
+                  <GatewayView gateway={data?.gateway} usage={usage} />
                 ) : view === "incidents" ? (
                   <IncidentsView
                     incidents={incidents}
                     events={events}
                     selfUpgrade={data?.self_upgrade}
-                    loopTriggering={loopTriggering}
                     onSelectTicket={(id) => {
                       setView("pipeline");
                       setSelectedTicketId(id);
                     }}
-                    onTriggerLoop={() => void handleTriggerLoop()}
                   />
                 ) : (
                   <ReceiptsView

@@ -18,8 +18,7 @@ export function AgentHealthBanner({ alerts, enabledCount, nodeName }: AgentHealt
   return (
     <div
       role="alert"
-      className="mx-4 mt-2 rounded-md border px-3 py-1.5 text-xs"
-      style={{ borderColor: tone }}
+      className="mx-3 mb-6 rounded-xl border border-surface-border bg-surface px-4 py-2.5 text-label shadow-[var(--surface-shadow)] sm:mx-6"
     >
       <button
         type="button"
@@ -28,7 +27,7 @@ export function AgentHealthBanner({ alerts, enabledCount, nodeName }: AgentHealt
         className="flex w-full cursor-pointer items-center gap-2 text-left"
       >
         <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: tone }} />
-        <span className="font-medium" style={{ color: tone }}>
+        <span className="shrink-0 font-medium text-foreground">
           {allDown
             ? `No agent can run on ${nodeName}`
             : `${alerts.length}/${enabledCount} agents unavailable on ${nodeName}`}
@@ -41,7 +40,7 @@ export function AgentHealthBanner({ alerts, enabledCount, nodeName }: AgentHealt
         />
       </button>
       {open ? (
-        <ul className="mt-1.5 flex flex-col gap-1 text-muted-foreground">
+        <ul className="mt-2 flex flex-col gap-1.5 border-t border-border pt-2 text-caption text-muted-foreground">
           {alerts.map((a) => (
             <li key={a.profile_id}>
               <span className="font-mono text-foreground">{a.profile_id}</span> ·{" "}

@@ -1,163 +1,121 @@
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { Columns3, List, Menu, RefreshCw, Search, X } from "lucide-react";
+import type { Project } from "@kobo/sdk";
+import { Columns3, List, Search } from "lucide-react";
 import type { RefObject } from "react";
 
 export type IssueLayoutMode = "board" | "list";
 
 interface TopbarProps {
-  title: string;
+  /** One plain sentence saying what this view is for. */
+  lead: string;
   showLayoutToggle: boolean;
   layoutMode: IssueLayoutMode;
+  projects: Project[];
   selectedProject: string;
   search: string;
   searchInputRef: RefObject<HTMLInputElement | null>;
   connected: boolean;
   connLabel: string;
   autoRefresh: boolean;
-  syncing: boolean;
-  pollIntervalMs: number;
-  onToggleSidebar: () => void;
   onLayoutModeChange: (mode: IssueLayoutMode) => void;
-  onClearProject: () => void;
+  onToggleProject: (projectId: string) => void;
   onSearchChange: (value: string) => void;
   onToggleAutoRefresh: () => void;
-  onRefresh: () => void;
 }
 
-export function Topbar({
-  title,
-  showLayoutToggle,
-  layoutMode,
-  selectedProject,
-  search,
-  searchInputRef,
-  connected,
-  connLabel,
-  autoRefresh,
-  syncing,
-  pollIntervalMs,
-  onToggleSidebar,
-  onLayoutModeChange,
-  onClearProject,
-  onSearchChange,
-  onToggleAutoRefresh,
-  onRefresh,
-}: TopbarProps) {
+const segBtn = (active: boolean) =>
+  cn(
+    "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-label transition-[background-color,color] duration-150",
+    active
+      ? "bg-surface text-foreground shadow-[var(--surface-shadow)]"
+      : "text-muted-foreground hover:text-foreground",
+  );
+
+/** The page header under the nav: what the view is for, then its filters. */
+export function Topbar(p: TopbarProps) {
   return (
-    <header className="sticky top-0 z-10 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-page-canvas px-4">
-      <div className="flex min-w-0 items-center gap-3">
-        <Button
-          variant="ghost"
-          size="icon"
-          className="lg:hidden"
-          onClick={onToggleSidebar}
-          aria-label="Toggle workspace sidebar"
-        >
-          <Menu className="h-4 w-4" />
-        </Button>
+    <div className="flex flex-col gap-3 px-3 pt-2 pb-5 sm:px-6">
+      <p className="text-body text-muted-foreground">{p.lead}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        {p.projects.length > 1
+          ? p.projects.map((proj) => (
+              <button
+                key={proj.id}
+                type="button"
+                onClick={() => p.onToggleProject(proj.id)}
+                className={cn(
+                  "h-7 cursor-pointer rounded-full border px-3 text-label transition-colors duration-150",
+                  p.selectedProject === proj.id
+                    ? "border-[var(--brand)] bg-[var(--state-active-soft)] text-foreground"
+                    : "border-surface-border bg-surface text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {proj.name || proj.id}
+              </button>
+            ))
+          : null}
 
-        <h1 className="truncate text-body font-semibold tracking-tight text-foreground">{title}</h1>
+        <div className="relative flex items-center">
+          <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-faint-foreground" />
+          <input
+            ref={p.searchInputRef}
+            type="search"
+            value={p.search}
+            onChange={(e) => p.onSearchChange(e.target.value)}
+            placeholder="Filter  /"
+            aria-label="Filter issues and runs"
+            className="h-7 w-40 rounded-lg border border-surface-border bg-surface pl-8 pr-2.5 text-label text-foreground placeholder:text-faint-foreground focus:w-56 focus:outline-none focus:ring-2 focus:ring-ring/40 transition-[width] duration-150"
+          />
+        </div>
 
-        {selectedProject ? (
-          <button type="button" onClick={onClearProject} className="cursor-pointer">
-            <Badge variant="accent" className="font-mono">
-              {selectedProject}
-              <X className="h-3 w-3" />
-            </Badge>
-          </button>
-        ) : null}
-
-        {showLayoutToggle ? (
+        {p.showLayoutToggle ? (
           <div
             role="tablist"
-            aria-label="Issue layout mode"
-            className="inline-flex items-center rounded-lg bg-muted/60 p-0.5"
+            aria-label="Issue layout"
+            className="inline-flex items-center rounded-lg bg-[var(--seg-track)] p-0.5"
           >
             <button
               type="button"
               role="tab"
-              aria-selected={layoutMode === "board"}
-              onClick={() => onLayoutModeChange("board")}
-              className={cn(
-                "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-2 text-caption font-medium transition-[background-color,color] duration-150",
-                layoutMode === "board"
-                  ? "bg-surface text-foreground shadow-[var(--surface-shadow)]"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <Columns3 className="h-3.5 w-3.5" />
-              Board
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={layoutMode === "list"}
-              onClick={() => onLayoutModeChange("list")}
-              className={cn(
-                "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-2 text-caption font-medium transition-[background-color,color] duration-150",
-                layoutMode === "list"
-                  ? "bg-surface text-foreground shadow-[var(--surface-shadow)]"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
+              aria-selected={p.layoutMode === "list"}
+              onClick={() => p.onLayoutModeChange("list")}
+              className={segBtn(p.layoutMode === "list")}
             >
               <List className="h-3.5 w-3.5" />
               List
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={p.layoutMode === "board"}
+              onClick={() => p.onLayoutModeChange("board")}
+              className={segBtn(p.layoutMode === "board")}
+            >
+              <Columns3 className="h-3.5 w-3.5" />
+              Board
+            </button>
           </div>
         ) : null}
-      </div>
 
-      <div className="flex items-center gap-2">
-        <div className="relative flex items-center">
-          <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-faint-foreground" />
-          <input
-            ref={searchInputRef}
-            type="search"
-            value={search}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Filter…"
-            aria-label="Filter issues and runs"
-            className="h-7 w-24 rounded-md bg-muted/50 pl-8 pr-2.5 text-caption text-foreground placeholder:text-faint-foreground transition-[width,background-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-muted/80 focus:w-40 sm:w-36 sm:focus:w-52 focus:bg-surface focus:outline-none focus:ring-1 focus:ring-ring"
-          />
-        </div>
-
-        <div className="hidden items-center gap-1.5 px-2 text-micro text-muted-foreground md:flex">
-          <span
-            className={cn(
-              "h-1.5 w-1.5 rounded-full",
-              connected ? "bg-[var(--state-live)]" : "bg-[var(--state-danger)]",
-            )}
-          />
-          <span className="font-mono tabular-nums">{connLabel}</span>
-        </div>
-
-        <Button
-          variant={autoRefresh ? "secondary" : "ghost"}
-          size="sm"
-          onClick={onToggleAutoRefresh}
-          title={`Toggle live polling (currently every ${Math.round(pollIntervalMs / 1000)}s)`}
+        <button
+          type="button"
+          onClick={p.onToggleAutoRefresh}
+          title={p.autoRefresh ? "Live updates on — click to pause" : "Paused — click to resume"}
+          className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-caption text-muted-foreground hover:text-foreground"
         >
           <span
             className={cn(
               "h-1.5 w-1.5 rounded-full",
-              autoRefresh ? "bg-[var(--state-live)]" : "bg-faint-foreground",
+              !p.connected
+                ? "bg-[var(--state-danger)]"
+                : p.autoRefresh
+                  ? "bg-[var(--state-live)]"
+                  : "bg-faint-foreground",
             )}
           />
-          {autoRefresh ? `Live ${Math.round(pollIntervalMs / 1000)}s` : "Paused"}
-        </Button>
-
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={onRefresh}
-          title="Refresh now (R)"
-          aria-label="Refresh"
-        >
-          <RefreshCw className={cn("h-3.5 w-3.5", syncing && "animate-spin")} />
-        </Button>
+          {p.autoRefresh ? "live" : "paused"} · <span className="tabular-nums">{p.connLabel}</span>
+        </button>
       </div>
-    </header>
+    </div>
   );
 }

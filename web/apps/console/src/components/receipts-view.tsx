@@ -48,7 +48,7 @@ export function ReceiptsView({
   }
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 lg:grid-cols-[320px_1fr]">
+    <div className="grid h-[calc(100vh-11rem)] min-h-[420px] grid-cols-1 overflow-hidden rounded-2xl border border-surface-border bg-surface shadow-[var(--surface-shadow)] lg:grid-cols-[320px_1fr]">
       <div className="overflow-y-auto border-b border-surface-border lg:border-b-0 lg:border-r">
         <div className="sticky top-0 z-10 flex items-center justify-between border-b border-surface-border bg-surface/80 px-3.5 py-2 backdrop-blur-xs">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-faint-foreground">

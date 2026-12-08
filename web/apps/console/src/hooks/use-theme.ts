@@ -10,7 +10,7 @@ export function useTheme() {
     } catch {
       // ignore storage errors
     }
-    return "dark";
+    return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
   });
 
   useEffect(() => {
