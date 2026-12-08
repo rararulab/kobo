@@ -1,5 +1,6 @@
 const std = @import("std");
 const model = @import("../core/model.zig");
+const limits = @import("../core/limits.zig");
 const templates = @import("../engine/templates.zig");
 const lifecycle = @import("../runtime/lifecycle.zig");
 const venture_io = @import("../runtime/venture_io.zig");
@@ -25,6 +26,7 @@ pub fn cmdSpawn(ctx: *cli.Context, argv: args_mod.ArgView) !void {
 
 const usage =
     \\Usage: kobo project register <id> <name> <repo_path> [--verify <cmd>] [--holdout <cmd>] [--budget <cents>] [--runner <kind>] [--docs <a.md,b.md>] [--stack <zig|rust|go|ts>]
+    \\         [--auto-merge-releases=false] [--promote-after-days <n>]
     \\       kobo project adopt <owner/repo> [--id <ID>] [--create] [--gitops <owner/repo>]
     \\
 ;
@@ -45,11 +47,14 @@ pub fn cmdProject(ctx: *cli.Context, argv: args_mod.ArgView) !void {
         .agent_docs = flags.strOr("--docs", ""),
         .stack = flags.strOr("--stack", ""),
         .budget_cents = flags.intOr(u64, "--budget", 5000),
+        .auto_merge_releases = !(flags.has("--auto-merge-releases=false") or std.mem.eql(u8, flags.strOr("--auto-merge-releases", "true"), "false")),
+        .promote_after_days = flags.intOr(u32, "--promote-after-days", 3),
     };
+    if (proj.promote_after_days < 1 or proj.promote_after_days > limits.max_promote_days) return ctx.out.writeAll("--promote-after-days must be 1..365\n");
     if (flags.str("--runner")) |r| proj.blueprint.implementer_runner = model.runnerKindFromString(r) orelse .agy;
     const p = try ctx.store.ledger.registerProject(proj);
     try ctx.store.save();
-    try ctx.out.print("Registered project {s} ({s}) repo={s} runner={s}\n", .{ p.id, p.name, p.repo_path, @tagName(p.blueprint.implementer_runner) });
+    try ctx.out.print("Registered project {s} ({s}) repo={s} runner={s} auto_merge_releases={} promote_after_days={d}\n", .{ p.id, p.name, p.repo_path, @tagName(p.blueprint.implementer_runner), p.auto_merge_releases, p.promote_after_days });
 }
 
 fn adopt(ctx: *cli.Context, argv: args_mod.ArgView) !void {

@@ -40,8 +40,9 @@ queued -> researching -> implementing -> verifying -> reviewing -> holdout -> re
    - Deduplicates alert storms by `(project_id, fingerprint, release_sha)`.
    - On `p0` severity: immediately executes the project's deterministic GitOps rollback hook to `previous_good_sha`, records a `rolled_back` `ReleaseReceipt`, and opens a high-priority SRE `Incident` ticket.
 5. **Minimal Non-Blocking Human Gate**:
-   - Only 5 categories may escalate to a human: `billing_budget`, `external_auth_domain`, `destructive_op`, `compliance_security`, `strategic_decision`.
+   - Only 6 categories may escalate to a human: `billing_budget`, `external_auth_domain`, `destructive_op`, `compliance_security`, `strategic_decision`, `promote_live`.
    - Gated tickets enter `waiting_human` without blocking other tickets or projects.
+   - `promote_live` has no ticket (`src/engine/promotion.zig`): Kobo opens it once per release when a venture's paper deploy has run that release for `promote_after_days` (default 3) with no P0/P1 incident in the window. Approving opens a kobo-gitops PR pinning `<name>-live` to the release at 1 replica; Kobo never merges it (`promotion.pr_opened` event, queued release receipt). MCP cannot open this category.
 6. **Interfaces**:
    - **CLI** (`factory ...`) for scripting, cron/GitOps hooks, and bootstrapping.
    - **HTTP Control Plane** (`factory serve --port 8787`) providing REST JSON APIs + a lightweight mobile-ready Human Gate inbox (`GET /`) + `/healthz` + `/metrics`.

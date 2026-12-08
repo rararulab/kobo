@@ -29,6 +29,7 @@ pub const engine = struct {
     pub const scheduler = @import("engine/scheduler.zig");
     pub const self_upgrade = @import("engine/self_upgrade.zig");
     pub const templates = @import("engine/templates.zig");
+    pub const promotion = @import("engine/promotion.zig");
     pub const venture_gitops = @import("engine/venture_gitops.zig");
     pub const workspace_refresh = @import("engine/workspace_refresh.zig");
 };
@@ -99,6 +100,7 @@ test {
     _ = engine.scheduler;
     _ = engine.self_upgrade;
     _ = engine.templates;
+    _ = engine.promotion;
     _ = engine.venture_gitops;
     _ = engine.workspace_refresh;
     _ = runtime.db;

@@ -249,6 +249,7 @@ pub const Ledger = struct {
     pub fn registerProject(self: *Ledger, input: model.Project) !*model.Project {
         limits.assert(input.id.len > 0);
         limits.assert(input.budget_cents <= limits.max_budget_cents);
+        limits.assert(input.promote_after_days >= 1 and input.promote_after_days <= limits.max_promote_days);
         if (self.findProject(input.id)) |existing| {
             existing.name = try self.dupeStr(input.name);
             existing.repo_path = try self.dupeStr(input.repo_path);
@@ -261,6 +262,8 @@ pub const Ledger = struct {
             existing.gitops_rollback_cmd = try self.dupeStr(input.gitops_rollback_cmd);
             existing.agent_docs = try self.dupeStr(input.agent_docs);
             existing.stack = try self.dupeStr(input.stack);
+            existing.auto_merge_releases = input.auto_merge_releases;
+            existing.promote_after_days = input.promote_after_days;
             existing.blueprint = input.blueprint;
             try self.appendEvent("project.updated", "system", existing.id, existing.id, existing.name);
             return existing;
@@ -282,6 +285,8 @@ pub const Ledger = struct {
             .gitops_rollback_cmd = try self.dupeStr(input.gitops_rollback_cmd),
             .agent_docs = try self.dupeStr(input.agent_docs),
             .stack = try self.dupeStr(input.stack),
+            .auto_merge_releases = input.auto_merge_releases,
+            .promote_after_days = input.promote_after_days,
             .blueprint = input.blueprint,
             .created_at = self.clock_unix,
         };

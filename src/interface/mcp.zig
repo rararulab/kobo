@@ -191,10 +191,12 @@ fn toolIngestAlert(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMa
 
 fn toolOpenHumanGate(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
     const a = args orelse return error.InvalidArguments;
+    const category = model.gateCategoryFromString(reqStr(a, "category") orelse "strategic_decision") orelse .strategic_decision;
+    if (category == .promote_live) return error.PromoteGateIsKoboOnly; // opened from paper evidence only
     const g = try s.ledger.openHumanGate(
         reqStr(a, "project_id") orelse return error.MissingProjectId,
         reqStr(a, "ticket_id") orelse return error.MissingTicketId,
-        model.gateCategoryFromString(reqStr(a, "category") orelse "strategic_decision") orelse .strategic_decision,
+        category,
         reqStr(a, "prompt") orelse return error.MissingPrompt,
     );
     try s.save();
