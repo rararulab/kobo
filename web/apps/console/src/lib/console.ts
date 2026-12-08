@@ -262,6 +262,14 @@ export function issueNumberFromTitle(title: string): number | null {
   return m?.[1] ? Number(m[1]) : null;
 }
 
+const TITLE_PREFIX =
+  /^\s*(?:\[[^\]]*\]\s*|(?:feat|fix|chore|ci|docs|refactor|test|perf|build|style|revert)(?:\([^)]*\))?!?:\s*)+/i;
+
+/** A ticket title for a plain-language line: no `[p0]`, `[GH#12]` or `ci:` tags in front. */
+export function plainTitle(title: string): string {
+  return title.replace(TITLE_PREFIX, "").trim() || title.trim();
+}
+
 /** The ticket's PR: its recorded URL, else one built from the repo slug and PR number. */
 export function prHref(t: Pick<Ticket, "pr_url" | "pr_number">, slug?: string): string | null {
   if (t.pr_url) return t.pr_url;
