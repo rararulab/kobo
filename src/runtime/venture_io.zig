@@ -48,7 +48,10 @@ pub fn adopt(store: *store_mod.Store, opts: AdoptOptions) !AdoptResult {
     const pid = try std.ascii.allocUpperString(gpa, opts.id orelse name);
     errdefer gpa.free(pid);
     const prev = store.ledger.findProject(pid); // re-adopting keeps the human's release settings
-    _ = try store.ledger.registerProject(.{
+    // ...and their budget: registerProject overwrites it with defaults otherwise.
+    const Kept = struct { budget: u64, cap: ?u64, bp: @TypeOf(prev.?.blueprint) };
+    const kept: ?Kept = if (prev) |e| .{ .budget = e.budget_cents, .cap = e.daily_cap_cents, .bp = e.blueprint } else null;
+    const proj = try store.ledger.registerProject(.{
         .id = pid,
         .name = name,
         .repo_path = dir,
@@ -61,6 +64,11 @@ pub fn adopt(store: *store_mod.Store, opts: AdoptOptions) !AdoptResult {
         .auto_merge_releases = if (prev) |e| e.auto_merge_releases else true,
         .promote_after_days = if (prev) |e| e.promote_after_days else 3,
     });
+    if (kept) |k| {
+        proj.budget_cents = k.budget;
+        proj.daily_cap_cents = k.cap;
+        proj.blueprint = k.bp;
+    }
     try store.save();
 
     const gitops = try proposeGitops(gpa, io, store.state_dir, opts.gitops_slug, name);
