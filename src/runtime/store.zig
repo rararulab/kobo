@@ -21,7 +21,8 @@ const counter_fields = schema.counter_fields;
 /// `save` writes, in one transaction, only rows this process changed. Each write is guarded by the
 /// row version it loaded; if another process (the API, another worker) changed the row meanwhile,
 /// the two edits are merged per field (`row_merge.merge3`, theirs wins a true conflict) and the
-/// merged row is patched back into memory. A legacy `ledger.state.json` is imported once.
+/// merged row is patched back into memory. A legacy `ledger.state.json` and a legacy
+/// `holdouts/` script tree are imported once.
 pub const Store = struct {
     gpa: Allocator,
     io: Io,
@@ -70,6 +71,7 @@ pub const Store = struct {
         try schema.ensure(&self.db);
         self.syncClock();
         try self.migrateLegacyJson();
+        _ = try self.importLegacyHoldouts();
         try self.reload();
         return self;
     }

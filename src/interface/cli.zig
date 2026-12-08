@@ -465,8 +465,7 @@ fn cmdDb(ctx: *Context, argv: args_mod.ArgView) !void {
         const rows = try store_copy.copyAll(&ctx.store.db, &dst.db);
         return ctx.out.print("Copied {d} rows; set KOBO_DATABASE_URL to use the new database\n", .{rows});
     }
-    if (std.mem.eql(u8, sub, "import-holdouts")) return cli_holdout.importHoldouts(ctx);
-    return ctx.out.writeAll("Usage: kobo db stats | backup <dest.db> | copy-to <postgres-url> | import-holdouts\n");
+    return ctx.out.writeAll("Usage: kobo db stats | backup <dest.db> | copy-to <postgres-url>\n");
 }
 
 fn cmdGateway(ctx: *Context, argv: args_mod.ArgView) !void {
@@ -537,7 +536,7 @@ fn printUsage(out: *Io.Writer) !void {
         \\  spawn <id> <name> <dir> [--stack zig|rust|go|typescript]
         \\  project register <id> <name> <repo> [...]
         \\  ask <pid> "<req>" [--run] | ticket create ... | tick | run
-        \\  db stats | backup <dest.db> | copy-to <url> | import-holdouts
+        \\  db stats | backup <dest.db> | copy-to <url>
         \\  loop [--once] [--ci-sync] [--issue-sync] [--audit] [--self-upgrade]
         \\  issue sync [--label kobo:auto] | pr publish <tid> [--no-merge]
         \\  remote status|bootstrap|exec <host> [...]

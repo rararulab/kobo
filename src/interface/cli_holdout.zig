@@ -3,8 +3,8 @@ const holdout_io = @import("../runtime/holdout_io.zig");
 const cli = @import("cli.zig");
 const args_mod = @import("args.zig");
 
-/// `kobo holdout list|add` and `kobo db import-holdouts`: a project's black-box scripts, kept in
-/// the store's `holdouts` table where no implementer can read them.
+/// `kobo holdout list|add`: a project's black-box scripts, kept in the store's `holdouts` table
+/// where no implementer can read them (a legacy `holdouts/` tree is imported on store open).
 pub fn cmdHoldout(ctx: *cli.Context, argv: args_mod.ArgView) !void {
     if (argv.items.len >= 2 and std.mem.eql(u8, argv.items[0], "list")) {
         const list = try ctx.store.holdoutsLoad(ctx.gpa, argv.items[1]);
@@ -21,14 +21,7 @@ pub fn cmdHoldout(ctx: *cli.Context, argv: args_mod.ArgView) !void {
     try ctx.out.writeAll("Usage: kobo holdout list <project_id> | kobo holdout add <project_id> <name> <script_cmd>\n");
 }
 
-/// One-shot: `<state_dir>/holdouts/<project>/*.sh` into the table, then the directory is renamed
-/// `holdouts.imported`. Rerunning is a no-op.
-pub fn importHoldouts(ctx: *cli.Context) !void {
-    const n = try ctx.store.importLegacyHoldouts();
-    try ctx.out.print("Imported {d} holdout script(s) from {s}/holdouts\n", .{ n, ctx.state_dir });
-}
-
-test "kobo holdout add/list and db import-holdouts go through the store" {
+test "kobo holdout add/list go through the store, which imports a legacy tree on open" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     const dir = ".factory/test-cli-holdout";
@@ -41,13 +34,10 @@ test "kobo holdout add/list and db import-holdouts go through the store" {
     defer aw.deinit();
     inline for (.{
         &.{ "kobo", "--state-dir", dir, "holdout", "add", "P9", "smoke test", "true" },
-        &.{ "kobo", "--state-dir", dir, "db", "import-holdouts" },
-        &.{ "kobo", "--state-dir", dir, "db", "import-holdouts" },
         &.{ "kobo", "--state-dir", dir, "holdout", "list", "P9" },
     }) |argv| try cli.execute(gpa, io, argv, &aw.writer);
     const out = aw.written();
     try std.testing.expect(std.mem.indexOf(u8, out, "Locked external holdout scenario smoke-test.sh for P9") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "Imported 1 holdout") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "Imported 0 holdout") != null);
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, dir ++ "/holdouts", .{}));
     try std.testing.expect(std.mem.indexOf(u8, out, "(2):\n  - legacy.sh\n  - smoke-test.sh\n") != null);
 }

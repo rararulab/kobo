@@ -62,21 +62,30 @@ pub fn list(db: *db_mod.Db, gpa: Allocator, project_id: []const u8) !HoldoutList
     return .{ .items = try out.toOwnedSlice(gpa) };
 }
 
-/// One-shot import of the legacy file layout `<state_dir>/holdouts/<project>/*.sh`, then the
-/// directory becomes `holdouts.imported`. Rows already in the table win, so a rerun after a crash
-/// between commit and rename changes nothing; with no `holdouts` directory it is a no-op.
+/// Import of the legacy file layout `<state_dir>/holdouts/<project>/*.sh`, run by every store
+/// open; the directory then becomes `holdouts.imported`. With no `holdouts` directory it is a
+/// no-op that takes no lock. Rows already in the table win, so a rerun after a crash between
+/// commit and rename changes nothing, and two processes opening the store together import once.
 pub fn importLegacyDir(db: *db_mod.Db, gpa: Allocator, io: Io, state_dir: []const u8, now: i64) !u32 {
     const root_path = try std.fmt.allocPrint(gpa, "{s}/holdouts", .{state_dir});
     defer gpa.free(root_path);
-    var root = Io.Dir.cwd().openDir(io, root_path, .{ .iterate = true }) catch |err| switch (err) {
+    Io.Dir.cwd().access(io, root_path, .{}) catch |err| switch (err) {
         error.FileNotFound => return 0,
         else => |e| return e,
     };
     var imported: u32 = 0;
     {
-        defer root.close(io);
         try db.begin();
         errdefer db.rollback() catch {};
+        // Opened under the writer lock: a concurrent opener may have imported and renamed it.
+        var root = Io.Dir.cwd().openDir(io, root_path, .{ .iterate = true }) catch |err| switch (err) {
+            error.FileNotFound => {
+                try db.rollback();
+                return 0;
+            },
+            else => |e| return e,
+        };
+        defer root.close(io);
         var it = root.iterate();
         var p: u32 = 0;
         while (try it.next(io)) |entry| : (p += 1) {
@@ -90,7 +99,16 @@ pub fn importLegacyDir(db: *db_mod.Db, gpa: Allocator, io: Io, state_dir: []cons
     }
     const dest = try std.fmt.allocPrint(gpa, "{s}/holdouts.imported", .{state_dir});
     defer gpa.free(dest);
-    try Io.Dir.cwd().rename(root_path, Io.Dir.cwd(), dest, io);
+    Io.Dir.cwd().rename(root_path, Io.Dir.cwd(), dest, io) catch |err| switch (err) {
+        error.FileNotFound => {}, // a concurrent opener renamed it first
+        // An older binary (mid rolling deploy) recreated the tree after an earlier import.
+        error.DirNotEmpty => {
+            const dest_n = try std.fmt.allocPrint(gpa, "{s}.{d}", .{ dest, now });
+            defer gpa.free(dest_n);
+            try Io.Dir.cwd().rename(root_path, Io.Dir.cwd(), dest_n, io);
+        },
+        else => |e| return e,
+    };
     return imported;
 }
 
@@ -111,7 +129,7 @@ fn importProject(db: *db_mod.Db, gpa: Allocator, io: Io, dir: Io.Dir, project_id
     return n;
 }
 
-test "holdouts: put replaces, list orders, legacy files import once" {
+test "holdouts: put replaces, list orders, legacy files import once (and on every store open)" {
     const store_mod = @import("store.zig");
     const gpa = std.testing.allocator;
     const io = std.testing.io;
@@ -143,4 +161,13 @@ test "holdouts: put replaces, list orders, legacy files import once" {
     const p2 = try s.holdoutsLoad(gpa, "P2");
     defer p2.deinit(gpa);
     try std.testing.expectEqualStrings("echo reg\n", p2.find("reg-INC-1.sh").?.script);
+
+    // A deploy over an old state dir: opening the store imports without being asked.
+    try Io.Dir.cwd().createDirPath(io, dir ++ "/holdouts/P3");
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = dir ++ "/holdouts/P3/suite.sh", .data = "echo p3\n" });
+    var reopened = try store_mod.Store.init(gpa, io, dir);
+    defer reopened.deinit();
+    const p3 = try reopened.holdoutsLoad(gpa, "P3");
+    defer p3.deinit(gpa);
+    try std.testing.expectEqualStrings("echo p3\n", p3.find("suite.sh").?.script);
 }
