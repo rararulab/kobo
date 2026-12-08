@@ -3,6 +3,9 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
+const agent_context = @import("agent_context.zig");
+const review = @import("review.zig");
+const research = @import("research.zig");
 
 /// 100% Sans-I/O Blueprint Orchestration State Machine.
 /// ZERO `std.Io`, ZERO `std.fs`, ZERO `std.process`, ZERO file paths.
@@ -29,6 +32,7 @@ pub const StepAction = union(enum) {
         ticket_id: []const u8,
         question: []u8,
         hypothesis: []const u8,
+        prompt: []u8,
         seq: u64,
     },
     run_implement: struct {
@@ -63,13 +67,17 @@ pub const StepAction = union(enum) {
         project_id: []const u8,
         ticket_id: []const u8,
         candidate_sha: []const u8,
+        /// Empty when the project has none: the driver reports `release.no_command`.
         deploy_cmd: []const u8,
         seq: u64,
     },
 
     pub fn deinit(self: *StepAction, gpa: Allocator) void {
         switch (self.*) {
-            .run_research => |r| gpa.free(r.question),
+            .run_research => |r| {
+                gpa.free(r.question);
+                gpa.free(r.prompt);
+            },
             .run_implement => |i| gpa.free(i.prompt),
             .run_review => |r| gpa.free(r.prompt),
             else => {},
@@ -98,8 +106,9 @@ pub const StepOutcome = union(enum) {
     },
     review: struct {
         passed: bool,
+        /// The reviewer's stated reason when it rejected (see `review.parseVerdict`).
+        reason: []const u8 = "",
         tamper_violation: ?[]const u8 = null,
-        exit_code: i32 = 0,
         run_ref: []const u8 = "",
         cost_cents: u64 = 10,
     },
@@ -112,6 +121,8 @@ pub const StepOutcome = union(enum) {
         passed: bool,
         exit_code: i32 = 0,
         failure_summary: []const u8 = "",
+        /// Nothing ran: the project has no release command, so the ticket cannot go live.
+        no_command: bool = false,
     },
 };
 
@@ -232,13 +243,15 @@ fn buildActionForStage(gpa: Allocator, t: *model.Ticket, p: *const model.Project
                 try std.fmt.allocPrint(gpa, "Unblock repeated verification failure: {s}", .{t.last_error})
             else
                 try std.fmt.allocPrint(gpa, "Validate technical approach for: {s}", .{t.title});
-            break :blk .{ .run_research = .{ .project_id = p.id, .ticket_id = t.id, .question = q, .hypothesis = "Empirical PoC resolves blocker and yields deterministic path forward", .seq = seq } };
+            errdefer gpa.free(q);
+            const prompt = try research.buildPrompt(gpa, t, p);
+            break :blk .{ .run_research = .{ .project_id = p.id, .ticket_id = t.id, .question = q, .hypothesis = "Agent investigation resolves blocker and yields a path forward", .prompt = prompt, .seq = seq } };
         },
         .implementing => .{ .run_implement = .{
             .project_id = p.id,
             .ticket_id = t.id,
             .title = t.title,
-            .prompt = try buildImplementPrompt(gpa, t),
+            .prompt = try buildImplementPrompt(gpa, t, p),
             .seq = seq,
         } },
         .verifying => .{ .run_verify = .{ .project_id = p.id, .ticket_id = t.id, .verify_cmd = p.verify_cmd, .seq = seq } },
@@ -247,23 +260,24 @@ fn buildActionForStage(gpa: Allocator, t: *model.Ticket, p: *const model.Project
             .ticket_id = t.id,
             .kind = t.kind,
             .candidate_sha = t.candidate_sha,
-            .prompt = try std.fmt.allocPrint(gpa, "Independently review exact revision {s} for ticket {s} against SPEC.md, INVARIANTS.md, and docs/ZIG_STANDARDS.md. REJECT (exit 1) if the diff violates architecture or weakens gates. Do not edit files; exit 0 only if approved.", .{ t.candidate_sha, t.id }),
+            .prompt = try review.buildPrompt(gpa, t, p),
             .seq = seq,
         } },
         .holdout => .{ .run_holdout = .{ .project_id = p.id, .ticket_id = t.id, .kind = t.kind, .holdout_cmd = p.holdout_cmd, .seq = seq } },
-        .releasing => .{ .run_release = .{ .project_id = p.id, .ticket_id = t.id, .candidate_sha = if (t.candidate_sha.len > 0) t.candidate_sha else "HEAD", .deploy_cmd = if (p.gitops_deploy_cmd.len > 0) p.gitops_deploy_cmd else "true", .seq = seq } },
+        .releasing => .{ .run_release = .{ .project_id = p.id, .ticket_id = t.id, .candidate_sha = if (t.candidate_sha.len > 0) t.candidate_sha else "HEAD", .deploy_cmd = p.gitops_deploy_cmd, .seq = seq } },
         else => unreachable,
     };
 }
 
-fn buildImplementPrompt(gpa: Allocator, t: *const model.Ticket) ![]u8 {
-    const base = "Implement ticket {s} ({s}): {s}. Follow SPEC.md, INVARIANTS.md, LESSONS.md, docs/ZIG_STANDARDS.md, and .agents/skills/zig-0-16 + zig-tiger-style. Keep changes minimal, layered, and tested.";
+fn buildImplementPrompt(gpa: Allocator, t: *const model.Ticket, p: *const model.Project) ![]u8 {
+    const ctx = try agent_context.clause(gpa, p);
+    defer gpa.free(ctx);
+    const base = "Implement ticket {s} ({s}): {s}. {s} Keep changes minimal, layered, and tested.";
     const fb = "\n\n## Human feedback (newest last; follow it over the brief)\n";
     const err = "\n\n## Previous attempt failed — fix this first\n";
     return std.fmt.allocPrint(gpa, base ++ "{s}{s}{s}{s}", .{
-        t.id,                                     t.title,          t.brief,
-        if (t.human_feedback.len > 0) fb else "", t.human_feedback, if (t.last_error.len > 0) err else "",
-        t.last_error,
+        t.id,                                     t.title,          t.brief,                               ctx,
+        if (t.human_feedback.len > 0) fb else "", t.human_feedback, if (t.last_error.len > 0) err else "", t.last_error,
     });
 }
 
@@ -277,9 +291,9 @@ pub fn applyStepOutcome(l: *ledger_mod.Ledger, ticket_id: []const u8, outcome: S
         .research => |o| try applyResearch(l, t, p, o.record_id, o.poc_passed, o.adr_path, o.decision),
         .implement => |o| try applyImplement(l, t, p, o.passed, o.candidate_sha, o.exit_code, o.run_ref, o.cost_cents),
         .verify => |o| try applyVerify(l, t, p, o.passed, o.exit_code, o.run_ref),
-        .review => |o| try applyReview(l, t, p, o.passed, o.tamper_violation, o.exit_code, o.run_ref, o.cost_cents),
+        .review => |o| try applyReview(l, t, p, o.passed, o.reason, o.tamper_violation, o.run_ref, o.cost_cents),
         .holdout => |o| try applyHoldout(l, t, p, o.passed, o.failure_summary, o.run_ref),
-        .release => |o| try applyRelease(l, t, p, o.passed, o.exit_code, o.failure_summary),
+        .release => |o| if (o.no_command) try blockNoReleaseCommand(l, t, p) else try applyRelease(l, t, p, o.passed, o.exit_code, o.failure_summary),
     };
     limits.assert(isLegalTransition(prev, res.new_stage));
     return res;
@@ -385,7 +399,7 @@ fn applyVerify(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passe
     return .{ .ticket_id = t.id, .previous_stage = .verifying, .new_stage = dec.next_stage, .note = dec.note };
 }
 
-fn applyReview(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, tamper: ?[]const u8, exit_code: i32, receipt: []const u8, cost: u64) !TickResult {
+fn applyReview(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, reason: []const u8, tamper: ?[]const u8, receipt: []const u8, cost: u64) !TickResult {
     if (tamper) |msg| {
         t.last_error = try l.dupeStr(msg);
         try l.appendEvent("blueprint.tamper_blocked", "tamper-guard", p.id, t.id, msg);
@@ -396,7 +410,7 @@ fn applyReview(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passe
     const dec = onReview(passed);
     t.stage = dec.next_stage;
     t.evidence_url = try l.dupeStr(receipt);
-    if (passed) t.reviewed_sha = try l.dupeStr(t.candidate_sha) else t.last_error = try l.fmtStr("Independent review rejected (exit={d})", .{exit_code});
+    if (passed) t.reviewed_sha = try l.dupeStr(t.candidate_sha) else t.last_error = try l.fmtStr("Independent review rejected: {s}", .{if (reason.len > 0) reason else review.no_verdict});
     t.next_step = try l.dupeStr(dec.note);
     t.updated_at = l.nowUnix();
     try l.appendEvent(if (passed) "blueprint.reviewed" else "blueprint.review_rejected", "reviewer", p.id, t.id, t.candidate_sha);
@@ -416,6 +430,19 @@ fn applyHoldout(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, pass
     t.updated_at = l.nowUnix();
     try l.appendEvent(if (passed) "blueprint.holdout_passed" else "blueprint.holdout_failed", "holdout", p.id, t.id, receipt);
     return .{ .ticket_id = t.id, .previous_stage = .holdout, .new_stage = dec.next_stage, .note = dec.note };
+}
+
+/// A release with no command proves nothing, so the ticket waits for a human to configure one
+/// (approving the gate sends it back through the pipeline) instead of going live.
+fn blockNoReleaseCommand(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project) !TickResult {
+    limits.assert(t.stage == .releasing);
+    const msg = try std.fmt.allocPrint(l.gpa, "project {s} has no release command configured; set its deploy command (gitops_deploy_cmd) before {s} can go live", .{ p.id, t.id });
+    defer l.gpa.free(msg);
+    t.last_error = try l.dupeStr(msg);
+    try l.appendEvent("blueprint.release_unconfigured", "gitops", p.id, t.id, msg);
+    _ = try l.openHumanGate(p.id, t.id, .strategic_decision, msg);
+    limits.assert(t.stage == .waiting_human);
+    return .{ .ticket_id = t.id, .previous_stage = .releasing, .new_stage = .waiting_human, .note = "No release command configured; Human Gate opened" };
 }
 
 fn applyRelease(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, exit_code: i32, failure_summary: []const u8) !TickResult {
@@ -524,4 +551,31 @@ test "research breaker trips on non-converging tickets even when every PoC passe
     const tripped = onResearch(true, 3, 2);
     try std.testing.expectEqual(model.Stage.waiting_human, tripped.next_stage);
     try std.testing.expect(tripped.open_gate != null);
+}
+
+test "a project without a release command never reaches live: the release step opens a Human Gate" {
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "V", .name = "Venture", .repo_path = "/v", .budget_cents = 5000 });
+    const tid = (try l.createTicket("V", "Ship it", "S", .feature, 1, 2000)).id;
+    var a0 = try beginStep(&l, tid);
+    defer a0.deinit(gpa);
+    _ = try applyStepOutcome(&l, tid, .{ .implement = .{ .passed = true, .candidate_sha = "sha-v" } });
+    _ = try applyStepOutcome(&l, tid, .{ .verify = .{ .passed = true } });
+    _ = try applyStepOutcome(&l, tid, .{ .review = .{ .passed = false, .reason = "missing tests" } });
+    try std.testing.expectEqualStrings("Independent review rejected: missing tests", l.findTicket(tid).?.last_error);
+    _ = try applyStepOutcome(&l, tid, .{ .implement = .{ .passed = true, .candidate_sha = "sha-v" } });
+    _ = try applyStepOutcome(&l, tid, .{ .verify = .{ .passed = true } });
+    _ = try applyStepOutcome(&l, tid, .{ .review = .{ .passed = true } });
+    _ = try applyStepOutcome(&l, tid, .{ .holdout = .{ .passed = true } });
+
+    var rel = try beginStep(&l, tid);
+    defer rel.deinit(gpa);
+    try std.testing.expectEqualStrings("", rel.run_release.deploy_cmd);
+    const res = try applyStepOutcome(&l, tid, .{ .release = .{ .passed = false, .no_command = true } });
+    try std.testing.expectEqual(model.Stage.waiting_human, res.new_stage);
+    try std.testing.expectEqual(@as(usize, 0), l.releases.items.len);
+    try std.testing.expectEqual(model.GateCategory.strategic_decision, l.gates.items[0].category);
+    try std.testing.expect(std.mem.indexOf(u8, l.gates.items[0].prompt, "project V has no release command configured") != null);
 }

@@ -258,6 +258,8 @@ pub const Ledger = struct {
             existing.holdout_cmd = try self.dupeStr(input.holdout_cmd);
             existing.gitops_deploy_cmd = try self.dupeStr(input.gitops_deploy_cmd);
             existing.gitops_rollback_cmd = try self.dupeStr(input.gitops_rollback_cmd);
+            existing.agent_docs = try self.dupeStr(input.agent_docs);
+            existing.stack = try self.dupeStr(input.stack);
             existing.blueprint = input.blueprint;
             try self.appendEvent("project.updated", "system", existing.id, existing.id, existing.name);
             return existing;
@@ -276,6 +278,8 @@ pub const Ledger = struct {
             .holdout_cmd = try self.dupeStr(input.holdout_cmd),
             .gitops_deploy_cmd = try self.dupeStr(input.gitops_deploy_cmd),
             .gitops_rollback_cmd = try self.dupeStr(input.gitops_rollback_cmd),
+            .agent_docs = try self.dupeStr(input.agent_docs),
+            .stack = try self.dupeStr(input.stack),
             .blueprint = input.blueprint,
             .created_at = self.clock_unix,
         };

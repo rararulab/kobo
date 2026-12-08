@@ -90,9 +90,12 @@ pub fn runSelfBootstrap(store: *store_mod.Store, out: *Io.Writer) !void {
     });
 }
 
+/// A stand-in reviewer: review passes only on an explicit verdict line, never on exit code.
+const approve_cmd = "echo 'KOBO_VERDICT: APPROVE'";
+
 fn verifyBootstrapLifecycle(store: *store_mod.Store, adr_dir: []const u8, out: *Io.Writer) !void {
     const t_base = (try store.ledger.createTicket("META", "Baseline v1", "Initial", .bootstrap, 1, 300)).id;
-    try driveToTerminal(store, t_base, .{ .implement_cmd = "true", .review_cmd = "true", .adr_dir = adr_dir, .candidate_sha_override = "meta-sha-v1" });
+    try driveToTerminal(store, t_base, .{ .implement_cmd = "true", .review_cmd = approve_cmd, .adr_dir = adr_dir, .candidate_sha_override = "meta-sha-v1" });
 
     const t_iter = (try store.ledger.createTicket("META", "Self-bootstrap v2", "Verify breaker", .feature, 1, 400)).id;
     _ = try driver.tickTicket(store, t_iter, .{ .adr_dir = adr_dir });
@@ -100,13 +103,13 @@ fn verifyBootstrapLifecycle(store: *store_mod.Store, adr_dir: []const u8, out: *
     _ = try driver.tickTicket(store, t_iter, .{ .verify_cmd = "false" });
     _ = try driver.tickTicket(store, t_iter, .{ .implement_cmd = "true", .candidate_sha_override = "meta-sha-v2-rc2" });
     if ((try driver.tickTicket(store, t_iter, .{ .verify_cmd = "false" })).new_stage != .researching) return error.CircuitBreakerInvariantFailed;
-    if ((try driver.tickTicket(store, t_iter, .{ .research_poc_cmd = "zig version", .adr_dir = adr_dir })).new_stage != .implementing) return error.ResearchUnblockFailed;
-    try driveToTerminal(store, t_iter, .{ .implement_cmd = "true", .review_cmd = "true", .adr_dir = adr_dir, .candidate_sha_override = "meta-sha-v2" });
+    if ((try driver.tickTicket(store, t_iter, .{ .research_poc_cmd = "zig version >/dev/null && echo 'KOBO_RESEARCH: RESOLVED zig toolchain verified'", .adr_dir = adr_dir })).new_stage != .implementing) return error.ResearchUnblockFailed;
+    try driveToTerminal(store, t_iter, .{ .implement_cmd = "true", .review_cmd = approve_cmd, .adr_dir = adr_dir, .candidate_sha_override = "meta-sha-v2" });
 
     const a1 = try driver.ingestAlert(store, .{ .project_id = "META", .fingerprint = "otel_p0_spike", .release_sha = "meta-sha-v2", .severity = .p0, .summary = "5xx spike" });
     const a2 = try driver.ingestAlert(store, .{ .project_id = "META", .fingerprint = "otel_p0_spike", .release_sha = "meta-sha-v2", .severity = .p0, .summary = "5xx spike" });
     if (!a1.rolled_back or !a2.deduplicated or a2.occurrences != 2) return error.OpsInvariantFailed;
-    try driveToTerminal(store, a1.ticket_id, .{ .implement_cmd = "true", .review_cmd = "true", .adr_dir = adr_dir, .candidate_sha_override = "meta-sha-v3" });
+    try driveToTerminal(store, a1.ticket_id, .{ .implement_cmd = "true", .review_cmd = approve_cmd, .adr_dir = adr_dir, .candidate_sha_override = "meta-sha-v3" });
     _ = try driver.resolveIncident(store, a1.incident_id, "Patched on meta-sha-v3");
 
     const t_gate = (try store.ledger.createTicket("META", "Provision GPU", "Billing", .feature, 1, 0)).id;
@@ -115,7 +118,7 @@ fn verifyBootstrapLifecycle(store: *store_mod.Store, adr_dir: []const u8, out: *
     const t_v1 = (try store.ledger.createTicket("V1", "Launch V1", "Ship", .feature, 2, 300)).id;
     for (0..16) |_| {
         const next_t = blueprint.pickNextRunnable(&store.ledger, null) orelse break;
-        _ = try driver.tickTicket(store, next_t.id, .{ .implement_cmd = "true", .review_cmd = "true", .adr_dir = adr_dir, .candidate_sha_override = "v1-sha-1" });
+        _ = try driver.tickTicket(store, next_t.id, .{ .implement_cmd = "true", .review_cmd = approve_cmd, .adr_dir = adr_dir, .candidate_sha_override = "v1-sha-1" });
     }
     if (store.ledger.findTicket(t_v1).?.stage != .live) return error.NonBlockingScheduleInvariantFailed;
     try out.print("[4/5] Verified Breaker, P0 Rollback, Non-Blocking Gate & V1 Live\n", .{});

@@ -34,7 +34,7 @@ queued -> researching -> implementing -> verifying -> reviewing -> holdout -> re
    - **Account pools (inside our gateway)**: Each profile may point at its own login via `account_dir` (`CODEX_HOME` / `CLAUDE_CONFIG_DIR`); several accounts of one agent kind form a failover pool, and quota/auth health is shared per account. No external LLM proxy is used.
    - **Git Worktree Isolation**: Each ticket implementation runs in its own isolated worktree (`.factory/worktrees/<ticket-id>`) on branch `factory/<ticket-id>` so parallel agents never corrupt `main`.
 3. **Research-to-Unblock Engine (`src/research.zig`)**:
-   - Frames concrete technical questions, executes research/PoC verification commands or agents, writes structured ADRs (`docs/adr/`), records reusable `Knowledge`, and returns the ticket to `implementing`.
+   - Frames concrete technical questions, dispatches the `research` agent in the ticket's workspace (title, brief and `last_error` in the prompt), writes structured ADRs into that workspace (`docs/adr/`), records reusable `Knowledge`, and returns the ticket to `implementing` only on an explicit `KOBO_RESEARCH: RESOLVED` verdict.
 4. **Day-2 Ops & Self-Healing (`src/ops.zig`)**:
    - Ingests production alerts via CLI or HTTP (`POST /api/v1/ops/alerts`).
    - Deduplicates alert storms by `(project_id, fingerprint, release_sha)`.

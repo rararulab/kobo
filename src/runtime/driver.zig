@@ -2,8 +2,10 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const model = @import("../core/model.zig");
+const limits = @import("../core/limits.zig");
 const blueprint = @import("../engine/blueprint.zig");
 const research_mod = @import("../engine/research.zig");
+const review_mod = @import("../engine/review.zig");
 const planner_mod = @import("../engine/planner.zig");
 const ops_mod = @import("../engine/ops.zig");
 const gh_engine = @import("../engine/github.zig");
@@ -23,8 +25,10 @@ pub const StepHooks = struct {
     verify_cmd: ?[]const u8 = null,
     review_cmd: ?[]const u8 = null,
     holdout_cmd: ?[]const u8 = null,
+    /// Shell override for the research agent; like it, must print a `KOBO_RESEARCH:` verdict line.
     research_poc_cmd: ?[]const u8 = null,
     release_cmd: ?[]const u8 = null,
+    /// Research notes dir: relative paths land in the ticket's workspace, absolute ones as given.
     adr_dir: []const u8 = "docs/adr",
     step_cost_cents: u64 = 10,
     candidate_sha_override: ?[]const u8 = null,
@@ -124,7 +128,7 @@ pub fn tickTicket(store: *store_mod.Store, ticket_id: []const u8, hooks: StepHoo
     defer store.gpa.free(pid);
 
     return switch (action) {
-        .run_research => |r| execResearchStep(store, r, hooks),
+        .run_research => |r| execResearchStep(store, repo_path, state_dir, r, hooks),
         .run_implement => |imp| execImplementStep(store, pid, repo_path, state_dir, imp.ticket_id, imp.title, imp.prompt, imp.seq, hooks),
         .run_verify => |v| execVerifyStep(store, repo_path, state_dir, v.ticket_id, hooks.verify_cmd orelse v.verify_cmd, v.seq, hooks),
         .run_review => |rev| execReviewStep(store, repo_path, state_dir, rev.ticket_id, rev.kind, rev.prompt, rev.seq, hooks),
@@ -134,16 +138,44 @@ pub fn tickTicket(store: *store_mod.Store, ticket_id: []const u8, hooks: StepHoo
     };
 }
 
-fn execResearchStep(store: *store_mod.Store, r: anytype, hooks: StepHooks) !blueprint.TickResult {
-    const out = try executeResearch(store, .{
+/// Dispatches the `research` agent in the ticket's workspace (holdouts hidden, like implement);
+/// its `KOBO_RESEARCH:` verdict decides pass/fail and its notes land in that workspace.
+fn execResearchStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []const u8, r: anytype, hooks: StepHooks) !blueprint.TickResult {
+    const run_id = try std.fmt.allocPrint(store.gpa, "research-{s}-{d}", .{ r.ticket_id, r.seq });
+    defer store.gpa.free(run_id);
+
+    var outcome: runner.RunOutcome = undefined;
+    var workspace: []u8 = undefined;
+    {
+        const unlock = ScopedUnlock.enter(hooks.ledger_mutex, store.io);
+        defer unlock.exit();
+
+        const hidden = try holdout_io.hiddenReadPaths(store.gpa, store.io, state_dir);
+        defer for (hidden) |p| store.gpa.free(p);
+        var rs_hooks = hooks;
+        rs_hooks.sandbox_policy.hidden_read_paths = &hidden;
+
+        var env = try ExecEnv.prepare(store.gpa, store.io, store.runs, repo_path, state_dir, r.ticket_id, rs_hooks);
+        defer env.deinit(store.gpa);
+        outcome = try dispatchOrShell(store.gpa, store.io, &store.state, &env, rs_hooks, hooks.research_poc_cmd, "research", r.prompt, state_dir, run_id);
+        errdefer outcome.deinit(store.gpa);
+        workspace = try store.gpa.dupe(u8, env.cwd);
+    }
+    defer outcome.deinit(store.gpa);
+    defer store.gpa.free(workspace);
+
+    const verdict = research_mod.parseVerdict(outcome.exit_code, outcome.stdout);
+    try store.syncCounters(); // the ADR number comes from the shared research counter
+    const out = try writeFindings(store, workspace, .{
         .project_id = r.project_id,
         .ticket_id = r.ticket_id,
         .question = r.question,
         .hypothesis = r.hypothesis,
-        .poc_cmd = hooks.research_poc_cmd orelse "true",
+        .poc_cmd = hooks.research_poc_cmd orelse "agent:research",
         .adr_dir = hooks.adr_dir,
-        .cost_cents = hooks.step_cost_cents,
-    });
+        .cost_cents = outcome.cost_cents orelse hooks.step_cost_cents,
+    }, verdict, &outcome);
+    limits.assert(out.poc_passed == verdict.resolved);
     const res = try applyAndSave(store, r.ticket_id, .{ .research = .{
         .record_id = out.record_id,
         .poc_passed = out.poc_passed,
@@ -151,6 +183,21 @@ fn execResearchStep(store: *store_mod.Store, r: anytype, hooks: StepHooks) !blue
         .decision = out.decision,
     } });
     return res;
+}
+
+fn writeFindings(store: *store_mod.Store, workspace: []const u8, req: research_mod.ResearchRequest, verdict: research_mod.Verdict, outcome: *const runner.RunOutcome) !research_mod.ResearchOutcome {
+    const gpa = store.gpa;
+    const dir = if (std.fs.path.isAbsolute(req.adr_dir)) try gpa.dupe(u8, req.adr_dir) else try std.fs.path.join(gpa, &.{ workspace, req.adr_dir });
+    defer gpa.free(dir);
+    try Io.Dir.cwd().createDirPath(store.io, dir);
+    const adr_num = store.ledger.next_research_num;
+    const adr_path = try std.fmt.allocPrint(gpa, "{s}/ADR-{d:0>4}-{s}.md", .{ dir, adr_num, req.ticket_id });
+    defer gpa.free(adr_path);
+
+    var rendered = try research_mod.renderFindings(gpa, adr_num, req, verdict, outcome.stdout, outcome.run_ref);
+    defer rendered.deinit(gpa);
+    try Io.Dir.cwd().writeFile(store.io, .{ .sub_path = adr_path, .data = rendered.markdown });
+    return research_mod.recordResearchOutcome(&store.ledger, req, verdict.resolved, rendered.decision, adr_path);
 }
 
 fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const u8, state_dir: []const u8, tid: []const u8, title: []const u8, prompt: []const u8, seq: u64, hooks: StepHooks) !blueprint.TickResult {
@@ -273,10 +320,12 @@ fn execReviewStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []c
     };
     defer if (outcome) |*o| o.deinit(store.gpa);
 
+    // The verdict line decides, not the CLI exit code (an agent exits 0 whatever it concluded).
+    const verdict: review_mod.Verdict = if (outcome) |o| review_mod.verdictFor(o.exit_code, o.stdout) else .{ .reject = "tamper guard" };
     const res = try applyAndSave(store, tid, .{ .review = .{
-        .passed = if (outcome) |o| o.passed else false,
+        .passed = verdict.approved(),
+        .reason = if (verdict.approved()) "" else verdict.reject,
         .tamper_violation = tamper_msg,
-        .exit_code = if (outcome) |o| o.exit_code else 1,
         .run_ref = if (outcome) |o| o.run_ref else "",
         .cost_cents = if (outcome) |o| o.cost_cents orelse hooks.step_cost_cents else hooks.step_cost_cents,
     } });
@@ -324,6 +373,7 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
 }
 
 fn execReleaseStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []const u8, tid: []const u8, deploy_cmd: []const u8, seq: u64, hooks: StepHooks) !blueprint.TickResult {
+    if (deploy_cmd.len == 0) return applyAndSave(store, tid, .{ .release = .{ .passed = false, .no_command = true } });
     const run_id = try std.fmt.allocPrint(store.gpa, "release-{s}-{d}", .{ tid, seq });
     defer store.gpa.free(run_id);
 
@@ -487,4 +537,37 @@ fn resolveCandidateSha(gpa: Allocator, io: Io, env: *const ExecEnv, repo_path: [
     if (env.sandbox) |sb| if (sb.isolated_clone) return worktree_mod.commitIfDirty(gpa, io, sb.workspace_dir, msg) catch runner.gitHeadSha(gpa, io, sb.workspace_dir);
     if (env.worktree) |w| if (w.isolated) return worktree_mod.commitIfDirty(gpa, io, w.path, msg) catch runner.gitHeadSha(gpa, io, w.path);
     return runner.gitHeadSha(gpa, io, repo_path);
+}
+
+test "gates verify something real: verdict lines decide review and research; no release command, no live" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp = ".factory/test-driver-truthful";
+    Io.Dir.cwd().deleteTree(io, tmp) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp) catch {};
+    try Io.Dir.cwd().createDirPath(io, tmp ++ "/repo");
+    var store = try store_mod.Store.init(gpa, io, tmp ++ "/state");
+    defer store.deinit();
+    _ = try store.ledger.registerProject(.{ .id = "V", .name = "v", .repo_path = tmp ++ "/repo", .verify_cmd = "true", .holdout_cmd = "true" });
+
+    const rt = (try store.ledger.createTicket("V", "Probe", "Why", .research, 1, 1000)).id;
+    _ = try tickTicket(&store, rt, .{}); // queued -> researching
+    _ = try tickTicket(&store, rt, .{ .research_poc_cmd = "echo 'KOBO_RESEARCH: BLOCKED needs creds'", .adr_dir = "adr" });
+    try std.testing.expectEqual(model.Stage.researching, store.ledger.findTicket(rt).?.stage);
+    try std.testing.expectEqualStrings("needs creds", store.ledger.findTicket(rt).?.last_error);
+    try Io.Dir.cwd().access(io, tmp ++ "/repo/adr/ADR-0001-V-T1.md", .{}); // in the workspace, not the cwd
+
+    const tid = (try store.ledger.createTicket("V", "Ship", "S", .feature, 1, 1000)).id;
+    const base: StepHooks = .{ .implement_cmd = "true", .review_cmd = "true", .candidate_sha_override = "sha-1" };
+    for (0..3) |_| _ = try tickTicket(&store, tid, base); // queued, implement, verify
+    const rejected = try tickTicket(&store, tid, base); // exit 0 but no verdict line
+    try std.testing.expectEqual(model.Stage.implementing, rejected.new_stage);
+    try std.testing.expectEqualStrings("Independent review rejected: no verdict", store.ledger.findTicket(tid).?.last_error);
+
+    var approve = base;
+    approve.review_cmd = "echo 'KOBO_VERDICT: APPROVE'";
+    for (0..4) |_| _ = try tickTicket(&store, tid, approve); // implement, verify, review, holdout
+    const rel = try tickTicket(&store, tid, approve);
+    try std.testing.expectEqual(model.Stage.waiting_human, rel.new_stage);
+    try std.testing.expect(std.mem.indexOf(u8, store.ledger.gates.items[0].prompt, "has no release command configured") != null);
 }

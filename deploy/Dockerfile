@@ -28,6 +28,8 @@ RUN zig build -Doptimize=ReleaseSafe -Dcpu=baseline -Dgit-sha=${GIT_SHA} && inst
     && rm -rf /src/.zig-cache /root/.cache/zig
 
 COPY deploy/entrypoint.sh /usr/local/bin/kobo-entrypoint
+# The release hook adopted ventures run (venture_io.image_release_script): their repos lack it.
+COPY --chmod=0755 tools/pr_release.sh /usr/local/share/kobo/pr_release.sh
 ENV KOBO_IMAGE_SHA=${GIT_SHA}
 RUN useradd -m -u 10001 kobo && mkdir -p /work && chown kobo /work
 USER kobo

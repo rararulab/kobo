@@ -24,7 +24,7 @@ pub fn cmdSpawn(ctx: *cli.Context, argv: args_mod.ArgView) !void {
 }
 
 const usage =
-    \\Usage: kobo project register <id> <name> <repo_path> [--verify <cmd>] [--holdout <cmd>] [--budget <cents>] [--runner <kind>]
+    \\Usage: kobo project register <id> <name> <repo_path> [--verify <cmd>] [--holdout <cmd>] [--budget <cents>] [--runner <kind>] [--docs <a.md,b.md>] [--stack <zig|rust|go|ts>]
     \\       kobo project adopt <owner/repo> [--id <ID>] [--create] [--gitops <owner/repo>]
     \\
 ;
@@ -42,6 +42,8 @@ pub fn cmdProject(ctx: *cli.Context, argv: args_mod.ArgView) !void {
         .holdout_cmd = flags.strOr("--holdout", "./holdout/verify.sh"),
         .gitops_deploy_cmd = flags.strOr("--deploy", "./tools/pr_release.sh"),
         .cloud_target = flags.strOr("--cloud", "multi-cloud-gitops"),
+        .agent_docs = flags.strOr("--docs", ""),
+        .stack = flags.strOr("--stack", ""),
         .budget_cents = flags.intOr(u64, "--budget", 5000),
     };
     if (flags.str("--runner")) |r| proj.blueprint.implementer_runner = model.runnerKindFromString(r) orelse .agy;
