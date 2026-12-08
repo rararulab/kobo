@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/rararulab/kobo/compare/v0.9.2...v0.10.0) (2026-12-08)
+
+
+### Features
+
+* ticket steering API, per-venture sync, founder notifications ([#92](https://github.com/rararulab/kobo/issues/92)) ([bad64f3](https://github.com/rararulab/kobo/commit/bad64f34d52e4e560fe7adcfcc1a9bb11cbcb478))
+
 ## [0.9.2](https://github.com/rararulab/kobo/compare/v0.9.1...v0.9.2) (2026-12-08)
 
 
