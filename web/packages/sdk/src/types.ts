@@ -36,7 +36,42 @@ export interface Project {
   verify_cmd: string;
   holdout_cmd: string;
   cloud_target: string;
-  blueprint?: { max_research_rounds?: number };
+  /** GitHub "owner/name"; empty when the project is not on GitHub. */
+  repo_slug?: string;
+  /** Toolchain: "zig", "rust", "go", "ts"; empty when unknown. */
+  stack?: string;
+  /** Comma-separated repo paths the project's agents must read. */
+  agent_docs?: string;
+  /** UTC-day spend cap: null = default ($20 for ventures, none for META), 0 = no cap. */
+  daily_cap_cents?: number | null;
+  /** Spend on `spend_day` (days since the unix epoch, UTC). */
+  day_spent_cents?: number;
+  spend_day?: number;
+  auto_merge_releases?: boolean;
+  /** Days paper must run one release incident-free before a `promote_live` gate opens. */
+  promote_after_days?: number;
+  blueprint?: {
+    max_research_rounds?: number;
+    max_verify_retries?: number;
+    default_ticket_budget_cents?: number;
+    /** Over budget only notifies instead of parking the ticket. */
+    soft_budget?: boolean;
+  };
+  created_at?: number;
+}
+
+export type ReleaseStatus = "queued" | "released" | "rejected" | "rolled_back" | "rollback_failed";
+
+/** A ledger release. `ticket_id === "PAPER"` records the tag a venture's paper deploy follows. */
+export interface ReleaseReceipt {
+  release_id: string;
+  project_id: string;
+  ticket_id: string;
+  candidate_sha: string;
+  active_sha: string;
+  status: ReleaseStatus;
+  note: string;
+  created_at?: number;
 }
 
 export interface Ticket {
@@ -98,7 +133,7 @@ export interface LedgerSnapshot {
   incidents: Incident[];
   research?: unknown[];
   knowledge?: unknown[];
-  releases?: unknown[];
+  releases?: ReleaseReceipt[];
 }
 
 export interface AgentProfile {
