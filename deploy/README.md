@@ -19,7 +19,7 @@ The image is published as `ghcr.io/rararulab/kobo:latest` (and `:<sha>`) on ever
 touches the binary or `deploy/`. Containers do not self-upgrade; pull a new image instead.
 
 Limits: SQLite needs every role on one host (or one volume with working POSIX locks). Agent
-logins come from env (`CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`); sandboxes use backend `none`
+logins come from env (`CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `GEMINI_API_KEY`); sandboxes use backend `none`
 because the container is the isolation boundary.
 
 ## Kubernetes (local-rara)
@@ -95,8 +95,8 @@ workspace (a subPath of `kobo-work`) and `agent-home` as `$HOME`. It cannot see 
 the holdouts or the database, and gets no service-account token and no Kobo secrets. It runs
 non-root with all capabilities dropped, RuntimeDefault seccomp, CPU/memory limits and a 1h
 deadline. `KOBO_SANDBOX_RUNTIME_CLASS` adds gVisor/Kata on nodes that have it. OrbStack's
-docker runtime does not, so local-rara uses runc. Agent CLI logins live in `agent-home`: log in
-once with `kubectl -n kobo exec -it deploy/kobo-worker -- claude` (or `codex login`).
+docker runtime does not, so local-rara uses runc. To give the agents credentials, see
+[在 k8s 上接入智能体](#在-k8s-上接入智能体).
 
 Holdout scripts (the repo holdout, the planner-written external holdouts and the Red-Green base
 replay) run in sandbox pods too, passed inline as `sh -c`, never in the worker container that
@@ -122,3 +122,54 @@ A profile with no `account_dir` uses the CLI's default login: log in fresh with
 `HOME=/work/agent-homes/<id> claude` (or `codex login`). Once every profile has its
 own directory, remove the logins from the shared `agent-home`: verify and holdout pods still
 mount it, and should find only caches there.
+
+### 在 k8s 上接入智能体
+
+Agent pods get credentials one of two ways. Neither needs a code change per account, and the
+worker never sees them. Profile ids come from `kobo gateway status --json` (kv `gateway`):
+`claude-impl`, `codex-impl`, `gemini-impl`, `gemini-plan`, `agy-impl`, `agy-plan`.
+
+| Kind | Token path: key in the secret | Login-dir path: run in the login pod |
+|---|---|---|
+| claude | `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY` | `claude`, then `/login` |
+| codex | `CODEX_API_KEY` (`codex exec` ignores a bare `OPENAI_API_KEY`) | `codex login --device-auth` |
+| gemini | `GEMINI_API_KEY` | `gemini`, then "Login with Google" |
+| agy | none: login only | not possible: agy is a native binary, not on npm, so it is not in the image |
+
+**Token path (API keys, long-lived OAuth tokens).** Every agent pod gets two optional secrets as
+`envFrom`: the shared `kobo-agent-env`, then its own `kobo-agent-<profile id>`. The profile's own
+secret wins on a duplicate key. Its name is the id lowercased, with any character other than
+`[a-z0-9]` turned into `-`. Verify and holdout pods get neither. A missing secret is skipped, and
+a new or changed secret applies from the next run:
+
+```sh
+kubectl -n kobo create secret generic kobo-agent-claude-impl --from-literal=CLAUDE_CODE_OAUTH_TOKEN='<token>'
+kubectl -n kobo create secret generic kobo-agent-codex-impl  --from-literal=CODEX_API_KEY='<key>'
+kubectl -n kobo create secret generic kobo-agent-gemini-impl --from-literal=GEMINI_API_KEY='<key>'
+# one key for every profile instead:
+kubectl -n kobo create secret generic kobo-agent-env --from-literal=GEMINI_API_KEY='<key>'
+```
+
+**Login-dir path (subscription logins, several accounts of one kind).** This opens an interactive
+pod on the sandbox image with `agent-homes/<id>` as `$HOME`, creating the directory first. Run
+the CLI's own login there, then `exit`. The login stays on the volume. From then on that
+profile's sandbox pods mount this home instead of the shared `agent-home`, so a login kept only
+in the shared home no longer applies to it.
+
+```sh
+kubectl -n kobo exec -it deploy/kobo-worker -- kobo --state-dir /work/repo/.factory agent login <profile id>
+```
+
+Several accounts of one kind: add a profile per account (for example `claude-b`), add it to a
+routing group, then log each one in.
+
+**Status.** `kobo agent status` shows, for each profile, whether the CLI is in the image, where its
+credentials come from (secret, home or none) and its current unavailable reason. The coordinator
+saves this once a cycle, and the console's 智能体 page shows it as 未接入 / 已接入 / 冷却中, with a
+one-line hint. Kobo's ServiceAccount may create pods that reference these secrets, but it cannot
+read them. So until kobo-gitops grants `get` on those secret names (`resourceNames`), a profile
+without a home login shows 未知.
+
+```sh
+kubectl -n kobo exec deploy/kobo-coordinator -- kobo --state-dir /work/repo/.factory agent status
+```

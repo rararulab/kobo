@@ -349,6 +349,7 @@ export function normalizeTelemetrySnapshot(
     node: { ...base.node, ...(raw?.node ?? {}) },
     ledger: { ...base.ledger, ...(raw?.ledger ?? {}) },
     gateway: { ...base.gateway, ...(raw?.gateway ?? {}) },
+    agent_connect: raw?.agent_connect ?? null,
     self_upgrade: { ...base.self_upgrade, ...(raw?.self_upgrade ?? {}) },
     events,
     usage: Array.isArray(raw?.usage) ? raw.usage : [],

@@ -9,6 +9,7 @@ pub const core = struct {
 pub const engine = struct {
     pub const acceptance = @import("engine/acceptance.zig");
     pub const agent_health = @import("engine/agent_health.zig");
+    pub const agent_connect = @import("engine/agent_connect.zig");
     pub const audit = @import("engine/audit.zig");
     pub const blueprint = @import("engine/blueprint.zig");
     pub const ci_watch = @import("engine/ci_watch.zig");
@@ -77,6 +78,7 @@ pub const runtime = struct {
     pub const budget_io = @import("runtime/budget_io.zig");
     pub const housekeeping = @import("runtime/housekeeping.zig");
     pub const metrics_io = @import("runtime/metrics_io.zig");
+    pub const agent_connect_io = @import("runtime/agent_connect_io.zig");
 };
 
 pub const interface = struct {
@@ -97,6 +99,7 @@ test {
     _ = engine.k8s_sandbox;
     _ = engine.lease_policy;
     _ = engine.agent_health;
+    _ = engine.agent_connect;
     _ = engine.feedback;
     _ = engine.row_merge;
     _ = engine.commands;
@@ -160,6 +163,7 @@ test {
     _ = runtime.repo_sync_io;
     _ = runtime.housekeeping;
     _ = runtime.metrics_io;
+    _ = runtime.agent_connect_io;
     _ = interface.args;
     _ = interface.cli;
     _ = @import("interface/cli_holdout.zig");

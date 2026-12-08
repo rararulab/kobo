@@ -3,15 +3,19 @@ import { Section } from "@/components/ui/section";
 import { cn } from "@/lib/utils";
 import {
   AGENT_ALERT_LABEL,
+  type AgentConnectReport,
   type GatewaySnapshot,
   type UsageRecord,
   formatDuration,
   isProfileCoolingDown,
   selectAgentAlerts,
+  selectAgentConnection,
 } from "@kobo/sdk";
 
 interface GatewayViewProps {
   gateway?: GatewaySnapshot;
+  /** k8s connection per profile; absent before the coordinator first saves one. */
+  connect?: AgentConnectReport | null;
   usage: UsageRecord[];
 }
 
@@ -23,7 +27,7 @@ const TONE = {
 } as const;
 
 /** Agents as one list (status in plain words, the fix inline), then routing groups, then recent calls. */
-export function GatewayView({ gateway, usage }: GatewayViewProps) {
+export function GatewayView({ gateway, connect, usage }: GatewayViewProps) {
   const now = Math.floor(Date.now() / 1000);
   const profiles = gateway?.profiles ?? [];
   const groups = gateway?.groups ?? [];
@@ -38,19 +42,22 @@ export function GatewayView({ gateway, usage }: GatewayViewProps) {
         {profiles.map((p) => {
           const alert = p.enabled ? alertById.get(p.id) : undefined;
           const cooling = isProfileCoolingDown(p, now);
+          const conn = p.enabled ? selectAgentConnection(p, connect, now) : null;
           const calls = usage.filter((u) => u.profile_id === p.id);
           const passed = calls.filter((u) => u.passed).length;
           const memberOf = groups.filter((g) => g.members.includes(p.id)).map((g) => g.name);
           const [tone, status] = !p.enabled
             ? (["off", "已停用"] as const)
-            : alert
-              ? ([
-                  alert.category === "quota" ? "warn" : "danger",
-                  AGENT_ALERT_LABEL[alert.category],
-                ] as const)
-              : cooling
-                ? (["warn", `冷却中 ${p.cooldown_until - now}s`] as const)
-                : (["live", "就绪"] as const);
+            : conn
+              ? ([conn.tone, conn.label] as const)
+              : alert
+                ? ([
+                    alert.category === "quota" ? "warn" : "danger",
+                    AGENT_ALERT_LABEL[alert.category],
+                  ] as const)
+                : cooling
+                  ? (["warn", `冷却中 ${p.cooldown_until - now}s`] as const)
+                  : (["live", "就绪"] as const);
           return (
             <div key={p.id} className="flex items-center gap-3.5 px-4 py-3">
               <AgentAvatar name={p.id} kind={p.kind} size="md" />
@@ -59,8 +66,11 @@ export function GatewayView({ gateway, usage }: GatewayViewProps) {
                 <div className="flex items-center gap-1.5 text-caption text-muted-foreground">
                   <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", TONE[tone])} />
                   <span className="shrink-0">{status}</span>
-                  <span className="truncate" title={alert?.detail}>
-                    · {alert?.fix || `${p.kind} · ${p.model || "默认模型"}`}
+                  <span className="truncate" title={conn?.reason ?? alert?.detail}>
+                    ·{" "}
+                    {conn
+                      ? conn.hint || conn.reason
+                      : alert?.fix || `${p.kind} · ${p.model || "默认模型"}`}
                   </span>
                 </div>
               </div>

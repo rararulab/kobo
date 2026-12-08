@@ -26,6 +26,12 @@ pub const PodSpec = struct {
     home: []const u8 = "/home/kobo",
     argv: []const []const u8,
     env: []const EnvVar = &.{},
+    /// The agent profile whose credential secrets the pod gets as optional `envFrom`: the shared
+    /// `kobo-agent-env`, then `profileSecretName` (later wins on a duplicate key; `env` wins over
+    /// both). "" for verify/holdout pods: they get no agent credentials.
+    secret_profile: []const u8 = "",
+    /// Interactive terminal (`kobo agent login`); sandbox runs only attach stdin/stdout.
+    tty: bool = false,
     cpu: []const u8 = "2",
     memory: []const u8 = "4Gi",
     deadline_s: u32 = 3600,
@@ -50,6 +56,49 @@ pub fn profileHomeSubPath(buf: *[max_home_sub_path_len]u8, profile_id: []const u
     const out = std.fmt.bufPrint(buf, profile_homes_dir ++ "/{s}", .{profile_id}) catch unreachable;
     limits.assert(out.len <= max_home_sub_path_len);
     return out;
+}
+
+/// Secret every agent pod gets as optional `envFrom` (keys shared by all agent profiles).
+pub const shared_secret_name = "kobo-agent-env";
+const profile_secret_prefix = "kobo-agent-";
+pub const max_secret_name_len = profile_secret_prefix.len + max_profile_id_len;
+
+/// "kobo-agent-<id>": a profile's own optional credential secret. The id is lowercased and every
+/// character other than [a-z0-9] becomes '-', with leading/trailing '-' dropped, so any profile id
+/// gives a valid DNS-1123 name ("Claude_A" -> "kobo-agent-claude-a"). Null for an id with no
+/// letter or digit, or longer than a profile home allows.
+pub fn profileSecretName(buf: *[max_secret_name_len]u8, profile_id: []const u8) ?[]const u8 {
+    if (profile_id.len > max_profile_id_len) return null;
+    @memcpy(buf[0..profile_secret_prefix.len], profile_secret_prefix);
+    const n = slugInto(buf[profile_secret_prefix.len..], profile_id);
+    if (n == 0) return null;
+    const out = buf[0 .. profile_secret_prefix.len + n];
+    limits.assert(std.ascii.isAlphanumeric(out[out.len - 1]));
+    return out;
+}
+
+/// DNS-1123 name of the interactive login pod for a profile: "kobo-login-<slug>", at most 63
+/// chars. Not "sbx-", so sandbox pod GC never takes it for an orphaned run.
+pub fn loginPodName(buf: *[63]u8, profile_id: []const u8) ?[]const u8 {
+    const prefix = "kobo-login-";
+    @memcpy(buf[0..prefix.len], prefix);
+    const n = slugInto(buf[prefix.len..], profile_id);
+    if (n == 0) return null;
+    return buf[0 .. prefix.len + n];
+}
+
+/// Lowercase [a-z0-9-] slug of `id` into `out` (truncated to fit), no leading/trailing '-'.
+fn slugInto(out: []u8, id: []const u8) usize {
+    var n: usize = 0;
+    for (id) |ch| {
+        if (n == out.len) break;
+        const c = if (std.ascii.isAlphanumeric(ch)) std.ascii.toLower(ch) else '-';
+        if (c == '-' and n == 0) continue;
+        out[n] = c;
+        n += 1;
+    }
+    while (n > 0 and out[n - 1] == '-') n -= 1;
+    return n;
 }
 
 /// DNS-1123 pod name: "sbx-<ticket>-<hash of run id and nonce>", at most 63 chars. The caller's
@@ -105,7 +154,7 @@ test "a sandbox pod is orphaned only when no leased ticket owns it" {
 pub fn kubectlArgvAlloc(gpa: Allocator, spec: PodSpec, overrides: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     errdefer out.deinit(gpa);
-    try out.appendSlice(gpa, &.{ "kubectl", "run", spec.name, "-n", spec.namespace, "--rm", "-i", "--quiet", "--restart=Never", "--pod-running-timeout=5m" });
+    try out.appendSlice(gpa, &.{ "kubectl", "run", spec.name, "-n", spec.namespace, "--rm", if (spec.tty) "-it" else "-i", "--quiet", "--restart=Never", "--pod-running-timeout=5m" });
     try out.appendSlice(gpa, &.{ "--image", spec.image, "--overrides", overrides });
     return out.toOwnedSlice(gpa);
 }
@@ -114,6 +163,11 @@ pub fn kubectlArgvAlloc(gpa: Allocator, spec: PodSpec, overrides: []const u8) ![
 pub fn overridesJsonAlloc(gpa: Allocator, spec: PodSpec) ![]u8 {
     limits.assert(spec.argv.len > 0);
     const sub = workspaceSubPath(spec.pvc_root, spec.workspace) orelse return error.WorkspaceOutsideVolume;
+    var secret_buf: [max_secret_name_len]u8 = undefined;
+    const profile_secret = profileSecretName(&secret_buf, spec.secret_profile);
+    const env_from = [_]EnvFrom{ .{ .secretRef = .{ .name = shared_secret_name } }, .{ .secretRef = .{ .name = profile_secret orelse "" } } };
+    // A profile id with no letter or digit still gets the shared secret.
+    const n_env_from: usize = if (spec.secret_profile.len == 0) 0 else if (profile_secret == null) 1 else 2;
     const doc = .{
         .apiVersion = "v1",
         .metadata = .{ .labels = .{ .@"app.kubernetes.io/part-of" = "kobo", .@"app.kubernetes.io/component" = "sandbox" } },
@@ -131,7 +185,9 @@ pub fn overridesJsonAlloc(gpa: Allocator, spec: PodSpec) ![]u8 {
                 .workingDir = spec.workspace,
                 .stdin = true,
                 .stdinOnce = true,
+                .tty = spec.tty,
                 .env = spec.env,
+                .envFrom = if (n_env_from > 0) env_from[0..n_env_from] else null,
                 .securityContext = .{ .allowPrivilegeEscalation = false, .capabilities = .{ .drop = .{"ALL"} } },
                 .resources = .{ .limits = .{ .cpu = spec.cpu, .memory = spec.memory } },
                 .volumeMounts = .{
@@ -144,6 +200,10 @@ pub fn overridesJsonAlloc(gpa: Allocator, spec: PodSpec) ![]u8 {
     };
     return std.json.Stringify.valueAlloc(gpa, doc, .{ .emit_null_optional_fields = false });
 }
+
+/// Optional: a pod starts (without those keys) when the secret does not exist. Referencing a
+/// secret by name needs no RBAC on the pod creator's side; the kubelet reads it.
+const EnvFrom = struct { secretRef: struct { name: []const u8, optional: bool = true } };
 
 /// "/work/repo/.factory/sandboxes/T1/workspace" under "/work" -> "repo/.factory/sandboxes/T1/workspace".
 fn workspaceSubPath(root: []const u8, path: []const u8) ?[]const u8 {
@@ -212,4 +272,48 @@ test "sandbox pod: per-profile home is a safe sibling of the shared one" {
     const shared = try overridesJsonAlloc(gpa, base);
     defer gpa.free(shared);
     try std.testing.expect(std.mem.indexOf(u8, shared, "\"subPath\":\"agent-home\"") != null);
+}
+
+test "sandbox pod: only agent pods get the optional credential secrets as envFrom" {
+    const gpa = std.testing.allocator;
+    var buf: [max_secret_name_len]u8 = undefined;
+    try std.testing.expectEqualStrings("kobo-agent-claude-impl", profileSecretName(&buf, "claude-impl").?);
+    try std.testing.expectEqualStrings("kobo-agent-claude-a-b", profileSecretName(&buf, "_Claude_A.b-").?);
+    try std.testing.expect(profileSecretName(&buf, "") == null);
+    try std.testing.expect(profileSecretName(&buf, "__") == null);
+    try std.testing.expect(profileSecretName(&buf, "x" ** (max_profile_id_len + 1)) == null);
+    var pod_buf: [63]u8 = undefined;
+    const login = loginPodName(&pod_buf, "x" ** max_profile_id_len).?;
+    try std.testing.expect(login.len <= 63 and std.mem.startsWith(u8, login, "kobo-login-"));
+    try std.testing.expect(!isOrphanPod(login, &.{}));
+
+    const base: PodSpec = .{ .name = "sbx-t", .namespace = "kobo", .image = "i", .pvc = "p", .pvc_root = "/work", .workspace = "/work/repo/ws", .argv = &.{"true"} };
+    const verify = try overridesJsonAlloc(gpa, base);
+    defer gpa.free(verify);
+    try std.testing.expect(std.mem.indexOf(u8, verify, "envFrom") == null);
+
+    var spec = base;
+    spec.secret_profile = "Codex_B";
+    const j = try overridesJsonAlloc(gpa, spec);
+    defer gpa.free(j);
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, j, .{});
+    defer parsed.deinit();
+    const c = parsed.value.object.get("spec").?.object.get("containers").?.array.items[0].object;
+    const from = c.get("envFrom").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), from.len);
+    try std.testing.expectEqualStrings(shared_secret_name, from[0].object.get("secretRef").?.object.get("name").?.string);
+    try std.testing.expectEqualStrings("kobo-agent-codex-b", from[1].object.get("secretRef").?.object.get("name").?.string);
+    try std.testing.expectEqual(true, from[1].object.get("secretRef").?.object.get("optional").?.bool);
+    try std.testing.expectEqual(false, c.get("tty").?.bool);
+
+    spec.secret_profile = "--";
+    const shared_only = try overridesJsonAlloc(gpa, spec);
+    defer gpa.free(shared_only);
+    try std.testing.expect(std.mem.indexOf(u8, shared_only, "\"kobo-agent-env\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shared_only, "\"name\":\"\"") == null);
+
+    spec.tty = true;
+    const argv = try kubectlArgvAlloc(gpa, spec, "{}");
+    defer gpa.free(argv);
+    try std.testing.expectEqualStrings("-it", argv[6]);
 }

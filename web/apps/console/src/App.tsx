@@ -351,7 +351,11 @@ export function App() {
                     onOpenTicket={openTicket}
                   />
                 ) : view === "gateway" ? (
-                  <GatewayView gateway={data?.gateway} usage={usage} />
+                  <GatewayView
+                    gateway={data?.gateway}
+                    connect={data?.agent_connect}
+                    usage={usage}
+                  />
                 ) : view === "incidents" ? (
                   <IncidentsView
                     incidents={incidents.filter(
