@@ -3,10 +3,11 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
+const ci_outage = @import("ci_outage.zig");
 
 /// 100% Sans-I/O founder notification policy. Each cycle the coordinator lists the conditions that
 /// deserve the founder's attention, each under a dedupe key: a pending human gate, all agents
-/// unavailable, a red main CI, a failed ticket, a ticket stuck in one stage for 6h. A key is
+/// unavailable, a red main CI, GitHub Actions not starting jobs, a failed ticket, a ticket stuck in one stage for 6h. A key is
 /// announced once, when it first appears, and forgotten when its condition clears, so a later
 /// recurrence is announced again. The sent keys persist in the state DB (`runtime/notify_io.zig`),
 /// so a restart does not re-send. Delivery (webhook / Telegram) lives in the runtime.
@@ -17,7 +18,7 @@ pub const failed_window_s: i64 = 7 * 24 * 3600;
 pub const max_notices_per_cycle: u32 = 10;
 pub const max_keys: u32 = 4096;
 
-pub const Kind = enum { gate_opened, agents_down, ci_red, ticket_failed, ticket_stuck };
+pub const Kind = enum { gate_opened, agents_down, ci_red, ci_outage, ticket_failed, ticket_stuck };
 
 /// When a non-terminal ticket was first seen in its current stage.
 pub const Mark = struct { ticket_id: []const u8, stage: model.Stage, since: i64 };
@@ -100,6 +101,13 @@ fn collect(arena: Allocator, l: *const ledger_mod.Ledger, old: State, facts: Fac
         try out.append(arena, .{ .key = k, .kind = .ci_red, .project_id = k["ci_red:".len..] });
     }
 
+    // One notice however many repos are hit: they share one GitHub bill.
+    for (l.incidents.items) |inc| {
+        if (inc.status == .resolved or !std.mem.eql(u8, inc.fingerprint, ci_outage.fingerprint)) continue;
+        try out.append(arena, .{ .key = "ci_outage", .kind = .ci_outage, .project_id = inc.project_id });
+        break;
+    }
+
     var prev_marks: std.StringHashMapUnmanaged(Mark) = .empty;
     for (old.marks) |m| try prev_marks.put(arena, m.ticket_id, m);
     var marks: std.ArrayList(Mark) = .empty;
@@ -109,8 +117,8 @@ fn collect(arena: Allocator, l: *const ledger_mod.Ledger, old: State, facts: Fac
         }
         if (!t.stage.isRunnable() or t.stage == .queued) continue;
         const pm = prev_marks.get(t.id);
-        // While no agent can work, nothing is "stuck": the clock restarts when they return.
-        const since = if (pm != null and pm.?.stage == t.stage and !facts.agents_down) pm.?.since else facts.now;
+        // While no agent can work, or GitHub starts no jobs, nothing is "stuck": the clock restarts after.
+        const since = if (pm != null and pm.?.stage == t.stage and !facts.agents_down and t.release_hold_until == 0) pm.?.since else facts.now;
         try marks.append(arena, .{ .ticket_id = t.id, .stage = t.stage, .since = since });
         if (facts.now - since < stuck_after_s) continue;
         try out.append(arena, .{ .key = try key(arena, "stuck:{s}:{s}", .{ t.id, @tagName(t.stage) }), .kind = .ticket_stuck, .ticket = t });
@@ -129,6 +137,7 @@ fn render(arena: Allocator, c: Candidate) !Notice {
         .gate_opened => try key(arena, "需要你拍板：{s}「{s}」\n类别：{s}\n{s}\n{s}#/inbox", .{ c.gate.?.ticket_id, ttl, @tagName(c.gate.?.category), clip(c.gate.?.prompt, detail_max), console_base }),
         .agents_down => try key(arena, "所有 implement agent 都不可用（额度或登录问题），工单暂停推进。\n{s}#/inbox", .{console_base}),
         .ci_red => try key(arena, "{s} 的 main 分支 CI 变红了。\n{s}#/inbox", .{ c.project_id, console_base }),
+        .ci_outage => try key(arena, "{s}（{s}）。\n处理好付款后，在 GitHub 上重跑失败的任务。恢复前不合并发布 PR，也不为它开工单。\n{s}#/ops", .{ ci_outage.headline, c.project_id, console_base }),
         .ticket_failed => try key(arena, "工单失败：{s}「{s}」\n{s}\n{s}#/issues/{s}", .{ tid, ttl, clip(c.ticket.?.last_error, detail_max), console_base, tid }),
         .ticket_stuck => try key(arena, "工单在 {s} 阶段卡住超过 6 小时：{s}「{s}」\n{s}#/issues/{s}", .{ @tagName(c.ticket.?.stage), tid, ttl, console_base, tid }),
     };
@@ -140,6 +149,7 @@ const titles = std.EnumArray(Kind, []const u8).init(.{
     .gate_opened = "Kobo: decision needed",
     .agents_down = "Kobo: agents down",
     .ci_red = "Kobo: main CI red",
+    .ci_outage = "Kobo: GitHub Actions down",
     .ticket_failed = "Kobo: ticket failed",
     .ticket_stuck = "Kobo: ticket stuck",
 });
@@ -236,6 +246,27 @@ test "notify: agents-down and CI-red fire on the transition only; an undelivered
     try std.testing.expectEqual(@as(usize, 0), red_again.notices.len);
     const green = try cycle(a, &l, red_again.next, .{ .now = 4, .ci_checked = checked }, false);
     try std.testing.expectEqual(@as(usize, 0), green.next.sent.len);
+}
+
+test "notify: a GitHub Actions outage in several repos is one notice, sent again only after it clears" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var l = ledger_mod.Ledger.init(std.testing.allocator);
+    defer l.deinit();
+    const base = try cycle(a, &l, null, .{ .now = 0 }, false);
+    try ci_outage.open(&l, "META", "u");
+    try ci_outage.open(&l, "SHOP", "u");
+    const down = try cycle(a, &l, base.next, .{ .now = 1 }, false);
+    try std.testing.expectEqual(@as(usize, 1), down.notices.len);
+    try std.testing.expect(std.mem.startsWith(u8, down.notices[0].text, "GitHub Actions 没有启动"));
+    try ci_outage.clear(&l, "META");
+    const still = try cycle(a, &l, down.next, .{ .now = 2 }, false);
+    try std.testing.expectEqual(@as(usize, 0), still.notices.len);
+    try ci_outage.clear(&l, "SHOP");
+    const up = try cycle(a, &l, still.next, .{ .now = 3 }, false);
+    try ci_outage.open(&l, "META", "u");
+    try std.testing.expectEqual(@as(usize, 1), (try cycle(a, &l, up.next, .{ .now = 4 }, false)).notices.len);
 }
 
 test "notify: failed tickets and tickets stuck 6h in one stage, with the agents-down clock pause" {

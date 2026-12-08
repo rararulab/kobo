@@ -8,6 +8,7 @@ const review = @import("review.zig");
 const research = @import("research.zig");
 const budget = @import("budget.zig");
 const delivery = @import("delivery.zig");
+const ci_outage = @import("ci_outage.zig");
 
 /// 100% Sans-I/O Blueprint Orchestration State Machine.
 /// ZERO `std.Io`, ZERO `std.fs`, ZERO `std.process`, ZERO file paths.
@@ -254,13 +255,7 @@ fn buildActionForStage(gpa: Allocator, t: *model.Ticket, p: *const model.Project
             const prompt = try research.buildPrompt(gpa, t, p);
             break :blk .{ .run_research = .{ .project_id = p.id, .ticket_id = t.id, .question = q, .hypothesis = "Agent investigation resolves blocker and yields a path forward", .prompt = prompt, .seq = seq } };
         },
-        .implementing => .{ .run_implement = .{
-            .project_id = p.id,
-            .ticket_id = t.id,
-            .title = t.title,
-            .prompt = try buildImplementPrompt(gpa, t, p),
-            .seq = seq,
-        } },
+        .implementing => .{ .run_implement = .{ .project_id = p.id, .ticket_id = t.id, .title = t.title, .prompt = try buildImplementPrompt(gpa, t, p), .seq = seq } },
         .verifying => .{ .run_verify = .{ .project_id = p.id, .ticket_id = t.id, .verify_cmd = p.verify_cmd, .seq = seq } },
         .reviewing => .{ .run_review = .{
             .project_id = p.id,
@@ -460,6 +455,8 @@ fn blockNoReleaseCommand(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Proj
 fn applyRelease(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, exit_code: i32, failure_summary: []const u8, log: []const u8) !TickResult {
     try delivery.recordPr(l, t, log);
     try delivery.recordIssueFromTitle(l, t, p.repo_slug);
+    if (exit_code == ci_outage.release_deferred_exit) return .{ .ticket_id = t.id, .previous_stage = .releasing, .new_stage = .releasing, .note = try ci_outage.deferRelease(l, t) };
+    t.release_hold_until = 0;
     const sha = if (t.candidate_sha.len > 0) t.candidate_sha else "HEAD";
     const dec = onRelease(passed, t.release_retries, p.blueprint.max_verify_retries);
     if (!passed) {
@@ -552,6 +549,8 @@ test "Release failures feed the CI log back to the implementer and trip a breake
         _ = try applyStepOutcome(&l, tid, .{ .verify = .{ .passed = true } });
         _ = try applyStepOutcome(&l, tid, .{ .review = .{ .passed = true } });
         _ = try applyStepOutcome(&l, tid, .{ .holdout = .{ .passed = true } });
+        // Checks GitHub never started spend no retry: the ticket stays in `releasing`.
+        for (0..3) |_| try std.testing.expectEqual(model.Stage.releasing, (try applyStepOutcome(&l, tid, .{ .release = .{ .passed = false, .exit_code = 75 } })).new_stage);
         _ = try applyStepOutcome(&l, tid, .{ .release = .{ .passed = false, .exit_code = 4, .failure_summary = "error: remote zig build check failed" } });
         if (i == 0) {
             try std.testing.expectEqual(model.Stage.implementing, l.findTicket(tid).?.stage);

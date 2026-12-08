@@ -6,7 +6,28 @@
 #
 # Usage:
 #   ./tools/pr_release.sh <ticket_id> [base_branch]
+# Exit 75: GitHub never started the failed checks (no Actions minutes, failed payment). Nothing was
+# verified and nothing merged; Kobo keeps the ticket in `releasing` and tries again later.
 set -eu
+
+# Run ids of the PR's failed or cancelled checks, one per line.
+failed_runs() {
+  gh pr checks "$1" --json bucket,link \
+    --jq '.[] | select(.bucket == "fail" or .bucket == "cancel") | .link | capture("/actions/runs/(?<id>[0-9]+)").id' 2>/dev/null | sort -u || true
+}
+
+# True when every run given was never started. Same rule as `classifyJobs` in src/engine/ci_outage.zig.
+never_started() {
+  [ "$#" -gt 0 ] || return 1
+  for run in "$@"; do
+    verdict="$(gh run view "$run" --json jobs --jq '
+      [.jobs[] | select(.conclusion != "skipped")] as $jobs
+      | [$jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure")] as $failed
+      | (if ($failed | length) > 0 then $failed else $jobs end) as $j
+      | ($j | length) > 0 and all($j[]; (.steps | length) == 0)' 2>/dev/null || true)"
+    [ "$verdict" = "true" ] || return 1
+  done
+}
 
 TICKET_ID="${1:-${KOBO_TICKET_ID:-}}"
 BASE_BRANCH="${2:-main}"
@@ -144,8 +165,23 @@ while [ "$i" -lt 12 ]; do
   i=$((i + 1))
 done
 
+# The same commit gets no new runs by itself: re-run the checks a previous try found never started.
+RUNS="$(failed_runs "${BRANCH}")"
+# shellcheck disable=SC2086 # one word per run id
+if never_started $RUNS; then
+  echo "[pr-release] Re-running checks GitHub never started..."
+  for run in $RUNS; do gh run rerun "$run" || true; done
+  sleep 10
+fi
+
 echo "[pr-release] Watching remote CI checks..."
 if ! gh pr checks "${BRANCH}" --watch --interval 15; then
+  RUNS="$(failed_runs "${BRANCH}")"
+  # shellcheck disable=SC2086
+  if never_started $RUNS; then
+    echo "[pr-release] GitHub Actions never started the checks of ${PR_URL}; cannot verify, not merging" >&2
+    exit 75
+  fi
   # Surface the failing job log last: kobo feeds the tail of this output back to the implementer.
   RUN_ID="$(gh run list --branch "${BRANCH}" --limit 1 --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)"
   if [ -n "$RUN_ID" ]; then

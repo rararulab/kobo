@@ -232,12 +232,12 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         if (argv.has("--ci-sync") or argv.has("--issue-sync")) _ = try venture_io.backfillRepoSlugs(ctx.store);
         if (argv.has("--ci-sync")) {
             _ = venture_io.pullVentures(ctx.store);
+            ci = try repo_sync_io.syncAllCi(ctx.store, cycle_arena.allocator(), home, argv.str("--repo"));
             const released = venture_io.mergeReleasePrs(ctx.store);
             if (released > 0) try ctx.out.print("  release: merged {d} release PR(s)\n", .{released});
             const pr = try venture_io.syncPromotions(ctx.store);
             if (pr.paper_moved + pr.gates_opened + pr.prs_opened + pr.failed > 0) try ctx.out.print("  promote: paper_moved={d} gates_opened={d} live_prs={d} failed={d}\n", .{ pr.paper_moved, pr.gates_opened, pr.prs_opened, pr.failed });
-            ci = try repo_sync_io.syncAllCi(ctx.store, cycle_arena.allocator(), home, argv.str("--repo"));
-            try ctx.out.print("  ci-sync: repos={d} repo_failures={d} checked={d} failures={d} incidents_opened={d} resolved={d} main_red={s}\n", .{ ci.repos, ci.repo_failures, ci.sum.runs_checked, ci.sum.failures_detected, ci.sum.incidents_opened, ci.sum.incidents_resolved, if (ci.sum.main_ci_red) "true" else "false" });
+            try ctx.out.print("  ci-sync: repos={d} repo_failures={d} checked={d} failures={d} incidents_opened={d} resolved={d} main_red={s} unverified={s}\n", .{ ci.repos, ci.repo_failures, ci.sum.runs_checked, ci.sum.failures_detected, ci.sum.incidents_opened, ci.sum.incidents_resolved, if (ci.sum.main_ci_red) "true" else "false", if (ci.sum.main_unverified) "true" else "false" });
         }
         if (argv.has("--issue-sync")) {
             const iss = try repo_sync_io.syncAllIssues(ctx.store, home, argv.str("--repo"), argv.strOr("--label", "kobo:auto"));
@@ -270,7 +270,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         }
         ctx.store.syncClock();
         try housekeeping.recordLoopCycle(&ctx.store.db, ctx.store.ledger.clock_unix); // `/metrics` loop age
-        if (argv.has("--self-upgrade") and !ci.sum.main_ci_red) {
+        if (argv.has("--self-upgrade") and !ci.sum.main_ci_red and !ci.sum.main_unverified) {
             const head = try runner.gitHeadSha(ctx.gpa, ctx.io, ".");
             defer ctx.gpa.free(head);
             var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state = &ctx.store.state, .state_dir = ctx.state_dir, .log = ctx.store.runs, .candidate_sha = head });

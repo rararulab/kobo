@@ -4,6 +4,7 @@ const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
 const ops = @import("ops.zig");
+const ci_outage = @import("ci_outage.zig");
 
 /// 100% Sans-I/O GitHub Actions CI Failure Decision & Ledger Sync Engine.
 /// ZERO `std.Io`, ZERO subprocesses (`gh` execution lives in `src/runtime/lifecycle.zig`).
@@ -11,7 +12,7 @@ pub const factory_branch_prefix = "factory/";
 pub const default_watch_branch = "main";
 pub const fallback_watch_branch = "master";
 pub const default_run_limit = "10";
-pub const gh_run_json_fields = "databaseId,workflowName,headSha,headBranch,conclusion,event,url";
+pub const gh_run_json_fields = "databaseId,workflowName,headSha,headBranch,conclusion,event,url,attempt,startedAt";
 
 pub const GhRun = struct {
     databaseId: u64 = 0,
@@ -21,6 +22,8 @@ pub const GhRun = struct {
     conclusion: []const u8 = "",
     event: []const u8 = "",
     url: []const u8 = "",
+    attempt: u32 = 1,
+    startedAt: []const u8 = "",
 };
 
 pub const CiDecision = struct {
@@ -35,6 +38,8 @@ pub const CiSyncSummary = struct {
     incidents_opened: u32 = 0,
     incidents_resolved: u32 = 0,
     main_ci_red: bool = false,
+    /// Actions are not starting jobs, or a failed run's jobs could not be read: main is neither red nor green.
+    main_unverified: bool = false,
 };
 
 pub fn isFactoryCandidateBranch(branch: []const u8) bool {
@@ -82,7 +87,49 @@ pub fn decideCiRunEvent(branch: []const u8, conclusion: []const u8, event: []con
     return decision;
 }
 
+/// What the jobs of this run and attempt showed, or null when they have not been read.
+pub fn classOf(known: []const ci_outage.ClassifiedRun, run: GhRun) ?ci_outage.RunClass {
+    for (known) |k| if (k.id == run.databaseId and k.attempt == run.attempt) return k.class;
+    return null;
+}
+
+/// Every failed run counts as a code failure.
 pub fn applyCiRunsJson(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: []const u8) !CiSyncSummary {
+    return applyRuns(l, project_id, raw_json, null);
+}
+
+/// A failed run counts as a code failure only if `classified` says its jobs ran. One GitHub never
+/// started is no verdict at all: no ticket, but an outage incident (`ci_outage.zig`).
+pub fn applyClassifiedRuns(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: []const u8, classified: []const ci_outage.ClassifiedRun) !CiSyncSummary {
+    return applyRuns(l, project_id, raw_json, classified);
+}
+
+/// The newest default-branch start whose jobs ran, and the newest whose jobs never started.
+/// Compared by start, not finish: a job already running when the outage begins still goes green.
+const Starts = struct {
+    ran: []const u8 = "",
+    dead: ?GhRun = null,
+
+    fn note(self: *Starts, run: GhRun, class: ci_outage.RunClass) void {
+        if (!isDefaultBranch(run.headBranch)) return;
+        switch (class) {
+            .executed => if (std.mem.order(u8, run.startedAt, self.ran) == .gt) {
+                self.ran = run.startedAt;
+            },
+            .never_started => if (self.dead == null or std.mem.order(u8, run.startedAt, self.dead.?.startedAt) == .gt) {
+                self.dead = run;
+            },
+        }
+    }
+
+    /// Runs of one push start together: if any of them never started, the outage has begun.
+    fn settle(self: Starts, l: *ledger_mod.Ledger, project_id: []const u8) !void {
+        if (self.dead) |d| if (std.mem.order(u8, d.startedAt, self.ran) != .lt) return ci_outage.open(l, project_id, d.url);
+        if (self.ran.len > 0) try ci_outage.clear(l, project_id);
+    }
+};
+
+fn applyRuns(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: []const u8, classified: ?[]const ci_outage.ClassifiedRun) !CiSyncSummary {
     limits.assert(project_id.len > 0);
     var parsed = std.json.parseFromSlice([]const GhRun, l.gpa, raw_json, .{ .ignore_unknown_fields = true }) catch return error.InvalidCiJson;
     defer parsed.deinit();
@@ -91,10 +138,15 @@ pub fn applyCiRunsJson(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: 
     defer freeStringSet(l.gpa, &seen_latest);
 
     var sum: CiSyncSummary = .{};
+    var starts: Starts = .{};
     for (parsed.value) |run| {
         sum.runs_checked += 1;
         if (isFactoryCandidateBranch(run.headBranch) or isPullRequestEvent(run.event)) continue;
         if (isNonVerdictConclusion(run.conclusion)) continue;
+        const dec = decideCiRunEvent(run.headBranch, run.conclusion, run.event);
+        const class = if (classified == null or !dec.should_alert) .executed else classOf(classified.?, run);
+        if (class) |c| starts.note(run, c);
+        if (class == .never_started) continue;
 
         const wf = if (run.workflowName.len > 0) run.workflowName else "default";
         if (try markLatestSeen(l.gpa, &seen_latest, wf, run.headBranch)) continue;
@@ -103,14 +155,19 @@ pub fn applyCiRunsJson(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: 
             continue;
         }
 
-        const dec = decideCiRunEvent(run.headBranch, run.conclusion, run.event);
         if (!dec.should_alert) continue;
+        if (class == null) { // jobs unreadable this cycle: decide next cycle
+            if (dec.blocks_self_upgrade) sum.main_unverified = true;
+            continue;
+        }
         sum.failures_detected += 1;
         if (dec.blocks_self_upgrade) sum.main_ci_red = true;
 
         const opened = try recordCiIncident(l, project_id, wf, run, dec.severity);
         if (opened) sum.incidents_opened += 1;
     }
+    try starts.settle(l, project_id);
+    if (ci_outage.findOpen(l, project_id) != null) sum.main_unverified = true;
     return sum;
 }
 
@@ -299,4 +356,43 @@ test "ci_watch ignores cancelled and skipped runs so active main failures are no
     try std.testing.expectEqual(@as(u32, 1), sum.failures_detected);
     try std.testing.expectEqual(@as(u32, 1), sum.incidents_opened);
     try std.testing.expectEqual(model.Severity.p0, l.incidents.items[0].severity);
+}
+
+test "runs GitHub never started open no ticket, one outage incident, and clear when jobs run again" {
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." });
+
+    // kobo main on 2026-12-08: the outage began while 4df7c08's runs were going.
+    const begins =
+        \\[{"databaseId":48061442702,"workflowName":"CI","headSha":"4df7c08","headBranch":"main","conclusion":"success","event":"push","attempt":1,"startedAt":"2026-12-08T12:36:51Z","url":"https://github.com/rararulab/kobo/actions/runs/48061442702"},
+        \\{"databaseId":48061442632,"workflowName":"Image","headSha":"4df7c08","headBranch":"main","conclusion":"failure","event":"push","attempt":1,"startedAt":"2026-12-08T12:36:51Z","url":"https://github.com/rararulab/kobo/actions/runs/48061442632"}]
+    ;
+    const dead = [_]ci_outage.ClassifiedRun{
+        .{ .id = 48061555890, .attempt = 1, .class = .never_started },
+        .{ .id = 48061442632, .attempt = 1, .class = .never_started },
+    };
+    const s1 = try applyClassifiedRuns(&l, "META", begins, &dead);
+    try std.testing.expect(s1.main_unverified and !s1.main_ci_red and s1.failures_detected == 0);
+    const release =
+        \\[{"databaseId":48061555890,"workflowName":"CI","headSha":"3b5a639","headBranch":"main","conclusion":"failure","event":"push","attempt":1,"startedAt":"2026-12-08T12:37:30Z","url":"https://github.com/rararulab/kobo/actions/runs/48061555890"},
+        \\{"databaseId":48061442702,"workflowName":"CI","headSha":"4df7c08","headBranch":"main","conclusion":"success","event":"push","attempt":1,"startedAt":"2026-12-08T12:36:51Z","url":"u"}]
+    ;
+    for (0..3) |_| _ = try applyClassifiedRuns(&l, "META", release, &dead);
+    try std.testing.expectEqual(@as(usize, 0), l.tickets.items.len);
+    try std.testing.expectEqual(@as(usize, 1), l.incidents.items.len);
+    try std.testing.expect(std.mem.startsWith(u8, l.incidents.items[0].summary, ci_outage.headline));
+
+    // Paid and re-run: the jobs ran and really failed. The outage clears and a fix ticket opens.
+    const rerun =
+        \\[{"databaseId":48061555890,"workflowName":"CI","headSha":"3b5a639","headBranch":"main","conclusion":"failure","event":"push","attempt":2,"startedAt":"2026-12-09T02:00:00Z","url":"u"}]
+    ;
+    const unread = try applyClassifiedRuns(&l, "META", rerun, &dead); // attempt 2's jobs not read yet
+    try std.testing.expect(unread.main_unverified and l.tickets.items.len == 0);
+    const real = [_]ci_outage.ClassifiedRun{.{ .id = 48061555890, .attempt = 2, .class = .executed }};
+    const s2 = try applyClassifiedRuns(&l, "META", rerun, &real);
+    try std.testing.expect(s2.main_ci_red and !s2.main_unverified and s2.incidents_opened == 1);
+    try std.testing.expectEqual(model.IncidentStatus.resolved, l.incidents.items[0].status);
+    try std.testing.expectEqual(@as(usize, 1), l.tickets.items.len);
 }

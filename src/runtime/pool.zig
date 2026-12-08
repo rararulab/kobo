@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const scheduler = @import("../engine/scheduler.zig");
 const budget = @import("../engine/budget.zig");
+const ci_outage = @import("../engine/ci_outage.zig");
 const store_mod = @import("store.zig");
 const driver = @import("driver.zig");
 const gateway_mod = @import("gateway.zig");
@@ -219,6 +220,7 @@ fn workerLoop(shared: *SharedPoolState, worker_id: usize) void {
                 },
             );
             if (!res.new_stage.isRunnable() or budget.capBlocksTicket(&shared.store.ledger, ticket_id)) break;
+            if (shared.store.ledger.findTicketConst(ticket_id)) |t| if (ci_outage.holdsTicket(&shared.store.ledger, t)) break;
         }
     }
 }

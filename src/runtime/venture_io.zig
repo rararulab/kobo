@@ -2,10 +2,13 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
+const model = @import("../core/model.zig");
+const ledger_mod = @import("../core/ledger.zig");
 const templates = @import("../engine/templates.zig");
 const venture_gitops = @import("../engine/venture_gitops.zig");
 const repo_sync = @import("../engine/repo_sync.zig");
 const promotion = @import("../engine/promotion.zig");
+const ci_outage = @import("../engine/ci_outage.zig");
 const store_mod = @import("store.zig");
 const bootstrap_io = @import("bootstrap_io.zig");
 
@@ -165,13 +168,15 @@ pub fn backfillRepoSlugs(store: *store_mod.Store) !u32 {
 /// Merges every open release-please PR of every project that keeps `auto_merge_releases` (Kobo
 /// itself included): releasing is part of autonomous iteration, not a human step. Safe because each
 /// repo's release.yml reruns its gates on the tag before publishing an image, so a bad release never
-/// deploys, and a release reaches only paper: live needs a `promote_live` gate. Returns PRs merged.
+/// deploys, and a release reaches only paper: live needs a `promote_live` gate. Skips a repo whose
+/// GitHub Actions are not starting jobs (call after the CI sync): its release would get no tag and
+/// no image. Returns PRs merged.
 pub fn mergeReleasePrs(store: *store_mod.Store) u32 {
     const gpa = store.gpa;
     const io = store.io;
     var merged: u32 = 0;
     for (store.ledger.projects.items) |p| {
-        if (!p.auto_merge_releases or !isGit(gpa, io, p.repo_path)) continue;
+        if (!mayMergeReleases(&store.ledger, p) or !isGit(gpa, io, p.repo_path)) continue;
         const res = std.process.run(gpa, io, .{
             .argv = &.{ "gh", "pr", "list", "--state", "open", "--label", "autorelease: pending", "--json", "number", "-q", ".[].number" },
             .cwd = .{ .path = p.repo_path },
@@ -188,6 +193,21 @@ pub fn mergeReleasePrs(store: *store_mod.Store) u32 {
         }
     }
     return merged;
+}
+
+fn mayMergeReleases(l: *ledger_mod.Ledger, p: model.Project) bool {
+    return p.auto_merge_releases and ci_outage.findOpen(l, p.id) == null;
+}
+
+test "release PRs wait while the repo's GitHub Actions start no jobs" {
+    var l = ledger_mod.Ledger.init(std.testing.allocator);
+    defer l.deinit();
+    const p = (try l.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." })).*;
+    try std.testing.expect(mayMergeReleases(&l, p));
+    try ci_outage.open(&l, "META", "u");
+    try std.testing.expect(!mayMergeReleases(&l, p));
+    try ci_outage.clear(&l, "META");
+    try std.testing.expect(mayMergeReleases(&l, p));
 }
 
 fn cloneOrPull(gpa: Allocator, io: Io, state_dir: []const u8, slug: []const u8, name: []const u8) ![]u8 {

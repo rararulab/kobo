@@ -5,6 +5,7 @@ const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
 const budget = @import("budget.zig");
 const plan_approval = @import("plan_approval.zig");
+const ci_outage = @import("ci_outage.zig");
 
 /// 100% Sans-I/O Scheduler Queue & Verify-Slot State Machine.
 /// ZERO threads, ZERO mutexes, ZERO `std.Io`.
@@ -77,6 +78,7 @@ pub const ScheduleQueue = struct {
         if (budget.capBlocksTicket(l, t.id)) return false;
         // A planned ticket waits for its `plan_approval` gate.
         if (plan_approval.blocksTicket(l, t)) return false;
+        if (ci_outage.holdsTicket(l, t)) return false;
         return depsSatisfied(l, t);
     }
 

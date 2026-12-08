@@ -6,6 +6,7 @@ const audit_mod = @import("../engine/audit.zig");
 const ci_watch = @import("../engine/ci_watch.zig");
 const store_mod = @import("store.zig");
 const github_io = @import("github_io.zig");
+const ci_jobs_io = @import("ci_jobs_io.zig");
 
 /// Imperative I/O Shell for Lifecycle Services:
 /// Nightly Audit, GitHub Actions CI Sync, A/B Binary Canary Self-Upgrade,
@@ -79,7 +80,13 @@ fn runNightlyAuditInternal(store: *store_mod.Store, publish_proposals: bool, rep
 pub fn syncGitHubCi(store: *store_mod.Store, project_id: []const u8, repo_slug: ?[]const u8, override_json: ?[]const u8) !ci_watch.CiSyncSummary {
     const raw_json = if (override_json) |raw| try store.gpa.dupe(u8, raw) else try fetchGhRuns(store.gpa, store.io, repo_slug);
     defer store.gpa.free(raw_json);
-    const sum = try ci_watch.applyCiRunsJson(&store.ledger, project_id, raw_json);
+    var arena: std.heap.ArenaAllocator = .init(store.gpa);
+    defer arena.deinit();
+    try store.syncCounters(); // workers open incidents too (`ci_outage.deferRelease`)
+    const sum = if (override_json != null)
+        try ci_watch.applyCiRunsJson(&store.ledger, project_id, raw_json)
+    else
+        try ci_watch.applyClassifiedRuns(&store.ledger, project_id, raw_json, try ci_jobs_io.classify(store, arena.allocator(), project_id, repo_slug, raw_json, ci_jobs_io.ghJobs));
     try store.save();
     return sum;
 }

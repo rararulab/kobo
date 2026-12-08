@@ -16,7 +16,8 @@ const github_io = @import("github_io.zig");
 pub const CiTotals = struct {
     repos: u32 = 0,
     repo_failures: u32 = 0,
-    /// Summed over all repos; `main_ci_red` is the home repo's only (it gates Kobo's self-upgrade).
+    /// Summed over all repos; `main_ci_red` and `main_unverified` are the home repo's only (they gate
+    /// Kobo's self-upgrade).
     sum: ci_watch.CiSyncSummary = .{},
     /// Projects whose main CI was read this cycle, and the red ones among them (arena-owned).
     checked: []const []const u8 = &.{},
@@ -41,6 +42,7 @@ pub fn syncAllCi(store: *store_mod.Store, arena: Allocator, home_project: []cons
         tot.sum.incidents_opened += s.incidents_opened;
         tot.sum.incidents_resolved += s.incidents_resolved;
         if (i == 0) tot.sum.main_ci_red = s.main_ci_red;
+        if (i == 0) tot.sum.main_unverified = s.main_unverified;
         const pid = try arena.dupe(u8, t.project_id);
         try checked.append(arena, pid);
         if (s.main_ci_red) try red.append(arena, pid);

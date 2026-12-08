@@ -155,6 +155,8 @@ pub const Ticket = struct {
     priority: u8 = 2,
     verify_retries: u32 = 0,
     release_retries: u32 = 0,
+    /// Set while the release waits for GitHub Actions to start jobs again (`engine/ci_outage.zig`).
+    release_hold_until: i64 = 0,
     research_rounds: u32 = 0,
     budget_cents: u64 = 500,
     spent_cents: u64 = 0,
