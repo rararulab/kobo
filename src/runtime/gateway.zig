@@ -3,6 +3,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const runner = @import("runner.zig");
+const RunLog = @import("run_log.zig").RunLog;
 const agent_health = @import("../engine/agent_health.zig");
 const sandbox_mod = @import("sandbox.zig");
 const agent_cli = @import("agent_cli.zig");
@@ -44,7 +45,8 @@ pub const UsageRecord = struct {
     passed: bool,
     rate_limited: bool,
     duration_ms: i64,
-    receipt_path: []const u8,
+    /// "run:<run_id>": the attempt's row in the `runs` table.
+    run_ref: []const u8,
     /// Billed cost of this attempt; 0 when the CLI does not report one.
     cost_cents: u64 = 0,
 };
@@ -185,12 +187,13 @@ pub const Gateway = struct {
         return null;
     }
 
-    pub fn dispatch(self: *Gateway, group_name: []const u8, cwd: []const u8, prompt: []const u8, base_run_id: []const u8) !DispatchResult {
-        return self.dispatchWithSandbox(group_name, cwd, prompt, base_run_id, null, .{ .backend = .none });
+    pub fn dispatch(self: *Gateway, log: *RunLog, group_name: []const u8, cwd: []const u8, prompt: []const u8, base_run_id: []const u8) !DispatchResult {
+        return self.dispatchWithSandbox(log, group_name, cwd, prompt, base_run_id, null, .{ .backend = .none });
     }
 
     pub fn dispatchWithSandbox(
         self: *Gateway,
+        log: *RunLog,
         group_name: []const u8,
         cwd: []const u8,
         prompt: []const u8,
@@ -224,7 +227,7 @@ pub const Gateway = struct {
             defer self.gpa.free(run_id);
 
             const resume_session = try agent_cli.canResume(self.gpa, self.io, sb_handle, grp.name, prof);
-            var outcome = try self.invokeProfile(prof, resume_session, cwd, prompt, run_id, sb_handle, sb_policy);
+            var outcome = try self.invokeProfile(log, prof, resume_session, cwd, prompt, run_id, sb_handle, sb_policy);
             try self.recordUsage(grp.name, prof, run_id, attempts, outcome);
             if (outcome.cost_cents) |c| spent = (spent orelse 0) + c;
             outcome.cost_cents = spent;
@@ -273,7 +276,7 @@ pub const Gateway = struct {
             .passed = outcome.passed,
             .rate_limited = containsAny(outcome.stdout, outcome.stderr, &rate_limit_markers),
             .duration_ms = outcome.duration_ms,
-            .receipt_path = outcome.receipt_path,
+            .run_ref = outcome.run_ref,
             .cost_cents = outcome.cost_cents orelse 0,
         });
     }
@@ -360,6 +363,7 @@ pub const Gateway = struct {
 
     fn invokeProfile(
         self: *const Gateway,
+        log: *RunLog,
         prof: *const AgentProfile,
         resume_session: bool,
         cwd: []const u8,
@@ -381,9 +385,9 @@ pub const Gateway = struct {
         const envs: []const runner.EnvKV = if (prof.account_dir.len > 0 and adapter.account_env_key.len > 0) &env_buf else &.{};
 
         var outcome = if (sb_handle) |h|
-            try sandbox_mod.execInSandbox(self.gpa, self.io, h, sb_policy, argv.items, self.state_dir, run_id, prompt, envs)
+            try sandbox_mod.execInSandbox(self.gpa, self.io, h, sb_policy, argv.items, log, run_id, prompt, envs)
         else
-            try runner.runArgv(self.gpa, self.io, argv.items, cwd, self.state_dir, run_id, prompt, envs);
+            try runner.runArgv(self.gpa, self.io, argv.items, cwd, log, run_id, prompt, envs);
         if (adapter.cost_envelope) try unwrapCostEnvelope(self.gpa, &outcome);
         return outcome;
     }
@@ -404,7 +408,7 @@ pub const Gateway = struct {
 };
 
 /// Replaces an envelope's stdout with its final text (what prompts/parsers expect) and records
-/// the cost. Raw output stays in the receipt the runner already wrote.
+/// the cost. The run log keeps the raw output.
 fn unwrapCostEnvelope(gpa: Allocator, outcome: *runner.RunOutcome) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -433,6 +437,8 @@ test "gateway failover skips rate-limited primary, places cooldown, and succeeds
 
     var gw = try Gateway.init(gpa, io, tmp_dir);
     defer gw.deinit();
+    var store = try @import("store.zig").Store.init(gpa, io, tmp_dir);
+    defer store.deinit();
 
     const a = gw.arena.allocator();
     gw.profiles.clearRetainingCapacity();
@@ -444,13 +450,13 @@ test "gateway failover skips rate-limited primary, places cooldown, and succeeds
     try gw.addGroup("implement", &.{ "primary-429", "backup-ok" });
     try gw.save();
 
-    var res1 = try gw.dispatch("implement", ".", "fix bug", "gw-test-1");
+    var res1 = try gw.dispatch(store.runs, "implement", ".", "fix bug", "gw-test-1");
     defer res1.deinit(gpa);
     try std.testing.expect(res1.outcome.passed);
     try std.testing.expectEqualStrings("backup-ok", res1.selected_profile_id);
     try std.testing.expectEqual(@as(u32, 1), res1.failovers);
 
-    var res2 = try gw.dispatch("implement", ".", "fix bug 2", "gw-test-2");
+    var res2 = try gw.dispatch(store.runs, "implement", ".", "fix bug 2", "gw-test-2");
     defer res2.deinit(gpa);
     try std.testing.expectEqual(@as(u32, 0), res2.failovers);
 }
@@ -471,6 +477,8 @@ test "gateway reads claude's billed cost, sums it over failovers, and hands on t
 
     var gw = try Gateway.init(gpa, io, tmp_dir);
     defer gw.deinit();
+    var store = try @import("store.zig").Store.init(gpa, io, tmp_dir);
+    defer store.deinit();
     const a = gw.arena.allocator();
     gw.profiles.clearRetainingCapacity();
     try gw.profiles.appendSlice(gpa, &.{
@@ -480,7 +488,7 @@ test "gateway reads claude's billed cost, sums it over failovers, and hands on t
     gw.groups.clearRetainingCapacity();
     try gw.addGroup("implement", &.{ "claude-a", "claude-b" });
 
-    var res = try gw.dispatch("implement", ".", script, "gw-cost-1");
+    var res = try gw.dispatch(store.runs, "implement", ".", script, "gw-cost-1");
     defer res.deinit(gpa);
     try std.testing.expect(res.outcome.passed);
     try std.testing.expectEqualStrings("final text", res.outcome.stdout);
@@ -497,6 +505,8 @@ test "gateway refuses to dispatch while every agent is unavailable and reports w
 
     var gw = try Gateway.init(gpa, io, tmp_dir);
     defer gw.deinit();
+    var store = try @import("store.zig").Store.init(gpa, io, tmp_dir);
+    defer store.deinit();
     const a = gw.arena.allocator();
     gw.profiles.clearRetainingCapacity();
     try gw.profiles.appendSlice(gpa, &.{
@@ -510,8 +520,8 @@ test "gateway refuses to dispatch while every agent is unavailable and reports w
     defer gpa.free(none);
     try std.testing.expectEqual(@as(usize, 0), none.len);
 
-    try std.testing.expectError(error.AllAgentsUnavailable, gw.dispatch("implement", ".", "fix", "gw-unavail-1"));
-    try std.testing.expectError(error.AllAgentsUnavailable, gw.dispatch("implement", ".", "fix", "gw-unavail-2"));
+    try std.testing.expectError(error.AllAgentsUnavailable, gw.dispatch(store.runs, "implement", ".", "fix", "gw-unavail-1"));
+    try std.testing.expectError(error.AllAgentsUnavailable, gw.dispatch(store.runs, "implement", ".", "fix", "gw-unavail-2"));
 
     const why = try gw.unavailableSummaryAlloc(gpa, "implement");
     defer gpa.free(why);
@@ -529,6 +539,8 @@ test "gateway shares quota/auth health across profiles on the same account" {
 
     var gw = try Gateway.init(gpa, io, tmp_dir);
     defer gw.deinit();
+    var store = try @import("store.zig").Store.init(gpa, io, tmp_dir);
+    defer store.deinit();
     const a = gw.arena.allocator();
     const quota_cmd = try a.dupe(u8, "echo 'Individual quota reached. Resets in 2h' >&2; exit 3");
     gw.profiles.clearRetainingCapacity();
@@ -540,7 +552,7 @@ test "gateway shares quota/auth health across profiles on the same account" {
     gw.groups.clearRetainingCapacity();
     try gw.addGroup("implement", &.{ "acct1-impl", "acct1-plan", "acct2-impl" });
 
-    var res = try gw.dispatch("implement", ".", "fix", "gw-acct-1");
+    var res = try gw.dispatch(store.runs, "implement", ".", "fix", "gw-acct-1");
     defer res.deinit(gpa);
     // acct1-plan is skipped (its account already hit quota), so the pool fails over straight to acct2.
     try std.testing.expectEqualStrings("acct2-impl", res.selected_profile_id);

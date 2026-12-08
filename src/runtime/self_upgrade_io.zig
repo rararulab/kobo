@@ -12,6 +12,7 @@ const runner = @import("runner.zig");
 pub const UpgradeOptions = struct {
     repo_path: []const u8 = ".",
     state_dir: []const u8 = ".factory",
+    log: *@import("run_log.zig").RunLog,
     build_cmd: []const u8 = "zig build",
     built_binary_rel: []const u8 = "zig-out/bin/kobo",
     canary_cmd: []const u8 = "./holdout/verify.sh",
@@ -173,7 +174,7 @@ fn promoteBinaryAtomic(
 }
 
 fn stageCandidateBinary(gpa: Allocator, io: Io, opts: UpgradeOptions, next_path: []const u8) !bool {
-    var build_out = try runner.runShell(gpa, io, opts.repo_path, opts.build_cmd, opts.state_dir, "self-upgrade-build");
+    var build_out = try runner.runShell(gpa, io, opts.repo_path, opts.build_cmd, opts.log, "self-upgrade-build");
     defer build_out.deinit(gpa);
     const built_bin = try resolveAbsPath(gpa, io, opts.repo_path, opts.built_binary_rel);
     defer gpa.free(built_bin);
@@ -185,7 +186,7 @@ fn runCanaryCheck(gpa: Allocator, io: Io, opts: UpgradeOptions, next_path: []con
         .{ .key = "FACTORY_BIN", .value = next_path },
         .{ .key = "KOBO_BIN", .value = next_path },
     };
-    var canary = try runner.runArgv(gpa, io, &.{ "/bin/sh", "-c", opts.canary_cmd }, opts.repo_path, opts.state_dir, "self-upgrade-canary", opts.canary_cmd, &env);
+    var canary = try runner.runArgv(gpa, io, &.{ "/bin/sh", "-c", opts.canary_cmd }, opts.repo_path, opts.log, "self-upgrade-canary", opts.canary_cmd, &env);
     defer canary.deinit(gpa);
     return canary.passed;
 }
@@ -279,10 +280,13 @@ test "self_upgrade_io promotes canary, preserves kobo.prev, rolls back on failur
     try Io.Dir.cwd().createDirPath(io, repo_dir);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = bin_dir ++ "/kobo.live", .data = "#!/bin/sh\necho v1\n" });
     try saveUpgradeState(gpa, io, state_dir, .{ .last_good_sha = "sha-v1" });
+    var store = try @import("store.zig").Store.init(gpa, io, state_dir);
+    defer store.deinit();
 
     var promoted = try runSelfUpgrade(gpa, io, .{
         .repo_path = repo_dir,
         .state_dir = state_dir,
+        .log = store.runs,
         .build_cmd = "printf '#!/bin/sh\\necho v2\\n' > candidate.bin",
         .built_binary_rel = "candidate.bin",
         .canary_cmd = "true",
@@ -303,6 +307,7 @@ test "self_upgrade_io promotes canary, preserves kobo.prev, rolls back on failur
     var failed = try runSelfUpgrade(gpa, io, .{
         .repo_path = repo_dir,
         .state_dir = state_dir,
+        .log = store.runs,
         .build_cmd = "printf '#!/bin/sh\\necho v3\\n' > candidate.bin",
         .built_binary_rel = "candidate.bin",
         .canary_cmd = "false",
@@ -325,6 +330,7 @@ test "self_upgrade_io promotes canary, preserves kobo.prev, rolls back on failur
     var same = try runSelfUpgrade(gpa, io, .{
         .repo_path = repo_dir,
         .state_dir = state_dir,
+        .log = store.runs,
         .build_cmd = "false",
         .built_binary_rel = "candidate.bin",
         .canary_cmd = "false",

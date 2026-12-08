@@ -4,6 +4,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const k8s_sandbox = @import("../engine/k8s_sandbox.zig");
 const runner = @import("runner.zig");
+const RunLog = @import("run_log.zig").RunLog;
 const model = @import("../core/model.zig");
 const remote = @import("remote.zig");
 
@@ -71,7 +72,7 @@ pub const ExecRequest = struct {
     handle: *const SandboxHandle,
     policy: SandboxPolicy,
     argv: []const []const u8,
-    state_dir: []const u8,
+    log: *RunLog,
     run_id: []const u8,
     summary_cmd: []const u8,
     extra_env: []const runner.EnvKV,
@@ -185,7 +186,7 @@ pub fn execInSandbox(
     handle: *const SandboxHandle,
     policy: SandboxPolicy,
     argv: []const []const u8,
-    state_dir: []const u8,
+    log: *RunLog,
     run_id: []const u8,
     summary_cmd: []const u8,
     extra_env: []const runner.EnvKV,
@@ -195,7 +196,7 @@ pub fn execInSandbox(
         .handle = handle,
         .policy = policy,
         .argv = argv,
-        .state_dir = state_dir,
+        .log = log,
         .run_id = run_id,
         .summary_cmd = summary_cmd,
         .extra_env = extra_env,
@@ -232,7 +233,7 @@ fn execDocker(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
     }
     try docker_argv.append(gpa, req.policy.docker_image);
     try docker_argv.appendSlice(gpa, req.argv);
-    return runner.runArgv(gpa, io, docker_argv.items, req.handle.workspace_dir, req.state_dir, req.run_id, req.summary_cmd, &.{});
+    return runner.runArgv(gpa, io, docker_argv.items, req.handle.workspace_dir, req.log, req.run_id, req.summary_cmd, &.{});
 }
 
 fn execSeatbelt(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
@@ -243,7 +244,7 @@ fn execSeatbelt(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
     defer sb_argv.deinit(gpa);
     try sb_argv.appendSlice(gpa, &.{ "/usr/bin/sandbox-exec", "-p", profile });
     try sb_argv.appendSlice(gpa, req.argv);
-    return runner.runArgv(gpa, io, sb_argv.items, req.handle.workspace_dir, req.state_dir, req.run_id, req.summary_cmd, req.extra_env);
+    return runner.runArgv(gpa, io, sb_argv.items, req.handle.workspace_dir, req.log, req.run_id, req.summary_cmd, req.extra_env);
 }
 
 /// One pod per run, attached: output and exit code come back through `kubectl run --rm -i`. The
@@ -273,7 +274,7 @@ fn execK8s(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
     defer gpa.free(overrides);
     const argv = try k8s_sandbox.kubectlArgvAlloc(gpa, spec, overrides);
     defer gpa.free(argv);
-    return runner.runArgv(gpa, io, argv, req.handle.workspace_dir, req.state_dir, req.run_id, req.summary_cmd, &.{});
+    return runner.runArgv(gpa, io, argv, req.handle.workspace_dir, req.log, req.run_id, req.summary_cmd, &.{});
 }
 
 fn execSsh(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
@@ -293,7 +294,7 @@ fn execSsh(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
         io,
         &.{ "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", req.policy.ssh_host, remote_cmd },
         req.handle.workspace_dir,
-        req.state_dir,
+        req.log,
         req.run_id,
         req.summary_cmd,
         req.extra_env,
@@ -301,7 +302,7 @@ fn execSsh(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
 }
 
 fn execDirect(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
-    return runner.runArgv(gpa, io, req.argv, req.handle.workspace_dir, req.state_dir, req.run_id, req.summary_cmd, req.extra_env);
+    return runner.runArgv(gpa, io, req.argv, req.handle.workspace_dir, req.log, req.run_id, req.summary_cmd, req.extra_env);
 }
 
 pub fn fetchVerifiedCommitToHost(gpa: Allocator, io: Io, host_repo_path: []const u8, handle: *const SandboxHandle) ![]u8 {
@@ -371,11 +372,13 @@ test "sandbox driver isolates workspace" {
     defer gpa.free(init_res.stderr);
 
     const policy: SandboxPolicy = .{ .backend = .auto, .allow_network = false };
+    var store = try @import("store.zig").Store.init(gpa, io, state_dir);
+    defer store.deinit();
     var handle = try provision(gpa, io, repo_dir, state_dir, "SBX-T1", policy);
     defer handle.deinit(gpa);
     try std.testing.expect(handle.isolated_clone);
 
-    var ok_run = try execInSandbox(gpa, io, &handle, policy, &.{ "/bin/sh", "-c", "echo inside-ok > app.txt" }, state_dir, "sbx-ok", "write inside", &.{});
+    var ok_run = try execInSandbox(gpa, io, &handle, policy, &.{ "/bin/sh", "-c", "echo inside-ok > app.txt" }, store.runs, "sbx-ok", "write inside", &.{});
     defer ok_run.deinit(gpa);
     try std.testing.expect(ok_run.passed);
 
@@ -384,7 +387,7 @@ test "sandbox driver isolates workspace" {
         defer gpa.free(cwd_abs);
         const attack_cmd = try std.fmt.allocPrint(gpa, "echo pwned > '{s}/{s}'", .{ cwd_abs, host_sentinel });
         defer gpa.free(attack_cmd);
-        var blocked = try execInSandbox(gpa, io, &handle, policy, &.{ "/bin/sh", "-c", attack_cmd }, state_dir, "sbx-attack", "host write", &.{});
+        var blocked = try execInSandbox(gpa, io, &handle, policy, &.{ "/bin/sh", "-c", attack_cmd }, store.runs, "sbx-attack", "host write", &.{});
         defer blocked.deinit(gpa);
         try std.testing.expect(!blocked.passed);
     }

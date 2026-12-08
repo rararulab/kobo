@@ -107,6 +107,7 @@ pub fn executeWithEnv(gpa: Allocator, io: Io, raw_args: []const []const u8, env:
     var store = try store_mod.Store.initWith(gpa, io, state_dir, if (env) |m| m.get("KOBO_DATABASE_URL") else null);
     defer store.deinit();
     if (env) |m| store.node_name = m.get("KOBO_NODE_NAME") orelse store.node_name;
+    store.runs.node = store.node_name;
 
     var ctx: Context = .{ .gpa = gpa, .io = io, .state_dir = state_dir, .store = &store, .env = env, .out = out };
     try handler(&ctx, args_mod.ArgView.init(argv[1..]));
@@ -245,7 +246,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         if (argv.has("--self-upgrade") and !main_ci_red) {
             const head = try runner.gitHeadSha(ctx.gpa, ctx.io, ".");
             defer ctx.gpa.free(head);
-            var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir, .candidate_sha = head });
+            var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir, .log = ctx.store.runs, .candidate_sha = head });
             defer up.deinit(ctx.gpa);
             try ctx.out.print("  self-upgrade: promoted={s} rolled_back={s} frozen={s} ({s})\n", .{ if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", up.note });
             if (up.frozen) break;
@@ -272,7 +273,7 @@ fn cmdSelfUpgrade(ctx: *Context, argv: args_mod.ArgView) !void {
         return ctx.out.writeAll("Unfroze Kobo self-evolution state (consecutive_failures reset to 0).\n");
     }
     if (argv.has("--run")) {
-        var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir, .canary_cmd = argv.strOr("--canary-cmd", "./holdout/verify.sh") });
+        var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir, .log = ctx.store.runs, .canary_cmd = argv.strOr("--canary-cmd", "./holdout/verify.sh") });
         defer up.deinit(ctx.gpa);
         return ctx.out.print("Self-upgrade: promoted={s} rolled_back={s} frozen={s}\n  live: {s}\n  prev: {s}\n  note: {s}\n", .{
             if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", up.live_binary_path, up.prev_binary_path, up.note,
@@ -406,13 +407,13 @@ fn cmdRemote(ctx: *Context, argv: args_mod.ArgView) !void {
     }
     if (argv.items.len >= 2 and std.mem.eql(u8, argv.items[0], "bootstrap")) {
         const flags = args_mod.ArgView.init(argv.items[2..]);
-        var out = try remote_mod.bootstrapRemote(ctx.gpa, ctx.io, argv.items[1], flags.strOr("--repo-url", "https://github.com/rararulab/kobo.git"), flags.strOr("--dir", "~/code/rararulab/kobo"), ctx.state_dir);
+        var out = try remote_mod.bootstrapRemote(ctx.gpa, ctx.io, argv.items[1], flags.strOr("--repo-url", "https://github.com/rararulab/kobo.git"), flags.strOr("--dir", "~/code/rararulab/kobo"), ctx.store.runs);
         defer out.deinit(ctx.gpa);
         return ctx.out.print("Remote bootstrap ({s}): passed={s} exit={d}\n{s}{s}\n", .{ argv.items[1], if (out.passed) "true" else "false", out.exit_code, out.stdout, out.stderr });
     }
     if (argv.items.len >= 3 and std.mem.eql(u8, argv.items[0], "exec")) {
         const flags = args_mod.ArgView.init(argv.items[3..]);
-        var out = try remote_mod.execRemote(ctx.gpa, ctx.io, argv.items[1], flags.str("--dir"), argv.items[2], ctx.state_dir, "remote-exec");
+        var out = try remote_mod.execRemote(ctx.gpa, ctx.io, argv.items[1], flags.str("--dir"), argv.items[2], ctx.store.runs, "remote-exec");
         defer out.deinit(ctx.gpa);
         return ctx.out.print("Remote exec ({s}): passed={s} exit={d}\n{s}{s}\n", .{ argv.items[1], if (out.passed) "true" else "false", out.exit_code, out.stdout, out.stderr });
     }
@@ -504,7 +505,7 @@ fn cmdGateway(ctx: *Context, argv: args_mod.ArgView) !void {
         const flags = args_mod.ArgView.init(argv.items[3..]);
         const run_id = try std.fmt.allocPrint(ctx.gpa, "gw-cli-{d}", .{ctx.store.ledger.next_seq});
         defer ctx.gpa.free(run_id);
-        var res = try gw.dispatch(argv.items[1], flags.strOr("--cwd", "."), argv.items[2], run_id);
+        var res = try gw.dispatch(ctx.store.runs, argv.items[1], flags.strOr("--cwd", "."), argv.items[2], run_id);
         defer res.deinit(ctx.gpa);
         return ctx.out.print("Dispatched group={s} winner={s} passed={s}\n{s}\n", .{ res.group, res.selected_profile_id, if (res.outcome.passed) "true" else "false", res.outcome.stdout });
     }

@@ -38,7 +38,7 @@ pub fn renderAdr(
     poc_passed: bool,
     exit_code: i32,
     duration_ms: i64,
-    receipt_path: []const u8,
+    run_ref: []const u8,
 ) !RenderedAdr {
     const decision = if (poc_passed)
         try std.fmt.allocPrint(gpa, "PoC verified ({d}ms): adopt hypothesis and resume implementation", .{duration_ms})
@@ -52,7 +52,7 @@ pub fn renderAdr(
         \\- **Project**: {s}
         \\- **Ticket**: {s}
         \\- **PoC Status**: {s} (exit={d}, duration={d}ms)
-        \\- **Run Receipt**: `{s}`
+        \\- **Run**: `{s}`
         \\
         \\## Question
         \\{s}
@@ -63,7 +63,7 @@ pub fn renderAdr(
         \\## Decision
         \\{s}
         \\
-    , .{ adr_num, req.ticket_id, req.project_id, req.ticket_id, if (poc_passed) "PASSED" else "FAILED", exit_code, duration_ms, receipt_path, req.question, req.hypothesis, decision });
+    , .{ adr_num, req.ticket_id, req.project_id, req.ticket_id, if (poc_passed) "PASSED" else "FAILED", exit_code, duration_ms, run_ref, req.question, req.hypothesis, decision });
     return .{ .decision = decision, .markdown = markdown };
 }
 

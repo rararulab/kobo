@@ -13,6 +13,7 @@ const worktree_mod = @import("worktree.zig");
 const sandbox_mod = @import("sandbox.zig");
 const gateway_mod = @import("gateway.zig");
 const holdout_io = @import("holdout_io.zig");
+const RunLog = @import("run_log.zig").RunLog;
 
 /// Imperative Runtime Driver: executes `StepAction`s emitted by Sans-I/O `src/engine/`
 /// inside sandboxes/worktrees/gateways and feeds `StepOutcome` back into `src/engine/`.
@@ -35,13 +36,14 @@ pub const StepHooks = struct {
 pub const IntakeResult = struct {
     project_id: []const u8,
     winner_profile: []const u8,
-    receipt_path: []u8,
+    /// The planner's run ("run:<id>"), or "inline" for a deterministic override.
+    run_ref: []u8,
     rationale: []u8,
     holdouts_locked: u32 = 0,
     created_ticket_ids: std.ArrayList([]const u8),
 
     pub fn deinit(self: *IntakeResult, gpa: Allocator) void {
-        gpa.free(self.receipt_path);
+        gpa.free(self.run_ref);
         gpa.free(self.rationale);
         self.created_ticket_ids.deinit(gpa);
     }
@@ -75,17 +77,18 @@ const ExecEnv = struct {
     worktree: ?worktree_mod.WorktreeHandle = null,
     sandbox: ?sandbox_mod.SandboxHandle = null,
     cwd: []const u8,
+    log: *RunLog,
 
-    fn prepare(gpa: Allocator, io: Io, repo_path: []const u8, state_dir: []const u8, ticket_id: []const u8, hooks: StepHooks) !ExecEnv {
+    fn prepare(gpa: Allocator, io: Io, log: *RunLog, repo_path: []const u8, state_dir: []const u8, ticket_id: []const u8, hooks: StepHooks) !ExecEnv {
         if (hooks.sandbox_policy.backend != .none) {
             const sb = try sandbox_mod.provision(gpa, io, repo_path, state_dir, ticket_id, hooks.sandbox_policy);
-            return .{ .sandbox = sb, .cwd = sb.workspace_dir };
+            return .{ .sandbox = sb, .cwd = sb.workspace_dir, .log = log };
         }
         if (hooks.use_worktree) {
             const wt = try worktree_mod.ensureWorktree(gpa, io, repo_path, state_dir, ticket_id);
-            return .{ .worktree = wt, .cwd = wt.path };
+            return .{ .worktree = wt, .cwd = wt.path, .log = log };
         }
-        return .{ .cwd = repo_path };
+        return .{ .cwd = repo_path, .log = log };
     }
 
     fn deinit(self: *ExecEnv, gpa: Allocator) void {
@@ -93,11 +96,11 @@ const ExecEnv = struct {
         if (self.sandbox) |*s| s.deinit(gpa);
     }
 
-    fn runShell(self: *const ExecEnv, gpa: Allocator, io: Io, hooks: StepHooks, cmd: []const u8, state_dir: []const u8, run_id: []const u8) !runner.RunOutcome {
+    fn runShell(self: *const ExecEnv, gpa: Allocator, io: Io, hooks: StepHooks, cmd: []const u8, run_id: []const u8) !runner.RunOutcome {
         if (self.sandbox) |*sb| {
-            return sandbox_mod.execInSandbox(gpa, io, sb, hooks.sandbox_policy, &.{ "/bin/sh", "-c", cmd }, state_dir, run_id, cmd, &.{});
+            return sandbox_mod.execInSandbox(gpa, io, sb, hooks.sandbox_policy, &.{ "/bin/sh", "-c", cmd }, self.log, run_id, cmd, &.{});
         }
-        return runner.runShell(gpa, io, self.cwd, cmd, state_dir, run_id);
+        return runner.runShell(gpa, io, self.cwd, cmd, self.log, run_id);
     }
 };
 
@@ -164,7 +167,7 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
         var impl_hooks = hooks;
         impl_hooks.sandbox_policy.hidden_read_dir = hidden_dir;
 
-        var env = try ExecEnv.prepare(store.gpa, store.io, repo_path, state_dir, tid, impl_hooks);
+        var env = try ExecEnv.prepare(store.gpa, store.io, store.runs, repo_path, state_dir, tid, impl_hooks);
         defer env.deinit(store.gpa);
         outcome = try dispatchOrShell(store.gpa, store.io, &env, impl_hooks, impl_hooks.implement_cmd, "implement", prompt, state_dir, run_id);
         errdefer outcome.deinit(store.gpa);
@@ -182,7 +185,7 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
         .passed = outcome.passed,
         .candidate_sha = sha,
         .exit_code = outcome.exit_code,
-        .receipt_path = outcome.receipt_path,
+        .run_ref = outcome.run_ref,
         .cost_cents = outcome.cost_cents orelse hooks.step_cost_cents,
     } });
 
@@ -230,16 +233,16 @@ fn execVerifyStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []c
         defer unlock.exit();
         const vlock = ScopedLock.enter(hooks.verify_mutex, store.io);
         defer vlock.exit();
-        var env = try ExecEnv.prepare(store.gpa, store.io, repo_path, state_dir, tid, hooks);
+        var env = try ExecEnv.prepare(store.gpa, store.io, store.runs, repo_path, state_dir, tid, hooks);
         defer env.deinit(store.gpa);
-        break :blk try env.runShell(store.gpa, store.io, hooks, verify_cmd, state_dir, run_id);
+        break :blk try env.runShell(store.gpa, store.io, hooks, verify_cmd, run_id);
     };
     defer outcome.deinit(store.gpa);
 
     const res = try applyAndSave(store, tid, .{ .verify = .{
         .passed = outcome.passed,
         .exit_code = outcome.exit_code,
-        .receipt_path = outcome.receipt_path,
+        .run_ref = outcome.run_ref,
     } });
     return res;
 }
@@ -254,7 +257,7 @@ fn execReviewStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []c
     var outcome: ?runner.RunOutcome = blk: {
         const unlock = ScopedUnlock.enter(hooks.ledger_mutex, store.io);
         defer unlock.exit();
-        var env = try ExecEnv.prepare(store.gpa, store.io, repo_path, state_dir, tid, hooks);
+        var env = try ExecEnv.prepare(store.gpa, store.io, store.runs, repo_path, state_dir, tid, hooks);
         defer env.deinit(store.gpa);
 
         if (env.sandbox != null or env.worktree != null) {
@@ -273,7 +276,7 @@ fn execReviewStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []c
         .passed = if (outcome) |o| o.passed else false,
         .tamper_violation = tamper_msg,
         .exit_code = if (outcome) |o| o.exit_code else 1,
-        .receipt_path = if (outcome) |o| o.receipt_path else "",
+        .run_ref = if (outcome) |o| o.run_ref else "",
         .cost_cents = if (outcome) |o| o.cost_cents orelse hooks.step_cost_cents else hooks.step_cost_cents,
     } });
     return res;
@@ -289,15 +292,15 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
         defer unlock.exit();
         const vlock = ScopedLock.enter(hooks.verify_mutex, store.io);
         defer vlock.exit();
-        var env = try ExecEnv.prepare(store.gpa, store.io, repo_path, state_dir, tid, hooks);
+        var env = try ExecEnv.prepare(store.gpa, store.io, store.runs, repo_path, state_dir, tid, hooks);
         defer env.deinit(store.gpa);
 
-        const repo_out = try env.runShell(store.gpa, store.io, hooks, holdout_cmd, state_dir, run_id);
+        const repo_out = try env.runShell(store.gpa, store.io, hooks, holdout_cmd, run_id);
         if (!repo_out.passed) break :blk .{ .repo = repo_out, .ext = null, .rg = null };
 
-        const ext = try holdout_io.runExternalHoldouts(store.gpa, store.io, state_dir, pid, tid, env.cwd, run_id);
+        const ext = try holdout_io.runExternalHoldouts(store.gpa, store.io, env.log, state_dir, pid, tid, env.cwd, run_id);
         const need_rg = ext.passed and (kind == .bug or kind == .incident);
-        const rg = if (need_rg) try holdout_io.verifyRedGreenOnBase(store.gpa, store.io, state_dir, pid, tid, env.cwd, run_id) else null;
+        const rg = if (need_rg) try holdout_io.verifyRedGreenOnBase(store.gpa, store.io, env.log, state_dir, pid, tid, env.cwd, run_id) else null;
         break :blk .{ .repo = repo_out, .ext = ext, .rg = rg };
     };
     var repo_out = bundle.repo;
@@ -311,9 +314,9 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
     const rg_ok = if (rg_opt) |r| r.passed else true;
     const all_ok = repo_out.passed and ext_ok and rg_ok;
     const err_msg = if (!repo_out.passed) "Holdout scenario failed" else if (!ext_ok) ext_opt.?.summary else if (!rg_ok) rg_opt.?.summary else "";
-    const receipt = if (ext_opt) |e| (if (e.receipt_path.len > 0) e.receipt_path else repo_out.receipt_path) else repo_out.receipt_path;
+    const run_ref = if (ext_opt) |e| (if (e.run_ref.len > 0) e.run_ref else repo_out.run_ref) else repo_out.run_ref;
 
-    const res = try applyAndSave(store, tid, .{ .holdout = .{ .passed = all_ok, .failure_summary = err_msg, .receipt_path = receipt } });
+    const res = try applyAndSave(store, tid, .{ .holdout = .{ .passed = all_ok, .failure_summary = err_msg, .run_ref = run_ref } });
     return res;
 }
 
@@ -350,7 +353,7 @@ fn execReleaseStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []
             .{ .key = "KOBO_TICKET_PRIORITY", .value = t_prio },
             .{ .key = "KOBO_TICKET_BRIEF", .value = t_brief },
         };
-        break :blk try runner.runArgv(store.gpa, store.io, &.{ "/bin/sh", "-c", deploy_cmd }, repo_path, state_dir, run_id, deploy_cmd, &rel_env);
+        break :blk try runner.runArgv(store.gpa, store.io, &.{ "/bin/sh", "-c", deploy_cmd }, repo_path, store.runs, run_id, deploy_cmd, &rel_env);
     };
     defer outcome.deinit(store.gpa);
 
@@ -364,7 +367,7 @@ pub fn executeResearch(store: *store_mod.Store, req: research_mod.ResearchReques
     const run_id = try std.fmt.allocPrint(store.gpa, "research-{s}-{d}", .{ req.ticket_id, store.ledger.next_seq });
     defer store.gpa.free(run_id);
 
-    var poc = try runner.runShell(store.gpa, store.io, proj.repo_path, req.poc_cmd, store.state_dir, run_id);
+    var poc = try runner.runShell(store.gpa, store.io, proj.repo_path, req.poc_cmd, store.runs, run_id);
     defer poc.deinit(store.gpa);
 
     try Io.Dir.cwd().createDirPath(store.io, req.adr_dir);
@@ -372,7 +375,7 @@ pub fn executeResearch(store: *store_mod.Store, req: research_mod.ResearchReques
     const adr_path = try std.fmt.allocPrint(store.gpa, "{s}/ADR-{d:0>4}-{s}.md", .{ req.adr_dir, adr_num, req.ticket_id });
     defer store.gpa.free(adr_path);
 
-    var rendered = try research_mod.renderAdr(store.gpa, adr_num, req, poc.passed, poc.exit_code, poc.duration_ms, poc.receipt_path);
+    var rendered = try research_mod.renderAdr(store.gpa, adr_num, req, poc.passed, poc.exit_code, poc.duration_ms, poc.run_ref);
     defer rendered.deinit(store.gpa);
     try Io.Dir.cwd().writeFile(store.io, .{ .sub_path = adr_path, .data = rendered.markdown });
 
@@ -385,7 +388,7 @@ pub fn intakeRequirement(store: *store_mod.Store, project_id: []const u8, requir
     const proj = store.ledger.findProjectConst(project_id) orelse return error.ProjectNotFound;
     const agent_out = try runPlannerOrOverride(store, proj, requirement, override_json);
     defer store.gpa.free(agent_out.raw);
-    errdefer store.gpa.free(agent_out.receipt);
+    errdefer store.gpa.free(agent_out.run_ref);
 
     var applied = try planner_mod.applyDecomposition(&store.ledger, project_id, requirement, agent_out.raw, agent_out.winner);
     errdefer applied.deinit(store.gpa);
@@ -404,7 +407,7 @@ pub fn intakeRequirement(store: *store_mod.Store, project_id: []const u8, requir
     return .{
         .project_id = applied.project_id,
         .winner_profile = agent_out.winner,
-        .receipt_path = agent_out.receipt,
+        .run_ref = agent_out.run_ref,
         .rationale = applied.rationale,
         .holdouts_locked = locked,
         .created_ticket_ids = applied.created_ticket_ids,
@@ -419,7 +422,7 @@ pub fn ingestAlert(store: *store_mod.Store, alert: ops_mod.AlertInput) !ops_mod.
         const proj = store.ledger.findProjectConst(alert.project_id).?;
         const run_id = try std.fmt.allocPrint(store.gpa, "rollback-{s}-{d}", .{ proj.id, store.ledger.next_seq });
         defer store.gpa.free(run_id);
-        var out = try runner.runShell(store.gpa, store.io, proj.repo_path, plan.rollback_cmd, store.state_dir, run_id);
+        var out = try runner.runShell(store.gpa, store.io, proj.repo_path, plan.rollback_cmd, store.runs, run_id);
         defer out.deinit(store.gpa);
         rb_ok = out.passed;
     }
@@ -440,9 +443,9 @@ pub fn resolveIncident(store: *store_mod.Store, incident_id: []const u8, regress
     return store.ledger.findIncident(incident_id).?;
 }
 
-fn runPlannerOrOverride(store: *store_mod.Store, proj: *const model.Project, requirement: []const u8, override_json: ?[]const u8) !struct { raw: []u8, receipt: []u8, winner: []const u8 } {
+fn runPlannerOrOverride(store: *store_mod.Store, proj: *const model.Project, requirement: []const u8, override_json: ?[]const u8) !struct { raw: []u8, run_ref: []u8, winner: []const u8 } {
     if (override_json) |fixed| {
-        return .{ .raw = try store.gpa.dupe(u8, fixed), .receipt = try store.gpa.dupe(u8, "inline"), .winner = "deterministic-override" };
+        return .{ .raw = try store.gpa.dupe(u8, fixed), .run_ref = try store.gpa.dupe(u8, "inline"), .winner = "deterministic-override" };
     }
     const prompt = try planner_mod.buildPlannerPrompt(store.gpa, proj, requirement);
     defer store.gpa.free(prompt);
@@ -450,10 +453,10 @@ fn runPlannerOrOverride(store: *store_mod.Store, proj: *const model.Project, req
     defer gw.deinit();
     const run_id = try std.fmt.allocPrint(store.gpa, "plan-{s}-{d}", .{ proj.id, store.ledger.next_seq });
     defer store.gpa.free(run_id);
-    var disp = try gw.dispatch("research", proj.repo_path, prompt, run_id);
+    var disp = try gw.dispatch(store.runs, "research", proj.repo_path, prompt, run_id);
     defer disp.deinit(store.gpa);
     if (!disp.outcome.passed) return error.PlannerAgentFailed;
-    return .{ .raw = try store.gpa.dupe(u8, disp.outcome.stdout), .receipt = try store.gpa.dupe(u8, disp.outcome.receipt_path), .winner = try store.ledger.dupeStr(disp.selected_profile_id) };
+    return .{ .raw = try store.gpa.dupe(u8, disp.outcome.stdout), .run_ref = try store.gpa.dupe(u8, disp.outcome.run_ref), .winner = try store.ledger.dupeStr(disp.selected_profile_id) };
 }
 
 /// Every step outcome lands here: counters are refreshed first so ids created by the outcome
@@ -466,11 +469,11 @@ fn applyAndSave(store: *store_mod.Store, tid: []const u8, outcome: blueprint.Ste
 }
 
 fn dispatchOrShell(gpa: Allocator, io: Io, env: *const ExecEnv, hooks: StepHooks, shell_override: ?[]const u8, group: []const u8, prompt: []const u8, state_dir: []const u8, run_id: []const u8) !runner.RunOutcome {
-    if (shell_override) |cmd| return env.runShell(gpa, io, hooks, cmd, state_dir, run_id);
+    if (shell_override) |cmd| return env.runShell(gpa, io, hooks, cmd, run_id);
     var gw = try gateway_mod.Gateway.init(gpa, io, state_dir);
     defer gw.deinit();
     const sb_ptr: ?*const sandbox_mod.SandboxHandle = if (env.sandbox) |*s| s else null;
-    const disp = try gw.dispatchWithSandbox(group, env.cwd, prompt, run_id, sb_ptr, hooks.sandbox_policy);
+    const disp = try gw.dispatchWithSandbox(env.log, group, env.cwd, prompt, run_id, sb_ptr, hooks.sandbox_policy);
     return disp.outcome;
 }
 
