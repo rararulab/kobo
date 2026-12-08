@@ -33,6 +33,7 @@ pub const engine = struct {
     pub const venture_gitops = @import("engine/venture_gitops.zig");
     pub const workspace_refresh = @import("engine/workspace_refresh.zig");
     pub const git_guard = @import("engine/git_guard.zig");
+    pub const plan_approval = @import("engine/plan_approval.zig");
     pub const cost = @import("engine/cost.zig");
     pub const budget = @import("engine/budget.zig");
     pub const spend = @import("engine/spend.zig");
@@ -111,6 +112,7 @@ test {
     _ = engine.venture_gitops;
     _ = engine.workspace_refresh;
     _ = engine.git_guard;
+    _ = engine.plan_approval;
     _ = engine.cost;
     _ = engine.budget;
     _ = engine.spend;

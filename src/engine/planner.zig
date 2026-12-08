@@ -84,7 +84,7 @@ pub fn applyDecomposition(
         for (parsed.value.tickets, 0..) |pt, i| {
             const kind = model.ticketKindFromString(pt.kind) orelse .feature;
             const brief = if (pt.brief.len > 0) pt.brief else pt.title;
-            const t = try l.createTicket(project_id, pt.title, brief, kind, @min(@as(u8, 3), pt.priority), if (pt.budget_cents > 0) pt.budget_cents else null);
+            const t = try l.createTicket(project_id, pt.title, brief, kind, @min(@as(u8, 3), pt.priority), clampBudget(pt.budget_cents, proj.blueprint.default_ticket_budget_cents));
             try created.append(l.gpa, t.id);
             try applyPlannedDeps(l, t.id, pt.depends_on, created.items[0..i]);
             const trimmed = std.mem.trim(u8, pt.acceptance_script, " \t\r\n");
@@ -99,6 +99,33 @@ pub fn applyDecomposition(
     try l.appendEvent("planner.decomposed", winner_profile, project_id, project_id, rationale);
 
     return .{ .project_id = proj.id, .rationale = rationale, .created_ticket_ids = created, .holdouts = holdouts };
+}
+
+/// A model-chosen ticket budget, capped at twice the project's default; 0 means the default.
+pub fn clampBudget(requested: u64, default_cents: u64) ?u64 {
+    if (requested == 0) return null;
+    const cap = default_cents *| 2;
+    const out = @min(requested, cap);
+    limits.assert(out <= requested and out <= cap);
+    return if (out == 0) null else out;
+}
+
+/// True when `raw_output` holds a plan `applyDecomposition` can parse.
+pub fn isValidPlan(gpa: Allocator, raw_output: []const u8) bool {
+    const json_slice = extractJsonObject(raw_output) orelse return false;
+    var parsed = std.json.parseFromSlice(DecompositionPlan, gpa, json_slice, .{ .ignore_unknown_fields = true }) catch return false;
+    parsed.deinit();
+    return true;
+}
+
+/// The one retry after an unparseable reply: the original prompt behind a short correction.
+pub fn correctivePromptAlloc(gpa: Allocator, prompt: []const u8) ![]u8 {
+    limits.assert(prompt.len > 0);
+    return std.fmt.allocPrint(gpa,
+        \\Your previous reply could not be parsed as the JSON plan below. Reply again with ONLY the raw JSON object: no prose, no markdown fence, no comments.
+        \\
+        \\{s}
+    , .{prompt});
 }
 
 /// Only backward references survive, so a model-written plan cannot form a cycle.
@@ -150,4 +177,26 @@ test "Sans-I/O planner extracts fenced JSON and emits hidden holdout specs witho
     try std.testing.expectEqual(@as(usize, 1), deps.len);
     try std.testing.expectEqualStrings(res.created_ticket_ids.items[0], deps[0]);
     try std.testing.expectEqual(@as(usize, 0), l.findTicket(res.created_ticket_ids.items[0]).?.blocked_by.len);
+}
+
+test "model-chosen budgets are capped at twice the project default; bad JSON is detected for the retry" {
+    try std.testing.expectEqual(@as(?u64, null), clampBudget(0, 5000));
+    try std.testing.expectEqual(@as(?u64, 300), clampBudget(300, 5000));
+    try std.testing.expectEqual(@as(?u64, 10_000), clampBudget(999_999, 5000));
+
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "P", .name = "P", .repo_path = ".", .blueprint = .{ .default_ticket_budget_cents = 400 } });
+    var res = try applyDecomposition(&l, "P", "r", "{\"tickets\":[{\"title\":\"Huge\",\"budget_cents\":90000}]}", "t");
+    defer res.deinit(gpa);
+    try std.testing.expectEqual(@as(u64, 800), l.findTicket(res.created_ticket_ids.items[0]).?.budget_cents);
+
+    try std.testing.expect(isValidPlan(gpa, "sure: {\"rationale\":\"x\",\"tickets\":[]}"));
+    try std.testing.expect(!isValidPlan(gpa, "I could not finish the plan"));
+    try std.testing.expect(!isValidPlan(gpa, "{\"tickets\": [ {\"title\": }"));
+    const retry = try correctivePromptAlloc(gpa, "PLAN PROMPT");
+    defer gpa.free(retry);
+    try std.testing.expect(std.mem.startsWith(u8, retry, "Your previous reply could not be parsed"));
+    try std.testing.expect(std.mem.endsWith(u8, retry, "PLAN PROMPT"));
 }

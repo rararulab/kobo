@@ -41,7 +41,8 @@ queued -> researching -> implementing -> verifying -> reviewing -> holdout -> re
    - Deduplicates alert storms by `(project_id, fingerprint, release_sha)`.
    - On `p0` severity: immediately executes the project's deterministic GitOps rollback hook to `previous_good_sha`, records a `rolled_back` `ReleaseReceipt`, and opens a high-priority SRE `Incident` ticket.
 5. **Minimal Non-Blocking Human Gate**:
-   - Only 6 categories may escalate to a human: `billing_budget`, `external_auth_domain`, `destructive_op`, `compliance_security`, `strategic_decision`, `promote_live`.
+   - Only 7 categories may escalate to a human: `billing_budget`, `external_auth_domain`, `destructive_op`, `compliance_security`, `strategic_decision`, `promote_live`, `plan_approval`.
+   - `plan_approval` has no ticket (`src/engine/plan_approval.zig`): unless the project sets `blueprint.auto_approve_plans`, a planner intake opens one gate listing the tickets it created (titles, budgets). They stay `queued` and the scheduler skips them until it is approved; rejecting cancels them. MCP cannot open this category. `deploy/entrypoint.sh` turns it on for the home project at every start (`kobo project auto-approve-plans <id> on|off`; `KOBO_HOME_AUTO_APPROVE_PLANS=off` keeps the gate).
    - Gated tickets enter `waiting_human` without blocking other tickets or projects.
    - `promote_live` has no ticket (`src/engine/promotion.zig`): Kobo opens it once per release when a venture's paper deploy has run that release for `promote_after_days` (default 3) with no P0/P1 incident in the window. Approving opens a kobo-gitops PR pinning `<name>-live` to the release at 1 replica; Kobo never merges it (`promotion.pr_opened` event, queued release receipt). MCP cannot open this category.
 6. **Interfaces**:

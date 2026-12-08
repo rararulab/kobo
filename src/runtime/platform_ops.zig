@@ -6,6 +6,7 @@ const model = @import("../core/model.zig");
 const commands = @import("../engine/commands.zig");
 const store_mod = @import("store.zig");
 const intake_io = @import("intake_io.zig");
+const sandbox_mod = @import("sandbox.zig");
 
 /// Persists console/API commands (pure logic in `engine/commands.zig`). The store's versioned,
 /// field-merged saves keep these safe next to a worker mid-step, so no queue is needed. Planner
@@ -43,12 +44,12 @@ const max_jobs_per_cycle: u32 = 8;
 const intake_stale_s: i64 = 60 * 60;
 
 /// Runs pending planner intakes oldest first. No available agent leaves the job pending.
-pub fn runIntakeJobs(store: *store_mod.Store) !IntakeRunSummary {
+pub fn runIntakeJobs(store: *store_mod.Store, policy: sandbox_mod.SandboxPolicy) !IntakeRunSummary {
     var sum: IntakeRunSummary = .{};
     for (0..max_jobs_per_cycle) |_| {
         const j = (try store.intakeClaim(intake_stale_s)) orelse break;
         defer j.deinit(store.gpa);
-        var res = intake_io.intakeRequirement(store, j.project_id, j.requirement, null) catch |err| {
+        var res = intake_io.intakeRequirement(store, j.project_id, j.requirement, null, policy) catch |err| {
             if (err == error.AllAgentsUnavailable or err == error.NoEnabledProfiles) {
                 // Hand it back; no point trying the rest of the queue this cycle either.
                 try store.intakeFinish(j.id, "pending", "");

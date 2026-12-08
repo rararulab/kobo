@@ -26,7 +26,8 @@ pub fn cmdSpawn(ctx: *cli.Context, argv: args_mod.ArgView) !void {
 
 const usage =
     \\Usage: kobo project register <id> <name> <repo_path> [--verify <cmd>] [--holdout <cmd>] [--budget <cents>] [--daily-cap <cents, 0 = none>] [--soft-budget] [--runner <kind>] [--docs <a.md,b.md>] [--stack <zig|rust|go|ts>]
-    \\         [--auto-merge-releases=false] [--promote-after-days <n>]
+    \\         [--auto-merge-releases=false] [--promote-after-days <n>] [--auto-approve-plans]
+    \\       kobo project auto-approve-plans <id> on|off
     \\       kobo project adopt <owner/repo> [--id <ID>] [--create] [--gitops <owner/repo>]
     \\
 ;
@@ -34,6 +35,7 @@ const usage =
 pub fn cmdProject(ctx: *cli.Context, argv: args_mod.ArgView) !void {
     const sub = if (argv.items.len > 0) argv.items[0] else "";
     if (std.mem.eql(u8, sub, "adopt") and argv.items.len >= 2) return adopt(ctx, argv);
+    if (std.mem.eql(u8, sub, "auto-approve-plans") and argv.items.len == 3) return setAutoApprovePlans(ctx, argv.items[1], argv.items[2]);
     if (!std.mem.eql(u8, sub, "register") or argv.items.len < 4) return ctx.out.writeAll(usage);
     const flags = args_mod.ArgView.init(argv.items[4..]);
     var proj: model.Project = .{
@@ -53,10 +55,25 @@ pub fn cmdProject(ctx: *cli.Context, argv: args_mod.ArgView) !void {
     };
     if (proj.promote_after_days < 1 or proj.promote_after_days > limits.max_promote_days) return ctx.out.writeAll("--promote-after-days must be 1..365\n");
     proj.blueprint.soft_budget = flags.has("--soft-budget");
+    proj.blueprint.auto_approve_plans = flags.has("--auto-approve-plans");
     if (flags.str("--runner")) |r| proj.blueprint.implementer_runner = model.runnerKindFromString(r) orelse .agy;
     const p = try ctx.store.ledger.registerProject(proj);
     try ctx.store.save();
     try ctx.out.print("Registered project {s} ({s}) repo={s} runner={s} auto_merge_releases={} promote_after_days={d}\n", .{ p.id, p.name, p.repo_path, @tagName(p.blueprint.implementer_runner), p.auto_merge_releases, p.promote_after_days });
+}
+
+/// Whether the project's planner tickets start without a `plan_approval` gate. Writes only on
+/// a change, so `deploy/entrypoint.sh` can assert the home project's setting on every start.
+fn setAutoApprovePlans(ctx: *cli.Context, pid: []const u8, value: []const u8) !void {
+    const on = std.mem.eql(u8, value, "on");
+    if (!on and !std.mem.eql(u8, value, "off")) return ctx.out.writeAll(usage);
+    const p = ctx.store.ledger.findProject(pid) orelse return ctx.out.print("Unknown project {s}\n", .{pid});
+    if (p.blueprint.auto_approve_plans != on) {
+        p.blueprint.auto_approve_plans = on;
+        try ctx.store.ledger.appendEvent("project.updated", "operator", p.id, p.id, if (on) "auto_approve_plans=on" else "auto_approve_plans=off");
+        try ctx.store.save();
+    }
+    try ctx.out.print("Project {s}: auto_approve_plans={s}\n", .{ p.id, value });
 }
 
 fn adopt(ctx: *cli.Context, argv: args_mod.ArgView) !void {

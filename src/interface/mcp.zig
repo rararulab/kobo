@@ -119,7 +119,8 @@ fn toolGatewayStatus(s: *store_mod.Store, gpa: Allocator, _: ?std.json.ObjectMap
 
 fn toolIntake(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
     const a = args orelse return error.InvalidArguments;
-    var res = try intake_io.intakeRequirement(s, reqStr(a, "project_id") orelse return error.MissingProjectId, reqStr(a, "requirement") orelse return error.MissingRequirement, null);
+    // The local MCP server has no sandbox flags: the planner still gets a throwaway clone.
+    var res = try intake_io.intakeRequirement(s, reqStr(a, "project_id") orelse return error.MissingProjectId, reqStr(a, "requirement") orelse return error.MissingRequirement, null, .{ .backend = .none });
     defer res.deinit(gpa);
     var out: Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
@@ -194,6 +195,7 @@ fn toolOpenHumanGate(s: *store_mod.Store, gpa: Allocator, args: ?std.json.Object
     const a = args orelse return error.InvalidArguments;
     const category = model.gateCategoryFromString(reqStr(a, "category") orelse "strategic_decision") orelse .strategic_decision;
     if (category == .promote_live) return error.PromoteGateIsKoboOnly; // opened from paper evidence only
+    if (category == .plan_approval) return error.PlanGateIsKoboOnly; // opened by planner intake only
     const g = try s.ledger.openHumanGate(
         reqStr(a, "project_id") orelse return error.MissingProjectId,
         reqStr(a, "ticket_id") orelse return error.MissingTicketId,
