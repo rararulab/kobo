@@ -13,6 +13,7 @@ const telemetry = @import("../runtime/telemetry.zig");
 const driver = @import("../runtime/driver.zig");
 const platform_ops = @import("../runtime/platform_ops.zig");
 const commands = @import("../engine/commands.zig");
+const budget_io = @import("../runtime/budget_io.zig");
 
 pub const RouteResponse = struct {
     status: http.Status,
@@ -24,6 +25,7 @@ pub const RouteResponse = struct {
     }
 };
 
+/// `body` is the request body, or for GET routes the query string (after `?`).
 const RouteFn = *const fn (s: *store_mod.Store, gpa: Allocator, body: []const u8) anyerror!RouteResponse;
 
 const Route = struct {
@@ -42,6 +44,7 @@ const routes = [_]Route{
     .{ .method = .GET, .path = "/api/v1/gateway", .handler = handleGateway },
     .{ .method = .GET, .path = "/api/v1/telemetry", .handler = handleTelemetry },
     .{ .method = .GET, .path = "/api/v1/nodes", .handler = handleNodes },
+    .{ .method = .GET, .path = "/api/v1/spend", .handler = handleSpend },
     .{ .method = .GET, .path = "/", .handler = handleUiIndex },
     .{ .method = .POST, .path = "/api/v1/intake", .mutating = true, .handler = handleIntake },
     .{ .method = .POST, .path = "/api/v1/tickets", .mutating = true, .handler = handleCreateTicket },
@@ -172,7 +175,8 @@ pub fn routeRequestWithAuth(
         if (r.mutating and !isAuthorized(auth_header, expected_token)) {
             return jsonResponse(gpa, .unauthorized, "{\"error\":\"unauthorized\"}\n");
         }
-        return r.handler(s, gpa, body);
+        const query = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[q + 1 ..] else "";
+        return r.handler(s, gpa, if (method == .GET) query else body);
     }
     const ticket_prefix = "/api/v1/tickets/";
     if (method == .GET and std.mem.startsWith(u8, path_only, ticket_prefix)) {
@@ -256,6 +260,10 @@ fn handleNodes(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteRespons
     s.syncClock();
     const body = try std.fmt.allocPrint(gpa, "{{\"nodes\":[{{\"name\":\"local\",\"timestamp\":{d}}}]}}\n", .{s.ledger.clock_unix});
     return .{ .status = .ok, .content_type = "application/json", .body = body };
+}
+
+fn handleSpend(s: *store_mod.Store, gpa: Allocator, query: []const u8) !RouteResponse {
+    return .{ .status = .ok, .content_type = "application/json", .body = try budget_io.spendJsonAlloc(gpa, s.io, &s.state, query) };
 }
 
 fn handleIntake(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {

@@ -5,6 +5,7 @@ const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
 const agent_context = @import("agent_context.zig");
 const review = @import("review.zig");
+const budget = @import("budget.zig");
 
 /// 100% Sans-I/O Research-to-Unblock Decision & ADR Formatter.
 /// ZERO `std.Io`, ZERO subprocesses, ZERO file writes.
@@ -158,7 +159,7 @@ pub fn recordResearchOutcome(
         defer l.gpa.free(k_title);
         _ = try l.recordKnowledge(req.project_id, k_title, decision, adr_path);
     }
-    _ = try l.chargeCost(req.project_id, req.ticket_id, req.cost_cents);
+    _ = try budget.charge(l, req.project_id, req.ticket_id, req.cost_cents);
     return .{ .record_id = rec.id, .poc_passed = poc_passed, .adr_path = rec.adr_path, .decision = rec.decision };
 }
 

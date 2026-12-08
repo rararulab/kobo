@@ -3,6 +3,7 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
+const budget = @import("budget.zig");
 
 /// 100% Sans-I/O Scheduler Queue & Verify-Slot State Machine.
 /// ZERO threads, ZERO mutexes, ZERO `std.Io`.
@@ -43,6 +44,8 @@ pub const ScheduleQueue = struct {
         if (!t.stage.isRunnable()) return false;
         if (self.skip_stages.contains(t.stage)) return false;
         if (project_filter) |pf| if (!std.mem.eql(u8, t.project_id, pf)) return false;
+        // A project at its daily cap gets no new steps until the next UTC day.
+        if (budget.capBlocksTicket(l, t.id)) return false;
         return depsSatisfied(l, t);
     }
 
@@ -167,4 +170,30 @@ test "Sans-I/O ScheduleQueue holds a ticket until every dependency is live" {
     const second = (try q.claimNext(&l, null)).?;
     defer gpa.free(second);
     try std.testing.expectEqualStrings("P1-T2", second);
+}
+
+test "Sans-I/O ScheduleQueue stops claiming a project at its daily cap until the next UTC day" {
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    const day0: i64 = 20_000 * std.time.s_per_day;
+    l.setClock(day0 + 60);
+    _ = try l.registerProject(.{ .id = "V", .name = "V", .repo_path = ".", .daily_cap_cents = 50 });
+    _ = try l.registerProject(.{ .id = "META", .name = "K", .repo_path = "." });
+    _ = try l.createTicket("V", "Capped", "C", .feature, 0, null);
+    _ = try l.createTicket("META", "Uncapped", "U", .feature, 1, null);
+    _ = try budget.charge(&l, "V", "V-T1", 50);
+    _ = try budget.charge(&l, "META", "META-T2", 5000);
+
+    var q = ScheduleQueue.init(gpa, 1);
+    defer q.deinit();
+    const only = (try q.claimNext(&l, null)).?;
+    defer gpa.free(only);
+    try std.testing.expectEqualStrings("META-T2", only);
+    try std.testing.expect((try q.claimNext(&l, null)) == null);
+
+    l.setClock(day0 + std.time.s_per_day);
+    const next_day = (try q.claimNext(&l, null)).?;
+    defer gpa.free(next_day);
+    try std.testing.expectEqualStrings("V-T1", next_day);
 }

@@ -3,6 +3,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const scheduler = @import("../engine/scheduler.zig");
+const budget = @import("../engine/budget.zig");
 const store_mod = @import("store.zig");
 const driver = @import("driver.zig");
 const gateway_mod = @import("gateway.zig");
@@ -87,7 +88,7 @@ pub fn runParallelPool(
     if (runnable_count == 0) {
         const starved = scheduler.countRunnable(&store.ledger, opts.project_filter);
         if (starved > 0) {
-            try out.print("{d} runnable ticket(s) wait on cooling-down agents (quota/auth) or unfinished dependencies.\n", .{starved});
+            try out.print("{d} runnable ticket(s) wait on cooling-down agents (quota/auth), unfinished dependencies, or a daily spend cap.\n", .{starved});
         } else try out.writeAll("No runnable tickets.\n");
         return .{
             .workers_spawned = 0,
@@ -217,7 +218,7 @@ fn workerLoop(shared: *SharedPoolState, worker_id: usize) void {
                     res.note,
                 },
             );
-            if (!res.new_stage.isRunnable()) break;
+            if (!res.new_stage.isRunnable() or budget.capBlocksTicket(&shared.store.ledger, ticket_id)) break;
         }
     }
 }

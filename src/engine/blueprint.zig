@@ -6,6 +6,7 @@ const ledger_mod = @import("../core/ledger.zig");
 const agent_context = @import("agent_context.zig");
 const review = @import("review.zig");
 const research = @import("research.zig");
+const budget = @import("budget.zig");
 
 /// 100% Sans-I/O Blueprint Orchestration State Machine.
 /// ZERO `std.Io`, ZERO `std.fs`, ZERO `std.process`, ZERO file paths.
@@ -103,6 +104,7 @@ pub const StepOutcome = union(enum) {
         passed: bool,
         exit_code: i32 = 0,
         run_ref: []const u8 = "",
+        cost_cents: u64 = 0,
     },
     review: struct {
         passed: bool,
@@ -116,6 +118,7 @@ pub const StepOutcome = union(enum) {
         passed: bool,
         failure_summary: []const u8 = "",
         run_ref: []const u8 = "",
+        cost_cents: u64 = 0,
     },
     release: struct {
         passed: bool,
@@ -123,6 +126,7 @@ pub const StepOutcome = union(enum) {
         failure_summary: []const u8 = "",
         /// Nothing ran: the project has no release command, so the ticket cannot go live.
         no_command: bool = false,
+        cost_cents: u64 = 0,
     },
 };
 
@@ -144,7 +148,7 @@ pub fn isLegalTransition(from: model.Stage, to: model.Stage) bool {
 pub fn isBudgetExhausted(ticket: *const model.Ticket, project: *const model.Project) bool {
     // Explicit 0-cent ticket budget means pre-approval is required before spending anything.
     if (ticket.budget_cents == 0) return true;
-    if (!project.blueprint.hard_budget_cap) return false;
+    if (project.blueprint.soft_budget) return false;
     return ticket.spent_cents >= ticket.budget_cents or project.spent_cents >= project.budget_cents;
 }
 
@@ -286,12 +290,18 @@ pub fn applyStepOutcome(l: *ledger_mod.Ledger, ticket_id: []const u8, outcome: S
     const t = l.findTicket(ticket_id) orelse return error.TicketNotFound;
     const p = l.findProject(t.project_id) orelse return error.ProjectNotFound;
     const prev = t.stage;
+    // Every step is charged (research is charged where its outcome is recorded, `research.zig`).
+    const cost = switch (outcome) {
+        .research => 0,
+        inline else => |o| o.cost_cents,
+    };
+    const exceeded = try budget.charge(l, p.id, t.id, cost);
 
     const res = switch (outcome) {
         .research => |o| try applyResearch(l, t, p, o.record_id, o.poc_passed, o.adr_path, o.decision),
-        .implement => |o| try applyImplement(l, t, p, o.passed, o.candidate_sha, o.exit_code, o.run_ref, o.cost_cents),
+        .implement => |o| try applyImplement(l, t, p, o.passed, o.candidate_sha, o.exit_code, o.run_ref, exceeded),
         .verify => |o| try applyVerify(l, t, p, o.passed, o.exit_code, o.run_ref),
-        .review => |o| try applyReview(l, t, p, o.passed, o.reason, o.tamper_violation, o.run_ref, o.cost_cents),
+        .review => |o| try applyReview(l, t, p, o.passed, o.reason, o.tamper_violation, o.run_ref),
         .holdout => |o| try applyHoldout(l, t, p, o.passed, o.failure_summary, o.run_ref),
         .release => |o| if (o.no_command) try blockNoReleaseCommand(l, t, p) else try applyRelease(l, t, p, o.passed, o.exit_code, o.failure_summary),
     };
@@ -344,9 +354,8 @@ fn applyResearch(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, rec
     return .{ .ticket_id = t.id, .previous_stage = .researching, .new_stage = dec.next_stage, .note = dec.note };
 }
 
-fn applyImplement(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, sha: []const u8, exit_code: i32, receipt: []const u8, cost: u64) !TickResult {
-    const exceeded = try l.chargeCost(p.id, t.id, cost);
-    if (exceeded and !p.blueprint.hard_budget_cap) {
+fn applyImplement(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, sha: []const u8, exit_code: i32, receipt: []const u8, exceeded: bool) !TickResult {
+    if (exceeded and p.blueprint.soft_budget) {
         const adv = try std.fmt.allocPrint(
             l.gpa,
             "Soft budget threshold reached for {s} (ticket {d}/{d}c, project {d}/{d}c); notifying human and continuing autonomously",
@@ -355,7 +364,7 @@ fn applyImplement(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, pa
         defer l.gpa.free(adv);
         try l.appendEvent("budget.threshold_advisory", "budget-monitor", p.id, t.id, adv);
     }
-    const hard_exceeded = exceeded and p.blueprint.hard_budget_cap;
+    const hard_exceeded = exceeded and !p.blueprint.soft_budget;
     const dec = onImplement(passed, hard_exceeded, t.verify_retries, p.blueprint.max_verify_retries);
     if (dec.open_gate) |cat| {
         const msg = try std.fmt.allocPrint(l.gpa, "{s} ({s}, receipt: {s})", .{ dec.note, t.id, receipt });
@@ -399,14 +408,13 @@ fn applyVerify(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passe
     return .{ .ticket_id = t.id, .previous_stage = .verifying, .new_stage = dec.next_stage, .note = dec.note };
 }
 
-fn applyReview(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, reason: []const u8, tamper: ?[]const u8, receipt: []const u8, cost: u64) !TickResult {
+fn applyReview(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, reason: []const u8, tamper: ?[]const u8, receipt: []const u8) !TickResult {
     if (tamper) |msg| {
         t.last_error = try l.dupeStr(msg);
         try l.appendEvent("blueprint.tamper_blocked", "tamper-guard", p.id, t.id, msg);
         _ = try l.openHumanGate(p.id, t.id, .compliance_security, msg);
         return .{ .ticket_id = t.id, .previous_stage = .reviewing, .new_stage = .waiting_human, .note = "Tamper guard blocked protected-path edit; Human Gate opened" };
     }
-    _ = try l.chargeCost(p.id, t.id, cost);
     const dec = onReview(passed);
     t.stage = dec.next_stage;
     t.evidence_url = try l.dupeStr(receipt);
@@ -496,11 +504,11 @@ test "Sans-I/O blueprint engine drives retry breaker, SHA pinning, and live rele
     try std.testing.expectEqualStrings("sha-3", l.findProject("P1").?.active_sha);
 }
 
-test "Soft budget threshold notifies via advisory event without blocking autonomous progress" {
+test "Soft budget (opt-out) notifies via advisory event without blocking autonomous progress" {
     const gpa = std.testing.allocator;
     var l = ledger_mod.Ledger.init(gpa);
     defer l.deinit();
-    _ = try l.registerProject(.{ .id = "P1", .name = "Demo", .repo_path = ".", .budget_cents = 500 });
+    _ = try l.registerProject(.{ .id = "P1", .name = "Demo", .repo_path = ".", .budget_cents = 500, .blueprint = .{ .soft_budget = true } });
     const tid = (try l.createTicket("P1", "Large feature", "Needs many steps", .feature, 1, 20)).id;
 
     var a0 = try beginStep(&l, tid);

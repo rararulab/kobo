@@ -39,6 +39,9 @@ pub const AgentProfile = struct {
     /// Consecutive unavailable failures since the last success; escalates auth/missing cooldowns.
     unavailable_strikes: u32 = 0,
     enabled: bool = true,
+    /// Estimated price of a minute of this agent when its CLI reports no cost; null uses the
+    /// CLI family's default (`engine/cost.zig`).
+    cents_per_minute: ?u32 = null,
 };
 
 /// Declarative per-CLI adapter contract (replaces inline switch monoliths).

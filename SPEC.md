@@ -22,7 +22,8 @@ queued -> researching -> implementing -> verifying -> reviewing -> holdout -> re
 - **Circuit Breakers**:
   1. **Verify Retry Breaker**: When `verifying` fails `max_verify_retries` times (default `2`), the orchestrator **halts blind retries** and automatically routes the ticket into `researching` (`Research-to-Unblock`).
   2. **Research Breaker**: If `researching` exceeds `max_research_rounds` (default `2`) without verified PoC evidence, the ticket moves to `waiting_human` (`strategic_decision`).
-  3. **Budget Breaker**: Every project and ticket enforces a hard `budget_cents` cap. Exceeding the cap halts only that workstream and raises a non-blocking `HumanGate` (`billing_budget`).
+  3. **Budget Breaker**: Every project and ticket enforces a hard `budget_cents` cap. Exceeding the cap halts only that workstream and raises a non-blocking `HumanGate` (`billing_budget`). A project may opt out with `blueprint.soft_budget` (notify only). Every step is charged: a cost the CLI reports, else a duration estimate (`engine/cost.zig`).
+  4. **Daily Cap**: A project's spend per UTC day is capped by `daily_cap_cents` (unset: $20 for ventures, none for META; `0` = none). At the cap the scheduler stops claiming the project's tickets until the next UTC day, and one `budget.daily_cap_reached` event is recorded per day (`engine/budget.zig`).
 
 ## 3. Core Subsystems
 

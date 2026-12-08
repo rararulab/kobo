@@ -102,6 +102,20 @@ pub const StateDb = struct {
         return out.toOwnedSlice(gpa);
     }
 
+    /// Feeds usage docs to `sink.add(doc) !bool`, newest first, until it returns false or
+    /// `limit` rows were read.
+    pub fn scanUsageNewestFirst(self: *StateDb, limit: u32, sink: anytype) !void {
+        limits.assert(limit > 0);
+        self.lock();
+        defer self.unlock();
+        var q = try self.side.db.query(struct { doc: []const u8 }, "SELECT doc FROM usage ORDER BY id DESC LIMIT ?1", .{limit});
+        defer q.deinit();
+        for (0..limit) |_| {
+            const row = try q.next() orelse return;
+            if (!try sink.add(row.doc)) return;
+        }
+    }
+
     /// Imports a legacy JSONL usage log in one transaction. `marker_key` records `digest` with
     /// the rows, so a rerun on the same content (crash before the file was renamed) adds nothing.
     /// Returns the rows inserted.
