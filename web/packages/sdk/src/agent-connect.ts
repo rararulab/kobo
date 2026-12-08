@@ -15,6 +15,9 @@ export interface AgentConnectProfile {
   home_login: boolean | null;
   credentials: "secret" | "home" | "none" | "unknown" | "not_needed";
   state: "connected" | "unconnected" | "unknown";
+  /** Key names saved from the console (never their values), and when. */
+  set_keys?: string[];
+  set_at?: number;
 }
 
 export interface AgentConnectReport {

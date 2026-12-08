@@ -3,6 +3,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const agent_connect = @import("../engine/agent_connect.zig");
+const agent_credentials = @import("../engine/agent_credentials.zig");
 const k8s_sandbox = @import("../engine/k8s_sandbox.zig");
 const sandbox_mod = @import("sandbox.zig");
 const agent_cli = @import("agent_cli.zig");
@@ -36,6 +37,9 @@ pub const ProfileReport = struct {
     state: agent_connect.State,
     unavailable_reason: []const u8,
     cooldown_until: i64,
+    /// Key names the API wrote to the secret (`POST /api/v1/agents/credentials`) and when.
+    set_keys: []const []const u8 = &.{},
+    set_at: i64 = 0,
 };
 
 pub const Report = struct {
@@ -64,7 +68,8 @@ pub fn collect(arena: Allocator, io: Io, env: ?*const std.process.Environ.Map, g
         p.agent_profile = prof.id;
         const home = try arena.dupe(u8, sandbox_mod.agentHomeSubPath(io, &home_buf, p));
         const home_login = if (in_cluster) homeHasLogin(io, policy.k8s_pvc_root, home, kind, prof.account_dir) else null;
-        const secret = agent_connect.secretState(kind, own.readable, own.keys);
+        const rec = try loadRecord(arena, gw.state, prof.id);
+        const secret = agent_connect.withRecorded(kind, agent_connect.secretState(kind, own.readable, own.keys), rec.keys);
         const binary = binaryPresent(io, env, bin);
         const v = agent_connect.verdict(kind, binary, secret, agent_connect.secretState(kind, shared.readable, shared.keys), home_login);
         r.* = .{
@@ -80,6 +85,8 @@ pub fn collect(arena: Allocator, io: Io, env: ?*const std.process.Environ.Map, g
             .state = v.state,
             .unavailable_reason = prof.unavailable_reason,
             .cooldown_until = prof.cooldown_until,
+            .set_keys = rec.keys,
+            .set_at = rec.updated_at,
         };
     }
     return .{ .checked_at = gw.nowUnix(), .in_cluster = in_cluster, .profiles = out };
@@ -94,6 +101,57 @@ pub fn save(gpa: Allocator, state: *state_db.StateDb, report: Report) !void {
 /// The last saved report as JSON, or "null" before the first `kobo agent status --save`.
 pub fn loadJsonAlloc(gpa: Allocator, state: *state_db.StateDb) ![]u8 {
     return try state.getAlloc(gpa, kv_key) orelse try gpa.dupe(u8, "null");
+}
+
+/// kv `agent_credentials:<profile id>`: the key names the API wrote to the profile's secret
+/// (`agent_credentials.Record`). Kobo may write those secrets but not read them, so status counts
+/// a recorded key as present while the secret itself is unreadable.
+pub const record_prefix = "agent_credentials:";
+
+pub fn recordKeyAlloc(arena: Allocator, profile_id: []const u8) ![]const u8 {
+    limits.assert(profile_id.len > 0);
+    return std.fmt.allocPrint(arena, record_prefix ++ "{s}", .{profile_id});
+}
+
+/// The profile's record, empty when none was written. Strings live in `arena`.
+pub fn loadRecord(arena: Allocator, state: *state_db.StateDb, profile_id: []const u8) !agent_credentials.Record {
+    const raw = try state.getAlloc(arena, try recordKeyAlloc(arena, profile_id)) orelse return .{};
+    return std.json.parseFromSliceLeaky(agent_credentials.Record, arena, raw, .{ .allocate = .alloc_always, .ignore_unknown_fields = true });
+}
+
+/// Applies a just-written record to the saved report, so the console shows it now rather than
+/// after the coordinator's next `--save`. The secret counts as present when a recorded key is one
+/// the kind reads, else unknown; the shared secret as unknown (neither is readable here). A
+/// missing report stays missing.
+pub fn applyRecord(gpa: Allocator, state: *state_db.StateDb, profile_id: []const u8, rec: agent_credentials.Record) !void {
+    const Merger = struct {
+        arena: Allocator,
+        id: []const u8,
+        rec: agent_credentials.Record,
+
+        pub fn merge(self: *@This(), stored: ?[]const u8) ![]const u8 {
+            const raw = stored orelse return "null";
+            const old = try std.json.parseFromSliceLeaky(?Report, self.arena, raw, .{ .allocate = .alloc_always, .ignore_unknown_fields = true }) orelse return "null";
+            const profiles = try self.arena.dupe(ProfileReport, old.profiles);
+            for (profiles) |*p| {
+                if (!std.mem.eql(u8, p.id, self.id)) continue;
+                const kind = std.meta.stringToEnum(agent_connect.Kind, p.kind) orelse continue;
+                p.secret = agent_connect.withRecorded(kind, .unknown, self.rec.keys);
+                const v = agent_connect.verdict(kind, p.binary, p.secret, .unknown, p.home_login);
+                p.credentials = v.credentials;
+                p.state = v.state;
+                p.set_keys = self.rec.keys;
+                p.set_at = self.rec.updated_at;
+            }
+            var next = old;
+            next.profiles = profiles;
+            return std.json.Stringify.valueAlloc(self.arena, next, .{});
+        }
+    };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var m: Merger = .{ .arena = arena.allocator(), .id = profile_id, .rec = rec };
+    try state.update(gpa, kv_key, &m);
 }
 
 fn envGet(env: ?*const std.process.Environ.Map, key: []const u8) ?[]const u8 {

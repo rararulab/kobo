@@ -77,6 +77,16 @@ pub fn secretState(kind: Kind, readable: bool, keys: ?[]const u8) SecretState {
     return .absent;
 }
 
+/// A probe that could not read the profile's secret defers to the key names the API recorded
+/// writing to it (`agent_credentials.Record`): present when one is a key `kind` reads.
+pub fn withRecorded(kind: Kind, probed: SecretState, recorded: []const []const u8) SecretState {
+    if (probed != .unknown) return probed;
+    for (recorded) |k| {
+        for (credentialKeys(kind)) |want| if (std.mem.eql(u8, k, want)) return .present;
+    }
+    return .unknown;
+}
+
 /// Where a profile's credentials come from. `not_needed`: the shell adapter.
 pub const Credentials = enum { secret, home, none, unknown, not_needed };
 /// unconnected: binary missing or no credentials; unknown: cannot tell (no probe access).
@@ -133,4 +143,12 @@ test "agent connect: verdict needs the binary and one credential source" {
     try std.testing.expectEqual(Verdict{ .credentials = .unknown, .state = .unknown }, verdict(.agy, true, .absent, .absent, null));
     try std.testing.expectEqual(Verdict{ .credentials = .secret, .state = .unconnected }, verdict(.gemini, false, .present, .absent, false));
     try std.testing.expectEqual(Verdict{ .credentials = .not_needed, .state = .connected }, verdict(.shell, true, .absent, .absent, null));
+}
+
+test "agent connect: recorded key names stand in only for an unreadable secret" {
+    const rec: []const []const u8 = &.{"CODEX_API_KEY"};
+    try std.testing.expectEqual(SecretState.present, withRecorded(.codex, .unknown, rec));
+    try std.testing.expectEqual(SecretState.unknown, withRecorded(.claude, .unknown, rec));
+    try std.testing.expectEqual(SecretState.unknown, withRecorded(.codex, .unknown, &.{}));
+    try std.testing.expectEqual(SecretState.absent, withRecorded(.codex, .absent, rec));
 }

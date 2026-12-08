@@ -1,3 +1,9 @@
+import type {
+  AgentCredentialResponse,
+  ClearAgentCredentialInput,
+  SetAgentCredentialInput,
+  SetAgentEnabledInput,
+} from "./agent-credentials";
 import { normalizeTelemetrySnapshot } from "./selectors";
 import type {
   AuthStatus,
@@ -117,6 +123,30 @@ export class KoboClient {
 
   async resolveGate(input: ResolveGateInput): Promise<MutationResponse> {
     return this.requestJson("/api/v1/gates/resolve", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  /** Write-only: saves one key to the profile's k8s secret. Rejects with an error name. */
+  async setAgentCredential(input: SetAgentCredentialInput): Promise<AgentCredentialResponse> {
+    return this.requestJson("/api/v1/agents/credentials", {
+      method: "POST",
+      body: JSON.stringify({ ...input, action: "set" }),
+    });
+  }
+
+  async clearAgentCredential(input: ClearAgentCredentialInput): Promise<AgentCredentialResponse> {
+    return this.requestJson("/api/v1/agents/credentials", {
+      method: "POST",
+      body: JSON.stringify({ ...input, action: "clear" }),
+    });
+  }
+
+  async setAgentEnabled(
+    input: SetAgentEnabledInput,
+  ): Promise<{ ok: boolean; profile_id: string; enabled: boolean }> {
+    return this.requestJson("/api/v1/agents/enabled", {
       method: "POST",
       body: JSON.stringify(input),
     });

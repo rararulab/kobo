@@ -1,22 +1,29 @@
-import { AgentAvatar } from "@/components/status-glyphs";
+import { AgentConnectPanel } from "@/components/agent-connect-panel";
+import { BrandIcon } from "@/components/brand-icon";
 import { Section } from "@/components/ui/section";
+import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import {
-  AGENT_ALERT_LABEL,
   type AgentConnectReport,
   type GatewaySnapshot,
+  type KoboClient,
   type UsageRecord,
+  agentStatusLine,
+  credentialErrorText,
   formatDuration,
-  isProfileCoolingDown,
-  selectAgentAlerts,
   selectAgentConnection,
 } from "@kobo/sdk";
+import { Plus } from "lucide-react";
+import { useState } from "react";
 
 interface GatewayViewProps {
   gateway?: GatewaySnapshot;
   /** k8s connection per profile; absent before the coordinator first saves one. */
   connect?: AgentConnectReport | null;
   usage: UsageRecord[];
+  client: KoboClient;
+  /** Refetch telemetry after a change. */
+  onChanged: () => void;
 }
 
 const TONE = {
@@ -26,66 +33,103 @@ const TONE = {
   off: "bg-faint-foreground",
 } as const;
 
-/** Agents as one list (status in plain words, the fix inline), then routing groups, then recent calls. */
-export function GatewayView({ gateway, connect, usage }: GatewayViewProps) {
+/** Agents as one list (magpie's Agents page: status in plain words, 接入/管理 and a toggle), then routing groups, then recent calls. */
+export function GatewayView({ gateway, connect, usage, client, onChanged }: GatewayViewProps) {
   const now = Math.floor(Date.now() / 1000);
   const profiles = gateway?.profiles ?? [];
   const groups = gateway?.groups ?? [];
   const recentUsage = usage.slice(-30).reverse();
-  const alertById = new Map(
-    (gateway ? selectAgentAlerts(gateway, now) : []).map((a) => [a.profile_id, a]),
-  );
+  const [panel, setPanel] = useState<{ open: boolean; profileId?: string }>({ open: false });
+  const [enabled, setEnabled] = useState<Record<string, boolean>>({});
+  const [toggleError, setToggleError] = useState("");
+
+  async function toggle(id: string, next: boolean) {
+    setEnabled((m) => ({ ...m, [id]: next }));
+    setToggleError("");
+    try {
+      await client.setAgentEnabled({ profile_id: id, enabled: next });
+      onChanged();
+    } catch (err) {
+      setEnabled((m) => ({ ...m, [id]: !next }));
+      setToggleError(credentialErrorText(err));
+    }
+  }
 
   return (
     <div className="flex flex-col gap-8">
-      <Section label="智能体" count={profiles.length}>
-        {profiles.map((p) => {
-          const alert = p.enabled ? alertById.get(p.id) : undefined;
-          const cooling = isProfileCoolingDown(p, now);
-          const conn = p.enabled ? selectAgentConnection(p, connect, now) : null;
-          const calls = usage.filter((u) => u.profile_id === p.id);
-          const passed = calls.filter((u) => u.passed).length;
-          const memberOf = groups.filter((g) => g.members.includes(p.id)).map((g) => g.name);
-          const [tone, status] = !p.enabled
-            ? (["off", "已停用"] as const)
-            : conn
-              ? ([conn.tone, conn.label] as const)
-              : alert
-                ? ([
-                    alert.category === "quota" ? "warn" : "danger",
-                    AGENT_ALERT_LABEL[alert.category],
-                  ] as const)
-                : cooling
-                  ? (["warn", `冷却中 ${p.cooldown_until - now}s`] as const)
-                  : (["live", "就绪"] as const);
-          return (
-            <div key={p.id} className="flex items-center gap-3.5 px-4 py-3">
-              <AgentAvatar name={p.id} kind={p.kind} size="md" />
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-body text-foreground">{p.id}</div>
-                <div className="flex items-center gap-1.5 text-caption text-muted-foreground">
-                  <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", TONE[tone])} />
-                  <span className="shrink-0">{status}</span>
-                  <span className="truncate" title={conn?.reason ?? alert?.detail}>
-                    ·{" "}
-                    {conn
-                      ? conn.hint || conn.reason
-                      : alert?.fix || `${p.kind} · ${p.model || "默认模型"}`}
-                  </span>
-                </div>
-              </div>
-              {memberOf.length > 0 ? (
-                <span className="hidden text-label text-muted-foreground md:inline">
-                  {memberOf.join(" · ")}
-                </span>
-              ) : null}
-              <span className="w-20 shrink-0 text-right text-label tabular-nums text-muted-foreground">
-                {calls.length > 0 ? `${passed}/${calls.length} 成功` : "空闲"}
-              </span>
+      <div className="flex flex-col gap-2">
+        <div className="divide-y divide-border overflow-hidden rounded-2xl border border-surface-border bg-surface">
+          {profiles.length === 0 ? (
+            <div className="px-4 py-6 text-center text-label text-muted-foreground">
+              还没有智能体。
             </div>
-          );
-        })}
-      </Section>
+          ) : null}
+          {profiles.map((p) => {
+            const on = enabled[p.id] ?? p.enabled;
+            const conn = selectAgentConnection(p, connect, now);
+            const line = agentStatusLine({ ...p, enabled: on }, conn, now);
+            const calls = usage.filter((u) => u.profile_id === p.id);
+            const passed = calls.filter((u) => u.passed).length;
+            const connected = conn?.label === "已接入" || conn?.label === "冷却中";
+            return (
+              <div key={p.id} className="flex items-center gap-4 px-5 py-3.5">
+                <BrandIcon brand={p.kind} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-title-sm font-medium text-foreground">{p.id}</div>
+                  <div
+                    className="flex items-center gap-1.5 text-body text-muted-foreground"
+                    title={conn ? `${conn.reason}${conn.hint ? `\n${conn.hint}` : ""}` : undefined}
+                  >
+                    <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", TONE[line.tone])} />
+                    <span className="truncate">{line.text}</span>
+                  </div>
+                </div>
+                <span className="hidden w-20 shrink-0 text-right text-label tabular-nums text-muted-foreground sm:inline">
+                  {calls.length > 0 ? `${passed}/${calls.length} 成功` : "空闲"}
+                </span>
+                {p.kind === "shell" || p.kind === "agy" ? (
+                  <span className="w-16 shrink-0" />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setPanel({ open: true, profileId: p.id })}
+                    className="h-8 w-16 shrink-0 rounded-lg bg-muted text-label text-foreground transition-colors hover:bg-surface-hover"
+                  >
+                    {connected ? "管理" : "接入"}
+                  </button>
+                )}
+                <Switch
+                  checked={on}
+                  label={`${p.id} ${on ? "已启用" : "已停用"}`}
+                  onCheckedChange={(next) => void toggle(p.id, next)}
+                />
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex items-center px-1">
+          {toggleError ? (
+            <span className="text-caption text-[var(--state-danger)]">{toggleError}</span>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => setPanel({ open: true })}
+            className="ml-auto inline-flex items-center gap-1 text-label text-muted-foreground hover:text-foreground"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            接入智能体
+          </button>
+        </div>
+      </div>
+      <AgentConnectPanel
+        open={panel.open}
+        onOpenChange={(open) => setPanel((s) => ({ ...s, open }))}
+        client={client}
+        profiles={profiles}
+        connect={connect}
+        profileId={panel.profileId}
+        onChanged={onChanged}
+      />
 
       <Section label="路由组" count={groups.length} aside="按顺序尝试，直到有一个响应">
         {groups.length === 0 ? (

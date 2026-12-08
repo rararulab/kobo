@@ -61,3 +61,21 @@ pub fn persist(gpa: Allocator, arena: Allocator, state: *state_db.StateDb, prof:
     try state.update(gpa, try keyAlloc(arena, prof.id), &m);
     apply(prof, m.merged);
 }
+
+/// A profile's enabled flag as the console set it (`POST /api/v1/agents/enabled`), one kv row per
+/// profile for the same reason as health: a worker's whole-snapshot save would revert it.
+const enabled_prefix = "gateway_enabled:";
+
+/// Overrides each profile's `enabled` with its stored row, when it has one.
+pub fn overlayEnabled(gpa: Allocator, arena: Allocator, state: *state_db.StateDb, profiles: []AgentProfile) !void {
+    for (profiles) |*prof| {
+        const raw = try state.getAlloc(gpa, try std.fmt.allocPrint(arena, enabled_prefix ++ "{s}", .{prof.id})) orelse continue;
+        defer gpa.free(raw);
+        prof.enabled = std.mem.eql(u8, raw, "true");
+    }
+}
+
+pub fn putEnabled(arena: Allocator, state: *state_db.StateDb, profile_id: []const u8, enabled: bool) !void {
+    limits.assert(profile_id.len > 0);
+    try state.put(try std.fmt.allocPrint(arena, enabled_prefix ++ "{s}", .{profile_id}), if (enabled) "true" else "false");
+}
