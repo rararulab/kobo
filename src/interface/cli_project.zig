@@ -25,7 +25,7 @@ pub fn cmdSpawn(ctx: *cli.Context, argv: args_mod.ArgView) !void {
 }
 
 const usage =
-    \\Usage: kobo project register <id> <name> <repo_path> [--verify <cmd>] [--holdout <cmd>] [--budget <cents>] [--runner <kind>] [--docs <a.md,b.md>] [--stack <zig|rust|go|ts>]
+    \\Usage: kobo project register <id> <name> <repo_path> [--verify <cmd>] [--holdout <cmd>] [--budget <cents>] [--daily-cap <cents, 0 = none>] [--soft-budget] [--runner <kind>] [--docs <a.md,b.md>] [--stack <zig|rust|go|ts>]
     \\         [--auto-merge-releases=false] [--promote-after-days <n>]
     \\       kobo project adopt <owner/repo> [--id <ID>] [--create] [--gitops <owner/repo>]
     \\
@@ -49,8 +49,10 @@ pub fn cmdProject(ctx: *cli.Context, argv: args_mod.ArgView) !void {
         .budget_cents = flags.intOr(u64, "--budget", 5000),
         .auto_merge_releases = !(flags.has("--auto-merge-releases=false") or std.mem.eql(u8, flags.strOr("--auto-merge-releases", "true"), "false")),
         .promote_after_days = flags.intOr(u32, "--promote-after-days", 3),
+        .daily_cap_cents = flags.int(u64, "--daily-cap"),
     };
     if (proj.promote_after_days < 1 or proj.promote_after_days > limits.max_promote_days) return ctx.out.writeAll("--promote-after-days must be 1..365\n");
+    proj.blueprint.soft_budget = flags.has("--soft-budget");
     if (flags.str("--runner")) |r| proj.blueprint.implementer_runner = model.runnerKindFromString(r) orelse .agy;
     const p = try ctx.store.ledger.registerProject(proj);
     try ctx.store.save();

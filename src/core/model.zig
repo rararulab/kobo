@@ -85,7 +85,9 @@ pub const BlueprintConfig = struct {
     max_verify_retries: u32 = 2,
     max_research_rounds: u32 = 2,
     default_ticket_budget_cents: u64 = 5000,
-    hard_budget_cap: bool = false,
+    /// Opt-out of the hard cap: an over-budget ticket only notifies and keeps running. Off by
+    /// default (it replaced `hard_budget_cap`, which defaulted to soft and was persisted as such).
+    soft_budget: bool = false,
     implementer_runner: RunnerKind = .agy,
     reviewer_runner: RunnerKind = .codex,
     researcher_runner: RunnerKind = .agy,
@@ -100,6 +102,13 @@ pub const Project = struct {
     cloud_target: []const u8 = "multi-cloud-gitops",
     budget_cents: u64 = 100_000,
     spent_cents: u64 = 0,
+    /// Daily spend cap (UTC day): null = default (`engine/budget.zig`), 0 = no cap.
+    daily_cap_cents: ?u64 = null,
+    /// Spend on `spend_day` (days since the unix epoch, UTC).
+    day_spent_cents: u64 = 0,
+    spend_day: i64 = 0,
+    /// The UTC day the daily-cap event was last recorded, so it is logged once per day.
+    cap_event_day: i64 = 0,
     active_sha: []const u8 = "",
     previous_good_sha: []const u8 = "",
     verify_cmd: []const u8 = "zig build check",

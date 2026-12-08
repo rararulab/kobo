@@ -8,7 +8,6 @@ const research_mod = @import("../engine/research.zig");
 const review_mod = @import("../engine/review.zig");
 const planner_mod = @import("../engine/planner.zig");
 const ops_mod = @import("../engine/ops.zig");
-const gh_engine = @import("../engine/github.zig");
 const workspace_refresh = @import("../engine/workspace_refresh.zig");
 const store_mod = @import("store.zig");
 const runner = @import("runner.zig");
@@ -20,6 +19,8 @@ const RunLog = @import("run_log.zig").RunLog;
 const state_db = @import("state_db.zig");
 const lease_policy = @import("../engine/lease_policy.zig");
 const leases = @import("leases.zig");
+const budget_io = @import("budget_io.zig");
+const budget = @import("../engine/budget.zig");
 
 /// Imperative Runtime Driver: executes `StepAction`s emitted by Sans-I/O `src/engine/`
 /// inside sandboxes/worktrees/gateways and feeds `StepOutcome` back into `src/engine/`.
@@ -33,7 +34,6 @@ pub const StepHooks = struct {
     release_cmd: ?[]const u8 = null,
     /// Research notes dir: relative paths land in the ticket's workspace, absolute ones as given.
     adr_dir: []const u8 = "docs/adr",
-    step_cost_cents: u64 = 10,
     candidate_sha_override: ?[]const u8 = null,
     use_worktree: bool = false,
     sandbox_policy: sandbox_mod.SandboxPolicy = .{ .backend = .none },
@@ -136,10 +136,10 @@ pub fn tickTicket(store: *store_mod.Store, ticket_id: []const u8, hooks: StepHoo
     return switch (action) {
         .run_research => |r| execResearchStep(store, repo_path, state_dir, r, hooks),
         .run_implement => |imp| execImplementStep(store, pid, repo_path, state_dir, imp.ticket_id, imp.title, imp.prompt, imp.seq, hooks),
-        .run_verify => |v| execVerifyStep(store, repo_path, state_dir, v.ticket_id, hooks.verify_cmd orelse v.verify_cmd, v.seq, hooks),
-        .run_review => |rev| execReviewStep(store, repo_path, state_dir, rev.ticket_id, rev.kind, rev.prompt, rev.seq, hooks),
+        .run_verify => |v| execVerifyStep(store, pid, repo_path, state_dir, v.ticket_id, hooks.verify_cmd orelse v.verify_cmd, v.seq, hooks),
+        .run_review => |rev| execReviewStep(store, pid, repo_path, state_dir, rev.ticket_id, rev.kind, rev.prompt, rev.seq, hooks),
         .run_holdout => |h| execHoldoutStep(store, pid, repo_path, state_dir, h.ticket_id, h.kind, hooks.holdout_cmd orelse h.holdout_cmd, h.seq, hooks),
-        .run_release => |rel| execReleaseStep(store, repo_path, state_dir, rel.ticket_id, hooks.release_cmd orelse rel.deploy_cmd, rel.seq, hooks),
+        .run_release => |rel| execReleaseStep(store, pid, repo_path, state_dir, rel.ticket_id, hooks.release_cmd orelse rel.deploy_cmd, rel.seq, hooks),
         .completed => unreachable,
     };
 }
@@ -163,7 +163,7 @@ fn execResearchStep(store: *store_mod.Store, repo_path: []const u8, state_dir: [
 
         var env = try ExecEnv.prepare(store.gpa, store.io, store.runs, repo_path, state_dir, r.ticket_id, rs_hooks);
         defer env.deinit(store.gpa);
-        outcome = try dispatchOrShell(store.gpa, store.io, &store.state, &env, rs_hooks, hooks.research_poc_cmd, "research", r.prompt, state_dir, run_id);
+        outcome = try dispatchOrShell(store.gpa, store.io, &store.state, &env, rs_hooks, hooks.research_poc_cmd, r.project_id, "research", r.prompt, state_dir, run_id);
         errdefer outcome.deinit(store.gpa);
         workspace = try store.gpa.dupe(u8, env.cwd);
     }
@@ -179,7 +179,7 @@ fn execResearchStep(store: *store_mod.Store, repo_path: []const u8, state_dir: [
         .hypothesis = r.hypothesis,
         .poc_cmd = hooks.research_poc_cmd orelse "agent:research",
         .adr_dir = hooks.adr_dir,
-        .cost_cents = outcome.cost_cents orelse hooks.step_cost_cents,
+        .cost_cents = outcome.cost_cents.?,
     }, verdict, &outcome);
     limits.assert(out.poc_passed == verdict.resolved);
     const res = try applyAndSave(store, hooks, r.ticket_id, .{ .research = .{
@@ -230,7 +230,7 @@ fn execImplementStep(store: *store_mod.Store, pid: []const u8, repo_path: []cons
         if (env.sandbox) |*sb| refresh_note = try sandbox_mod.refreshWorkspace(store.gpa, store.io, repo_path, sb, impl_hooks.sandbox_policy, store.runs, refresh_id);
         const impl_prompt = if (refresh_note) |n| try workspace_refresh.promptWithNoteAlloc(store.gpa, prompt, n) else prompt;
         defer if (refresh_note != null) store.gpa.free(impl_prompt);
-        outcome = try dispatchOrShell(store.gpa, store.io, &store.state, &env, impl_hooks, impl_hooks.implement_cmd, "implement", impl_prompt, state_dir, run_id);
+        outcome = try dispatchOrShell(store.gpa, store.io, &store.state, &env, impl_hooks, impl_hooks.implement_cmd, pid, "implement", impl_prompt, state_dir, run_id);
         errdefer outcome.deinit(store.gpa);
         sha = try resolveCandidateSha(store.gpa, store.io, &env, repo_path, tid, title, impl_hooks);
     }
@@ -248,14 +248,14 @@ fn execImplementStep(store: *store_mod.Store, pid: []const u8, repo_path: []cons
         .candidate_sha = sha,
         .exit_code = outcome.exit_code,
         .run_ref = outcome.run_ref,
-        .cost_cents = outcome.cost_cents orelse hooks.step_cost_cents,
+        .cost_cents = outcome.cost_cents.?,
     } });
 
     if (!was_over) {
         if (store.ledger.findTicket(tid)) |t| {
             if (store.ledger.findProjectConst(t.project_id)) |p| {
-                if (blueprint.isSoftBudgetExceeded(t, p) and !p.blueprint.hard_budget_cap) {
-                    notifyBudgetAdvisoryBestEffort(store.gpa, store.io, repo_path, t, p);
+                if (blueprint.isSoftBudgetExceeded(t, p) and p.blueprint.soft_budget) {
+                    budget_io.notifySoftBudgetBestEffort(store.gpa, store.io, repo_path, t, p);
                 }
             }
         }
@@ -263,30 +263,7 @@ fn execImplementStep(store: *store_mod.Store, pid: []const u8, repo_path: []cons
     return res;
 }
 
-const feedback_marker = @import("../engine/feedback.zig").bot_marker;
-
-fn notifyBudgetAdvisoryBestEffort(gpa: Allocator, io: Io, repo_path: []const u8, t: *const model.Ticket, p: *const model.Project) void {
-    const issue_num = gh_engine.extractIssueNumber(t.title) orelse gh_engine.extractIssueNumber(t.brief);
-    const body = std.fmt.allocPrint(
-        gpa,
-        feedback_marker ++ "Heads-up from **Kobo**: `{s}` reached its soft budget threshold (`{d}/{d}c`, project `{d}/{d}c`). Continuing autonomously without blocking.",
-        .{ t.id, t.spent_cents, t.budget_cents, p.spent_cents, p.budget_cents },
-    ) catch return;
-    defer gpa.free(body);
-
-    if (issue_num) |num| {
-        const num_str = std.fmt.allocPrint(gpa, "{d}", .{num}) catch return;
-        defer gpa.free(num_str);
-        const res = std.process.run(gpa, io, .{
-            .argv = &.{ "gh", "issue", "comment", num_str, "--body", body },
-            .cwd = .{ .path = repo_path },
-        }) catch return;
-        gpa.free(res.stdout);
-        gpa.free(res.stderr);
-    }
-}
-
-fn execVerifyStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []const u8, tid: []const u8, verify_cmd: []const u8, seq: u64, hooks: StepHooks) !blueprint.TickResult {
+fn execVerifyStep(store: *store_mod.Store, pid: []const u8, repo_path: []const u8, state_dir: []const u8, tid: []const u8, verify_cmd: []const u8, seq: u64, hooks: StepHooks) !blueprint.TickResult {
     const run_id = try std.fmt.allocPrint(store.gpa, "verify-{s}-{d}", .{ tid, seq });
     defer store.gpa.free(run_id);
 
@@ -305,11 +282,12 @@ fn execVerifyStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []c
         .passed = outcome.passed,
         .exit_code = outcome.exit_code,
         .run_ref = outcome.run_ref,
+        .cost_cents = try budget_io.chargeShell(store.gpa, store.io, &store.state, .from(pid, "verify", run_id, outcome)),
     } });
     return res;
 }
 
-fn execReviewStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []const u8, tid: []const u8, kind: model.TicketKind, prompt: []const u8, seq: u64, hooks: StepHooks) !blueprint.TickResult {
+fn execReviewStep(store: *store_mod.Store, pid: []const u8, repo_path: []const u8, state_dir: []const u8, tid: []const u8, kind: model.TicketKind, prompt: []const u8, seq: u64, hooks: StepHooks) !blueprint.TickResult {
     const run_id = try std.fmt.allocPrint(store.gpa, "review-{s}-{d}", .{ tid, seq });
     defer store.gpa.free(run_id);
 
@@ -330,19 +308,21 @@ fn execReviewStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []c
             }
             audit.deinit(store.gpa);
         }
-        break :blk try dispatchOrShell(store.gpa, store.io, &store.state, &env, hooks, hooks.review_cmd, "review", prompt, state_dir, run_id);
+        break :blk try dispatchOrShell(store.gpa, store.io, &store.state, &env, hooks, hooks.review_cmd, pid, "review", prompt, state_dir, run_id);
     };
     defer if (outcome) |*o| o.deinit(store.gpa);
 
     // The verdict line decides, not the CLI exit code (an agent exits 0 whatever it concluded).
     const verdict: review_mod.Verdict = if (outcome) |o| review_mod.verdictFor(o.exit_code, o.stdout) else .{ .reject = "tamper guard" };
-    const res = try applyAndSave(store, hooks, tid, .{ .review = .{
-        .passed = verdict.approved(),
-        .reason = if (verdict.approved()) "" else verdict.reject,
-        .tamper_violation = tamper_msg,
-        .run_ref = if (outcome) |o| o.run_ref else "",
-        .cost_cents = if (outcome) |o| o.cost_cents orelse hooks.step_cost_cents else hooks.step_cost_cents,
-    } });
+    const res = try applyAndSave(store, hooks, tid, .{
+        .review = .{
+            .passed = verdict.approved(),
+            .reason = if (verdict.approved()) "" else verdict.reject,
+            .tamper_violation = tamper_msg,
+            .run_ref = if (outcome) |o| o.run_ref else "",
+            .cost_cents = if (outcome) |o| o.cost_cents.? else 0, // the tamper guard runs nothing
+        },
+    });
     return res;
 }
 
@@ -353,6 +333,7 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
     const HoldoutBundle = struct { repo: runner.RunOutcome, ext: ?holdout_io.ExternalHoldoutRun, rg: ?@import("../engine/acceptance.zig").DiffAuditResult };
     const holdouts = try store.holdoutsLoad(store.gpa, pid); // read under the ledger lock
     defer holdouts.deinit(store.gpa);
+    const started = Io.Timestamp.now(store.io, .awake);
     const bundle: HoldoutBundle = blk: {
         const unlock = ScopedUnlock.enter(hooks.ledger_mutex, store.io);
         defer unlock.exit();
@@ -383,11 +364,14 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
     const err_msg = if (!repo_out.passed) "Holdout scenario failed" else if (!ext_ok) ext_opt.?.summary else if (!rg_ok) rg_opt.?.summary else "";
     const run_ref = if (ext_opt) |e| (if (e.run_ref.len > 0) e.run_ref else repo_out.run_ref) else repo_out.run_ref;
 
-    const res = try applyAndSave(store, hooks, tid, .{ .holdout = .{ .passed = all_ok, .failure_summary = err_msg, .run_ref = run_ref } });
+    var spent: budget_io.ShellStep = .from(pid, "holdout", run_id, repo_out);
+    spent.duration_ms = budget_io.elapsedMs(store.io, started); // the repo command plus external holdouts
+    const cents = try budget_io.chargeShell(store.gpa, store.io, &store.state, spent);
+    const res = try applyAndSave(store, hooks, tid, .{ .holdout = .{ .passed = all_ok, .failure_summary = err_msg, .run_ref = run_ref, .cost_cents = cents } });
     return res;
 }
 
-fn execReleaseStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []const u8, tid: []const u8, deploy_cmd: []const u8, seq: u64, hooks: StepHooks) !blueprint.TickResult {
+fn execReleaseStep(store: *store_mod.Store, pid: []const u8, repo_path: []const u8, state_dir: []const u8, tid: []const u8, deploy_cmd: []const u8, seq: u64, hooks: StepHooks) !blueprint.TickResult {
     if (deploy_cmd.len == 0) return applyAndSave(store, hooks, tid, .{ .release = .{ .passed = false, .no_command = true } });
     const run_id = try std.fmt.allocPrint(store.gpa, "release-{s}-{d}", .{ tid, seq });
     defer store.gpa.free(run_id);
@@ -426,7 +410,8 @@ fn execReleaseStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []
     defer outcome.deinit(store.gpa);
 
     const log_tail = if (outcome.stdout.len > 3000) outcome.stdout[outcome.stdout.len - 3000 ..] else outcome.stdout;
-    const res = try applyAndSave(store, hooks, tid, .{ .release = .{ .passed = outcome.passed, .exit_code = outcome.exit_code, .failure_summary = log_tail } });
+    const cents = try budget_io.chargeShell(store.gpa, store.io, &store.state, .from(pid, "release", run_id, outcome));
+    const res = try applyAndSave(store, hooks, tid, .{ .release = .{ .passed = outcome.passed, .exit_code = outcome.exit_code, .failure_summary = log_tail, .cost_cents = cents } });
     return res;
 }
 
@@ -447,7 +432,9 @@ pub fn executeResearch(store: *store_mod.Store, req: research_mod.ResearchReques
     defer rendered.deinit(store.gpa);
     try Io.Dir.cwd().writeFile(store.io, .{ .sub_path = adr_path, .data = rendered.markdown });
 
-    const out = try research_mod.recordResearchOutcome(&store.ledger, req, poc.passed, rendered.decision, adr_path);
+    var charged = req;
+    charged.cost_cents = try budget_io.chargeShell(store.gpa, store.io, &store.state, .from(req.project_id, "research", run_id, poc));
+    const out = try research_mod.recordResearchOutcome(&store.ledger, charged, poc.passed, rendered.decision, adr_path);
     try store.save();
     return out;
 }
@@ -519,10 +506,13 @@ fn runPlannerOrOverride(store: *store_mod.Store, proj: *const model.Project, req
     defer store.gpa.free(prompt);
     var gw = try gateway_mod.Gateway.init(store.gpa, store.io, store.state_dir, &store.state);
     defer gw.deinit();
+    gw.project_id = proj.id;
     const run_id = try std.fmt.allocPrint(store.gpa, "plan-{s}-{d}", .{ proj.id, store.ledger.next_seq });
     defer store.gpa.free(run_id);
     var disp = try gw.dispatch(store.runs, "research", proj.repo_path, prompt, run_id);
     defer disp.deinit(store.gpa);
+    // A planner job has no ticket: the project pays.
+    _ = try budget.charge(&store.ledger, proj.id, "", disp.outcome.cost_cents.?);
     if (!disp.outcome.passed) return error.PlannerAgentFailed;
     return .{ .raw = try store.gpa.dupe(u8, disp.outcome.stdout), .run_ref = try store.gpa.dupe(u8, disp.outcome.run_ref), .winner = try store.ledger.dupeStr(disp.selected_profile_id) };
 }
@@ -541,10 +531,17 @@ fn applyAndSave(store: *store_mod.Store, hooks: StepHooks, tid: []const u8, outc
     return res;
 }
 
-fn dispatchOrShell(gpa: Allocator, io: Io, state: *state_db.StateDb, env: *const ExecEnv, hooks: StepHooks, shell_override: ?[]const u8, group: []const u8, prompt: []const u8, state_dir: []const u8, run_id: []const u8) !runner.RunOutcome {
-    if (shell_override) |cmd| return env.runShell(gpa, io, hooks, cmd, run_id);
+/// The outcome always carries the step's cost: the agents' (reported or estimated), or the shell rate.
+fn dispatchOrShell(gpa: Allocator, io: Io, state: *state_db.StateDb, env: *const ExecEnv, hooks: StepHooks, shell_override: ?[]const u8, pid: []const u8, group: []const u8, prompt: []const u8, state_dir: []const u8, run_id: []const u8) !runner.RunOutcome {
+    if (shell_override) |cmd| {
+        var o = try env.runShell(gpa, io, hooks, cmd, run_id);
+        errdefer o.deinit(gpa);
+        o.cost_cents = try budget_io.chargeShell(gpa, io, state, .from(pid, group, run_id, o));
+        return o;
+    }
     var gw = try gateway_mod.Gateway.init(gpa, io, state_dir, state);
     defer gw.deinit();
+    gw.project_id = pid;
     const sb_ptr: ?*const sandbox_mod.SandboxHandle = if (env.sandbox) |*s| s else null;
     const disp = try gw.dispatchWithSandbox(env.log, group, env.cwd, prompt, run_id, sb_ptr, hooks.sandbox_policy);
     return disp.outcome;

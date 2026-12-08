@@ -8,6 +8,7 @@ import type {
   MutationResponse,
   NodeSummary,
   ResolveGateInput,
+  SpendReport,
   TelemetrySnapshot,
   TicketActionInput,
   TicketDetail,
@@ -78,6 +79,11 @@ export class KoboClient {
 
   async fetchTicketDetail(ticketId: string): Promise<TicketDetail> {
     return this.requestJson<TicketDetail>(`/api/v1/tickets/${encodeURIComponent(ticketId)}`);
+  }
+
+  /** Spend over the last `days` UTC days (server default 14, max 90). */
+  async fetchSpend(days = 14): Promise<SpendReport> {
+    return this.requestJson<SpendReport>(`/api/v1/spend?days=${Math.trunc(days)}`);
   }
 
   async createTicket(input: CreateTicketInput): Promise<MutationResponse> {

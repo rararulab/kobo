@@ -8,6 +8,7 @@ const agent_health = @import("../engine/agent_health.zig");
 const sandbox_mod = @import("sandbox.zig");
 const agent_cli = @import("agent_cli.zig");
 const agent_usage = @import("../engine/agent_usage.zig");
+const cost = @import("../engine/cost.zig");
 const state_db = @import("state_db.zig");
 
 /// Unified Multi-Agent Gateway:
@@ -50,8 +51,11 @@ pub const UsageRecord = struct {
     duration_ms: i64,
     /// "run:<run_id>": the attempt's row in the `runs` table.
     run_ref: []const u8,
-    /// Billed cost of this attempt; 0 when the CLI does not report one.
+    /// Billed cost of this attempt, or its duration estimate when `estimated`.
     cost_cents: u64 = 0,
+    estimated: bool = false,
+    /// The project charged for this attempt ("" for ad-hoc dispatches).
+    project_id: []const u8 = "",
 };
 
 pub const DispatchResult = struct {
@@ -74,6 +78,8 @@ pub const Gateway = struct {
     state: *state_db.StateDb,
     profiles: std.ArrayList(AgentProfile) = .empty,
     groups: std.ArrayList(RoutingGroup) = .empty,
+    /// Recorded on usage rows so spend can be totalled per project.
+    project_id: []const u8 = "",
 
     pub fn init(gpa: Allocator, io: Io, state_dir: []const u8, state: *state_db.StateDb) !Gateway {
         var self: Gateway = .{
@@ -100,7 +106,7 @@ pub const Gateway = struct {
         self.gpa.free(self.state_dir);
     }
 
-    fn nowUnix(self: *const Gateway) i64 {
+    pub fn nowUnix(self: *const Gateway) i64 {
         return @intCast(@divTrunc(Io.Timestamp.now(self.io, .real).nanoseconds, std.time.ns_per_s));
     }
 
@@ -123,7 +129,7 @@ pub const Gateway = struct {
         try self.addGroup("sre", &.{ "agy-impl", "gemini-impl", "codex-impl" });
     }
 
-    fn addGroup(self: *Gateway, name: []const u8, raw_members: []const []const u8) !void {
+    pub fn addGroup(self: *Gateway, name: []const u8, raw_members: []const []const u8) !void {
         const a = self.arena.allocator();
         var members = try a.alloc([]const u8, raw_members.len);
         for (raw_members, 0..) |m, idx| members[idx] = try a.dupe(u8, m);
@@ -198,7 +204,7 @@ pub const Gateway = struct {
         var last_outcome: ?runner.RunOutcome = null;
         var last_profile_id: []const u8 = order.items[0];
         // Failed attempts are billed too: the step's cost is the sum over its failovers.
-        var spent: ?u64 = null;
+        var spent: u64 = 0;
 
         for (order.items) |pid| {
             const prof = self.findProfile(pid) orelse continue;
@@ -212,8 +218,9 @@ pub const Gateway = struct {
 
             const resume_session = try agent_cli.canResume(self.gpa, self.io, sb_handle, grp.name, prof);
             var outcome = try self.invokeProfile(log, prof, resume_session, cwd, prompt, run_id, sb_handle, sb_policy);
-            try self.recordUsage(grp.name, prof, run_id, attempts, outcome);
-            if (outcome.cost_cents) |c| spent = (spent orelse 0) + c;
+            const charge = cost.charge(outcome.cost_cents, outcome.duration_ms, cost.agentRate(@tagName(prof.kind), prof.cents_per_minute));
+            try self.recordUsage(grp.name, prof, run_id, attempts, outcome, charge);
+            spent += charge.cents;
             outcome.cost_cents = spent;
 
             if (outcome.passed) {
@@ -248,7 +255,7 @@ pub const Gateway = struct {
         };
     }
 
-    fn recordUsage(self: *const Gateway, group: []const u8, prof: *const AgentProfile, run_id: []const u8, attempt: u32, outcome: runner.RunOutcome) !void {
+    fn recordUsage(self: *const Gateway, group: []const u8, prof: *const AgentProfile, run_id: []const u8, attempt: u32, outcome: runner.RunOutcome, charge: cost.Charge) !void {
         try self.appendUsage(.{
             .timestamp = self.nowUnix(),
             .run_id = run_id,
@@ -262,7 +269,9 @@ pub const Gateway = struct {
             .rate_limited = containsAny(outcome.stdout, outcome.stderr, &rate_limit_markers),
             .duration_ms = outcome.duration_ms,
             .run_ref = outcome.run_ref,
-            .cost_cents = outcome.cost_cents orelse 0,
+            .cost_cents = charge.cents,
+            .estimated = charge.estimated,
+            .project_id = self.project_id,
         });
     }
 
@@ -383,11 +392,16 @@ pub const Gateway = struct {
     }
 
     fn appendUsage(self: *const Gateway, rec: UsageRecord) !void {
-        const doc = try std.json.Stringify.valueAlloc(self.gpa, rec, .{});
-        defer self.gpa.free(doc);
-        try self.state.appendUsage(doc);
+        try appendUsageRecord(self.gpa, self.state, rec);
     }
 };
+
+/// Appends one usage row; shell steps (`step_cost.zig`) record theirs here too.
+pub fn appendUsageRecord(gpa: Allocator, state: *state_db.StateDb, rec: UsageRecord) !void {
+    const doc = try std.json.Stringify.valueAlloc(gpa, rec, .{});
+    defer gpa.free(doc);
+    try state.appendUsage(doc);
+}
 
 /// The state db key holding the `GatewaySnapshot` JSON.
 const state_key = state_db.StateDb.gateway_key;
@@ -448,6 +462,10 @@ test "gateway failover skips rate-limited primary, places cooldown, and succeeds
     var res2 = try gw.dispatch(store.runs, "implement", ".", "fix bug 2", "gw-test-2");
     defer res2.deinit(gpa);
     try std.testing.expectEqual(@as(u32, 0), res2.failovers);
+    // No CLI-reported cost: every attempt row carries a duration estimate, flagged as such.
+    const tail = try store.state.usageTailJsonAlloc(gpa, 10);
+    defer gpa.free(tail);
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, tail, "\"estimated\":true"));
 }
 
 test "gateway reads claude's billed cost, sums it over failovers, and hands on the final text" {
@@ -547,38 +565,4 @@ test "gateway shares quota/auth health across profiles on the same account" {
     try std.testing.expectEqualStrings("acct2-impl", res.selected_profile_id);
     try std.testing.expectEqual(@as(u32, 2), res.attempts);
     try std.testing.expect(gw.findProfile("acct1-plan").?.unavailable_reason.len > 0);
-}
-
-test "gateway escalates an auth cooldown per repeated strike and clears strikes on success" {
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-    const tmp_dir = ".factory/test-gateway-strikes";
-    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
-    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
-    var store = try store_mod.Store.init(gpa, io, tmp_dir);
-    defer store.deinit();
-    var gw = try Gateway.init(gpa, io, tmp_dir, &store.state);
-    defer gw.deinit();
-    const a = gw.arena.allocator();
-    gw.profiles.clearRetainingCapacity();
-    try gw.profiles.append(gpa, .{ .id = try a.dupe(u8, "auth"), .kind = .shell, .shell_cmd = try a.dupe(u8, "echo 'Not logged in' >&2; exit 1") });
-    gw.groups.clearRetainingCapacity();
-    try gw.addGroup("implement", &.{"auth"});
-
-    var cooldowns: [3]i64 = undefined;
-    for (&cooldowns, 0..) |*c, i| {
-        const run_id = try std.fmt.allocPrint(gpa, "gw-strike-{d}", .{i});
-        defer gpa.free(run_id);
-        try std.testing.expectError(error.AllAgentsUnavailable, gw.dispatch(store.runs, "implement", ".", "fix", run_id));
-        const prof = gw.findProfile("auth").?;
-        c.* = prof.cooldown_until - gw.nowUnix();
-        prof.cooldown_until = 0; // the cooldown elapsed
-    }
-    try std.testing.expect(cooldowns[0] <= 3600 and cooldowns[0] > 3500);
-    try std.testing.expect(cooldowns[1] > 3 * 3600 and cooldowns[2] > 11 * 3600);
-
-    gw.findProfile("auth").?.shell_cmd = try a.dupe(u8, "true");
-    var ok = try gw.dispatch(store.runs, "implement", ".", "fix", "gw-strike-ok");
-    defer ok.deinit(gpa);
-    try std.testing.expectEqual(@as(u32, 0), gw.findProfile("auth").?.unavailable_strikes);
 }
