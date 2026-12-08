@@ -17,6 +17,11 @@ pub const ScheduleQueue = struct {
     /// Stages whose next step needs an agent group that is entirely cooling down (quota/auth).
     /// Tickets there are left untouched this cycle instead of failing with AllAgentsUnavailable.
     skip_stages: std.EnumSet(model.Stage) = .initEmpty(),
+    /// Claims made so far, and the number of each project's latest claim (owned keys). Within a
+    /// priority the project claimed longest ago goes first, so one project's backlog cannot
+    /// starve another's.
+    claims: u64 = 0,
+    last_claim: std.StringHashMapUnmanaged(u64) = .empty,
 
     pub fn init(gpa: Allocator, max_verify_slots: u32) ScheduleQueue {
         limits.assert(max_verify_slots >= 1);
@@ -27,6 +32,9 @@ pub const ScheduleQueue = struct {
         var it = self.in_flight.keyIterator();
         while (it.next()) |k| self.gpa.free(k.*);
         self.in_flight.deinit(self.gpa);
+        var pit = self.last_claim.keyIterator();
+        while (pit.next()) |k| self.gpa.free(k.*);
+        self.last_claim.deinit(self.gpa);
     }
 
     pub fn claimNext(self: *ScheduleQueue, l: *ledger_mod.Ledger, project_filter: ?[]const u8) !?[]u8 {
@@ -34,11 +42,31 @@ pub const ScheduleQueue = struct {
         for (l.tickets.items) |*t| {
             if (!self.isClaimable(l, t, project_filter)) continue;
             if (self.in_flight.contains(t.id)) continue;
-            if (best == null or t.priority < best.?.priority) best = t;
+            if (best == null or self.claimsBefore(t, best.?)) best = t;
         }
         const b = best orelse return null;
         try self.in_flight.put(self.gpa, try self.gpa.dupe(u8, b.id), {});
+        try self.noteClaim(b.project_id);
         return try self.gpa.dupe(u8, b.id);
+    }
+
+    /// Priority first; on a tie, the project claimed longest ago (never claimed counts as 0);
+    /// then ledger order, since a strict `before` keeps the earlier ticket.
+    fn claimsBefore(self: *const ScheduleQueue, a: *const model.Ticket, b: *const model.Ticket) bool {
+        if (a.priority != b.priority) return a.priority < b.priority;
+        return (self.last_claim.get(a.project_id) orelse 0) < (self.last_claim.get(b.project_id) orelse 0);
+    }
+
+    fn noteClaim(self: *ScheduleQueue, project_id: []const u8) !void {
+        limits.assert(project_id.len > 0);
+        self.claims += 1;
+        const gop = try self.last_claim.getOrPut(self.gpa, project_id);
+        if (!gop.found_existing) {
+            errdefer _ = self.last_claim.remove(project_id);
+            gop.key_ptr.* = try self.gpa.dupe(u8, project_id);
+        }
+        gop.value_ptr.* = self.claims;
+        limits.assert(self.last_claim.count() <= limits.max_projects);
     }
 
     pub fn isClaimable(self: *const ScheduleQueue, l: *const ledger_mod.Ledger, t: *const model.Ticket, project_filter: ?[]const u8) bool {
@@ -130,6 +158,28 @@ test "Sans-I/O ScheduleQueue claims priority order without overlap and bounds ve
     try std.testing.expect(!q.tryAcquireVerifySlot());
     q.releaseVerifySlot();
     try std.testing.expect(q.tryAcquireVerifySlot());
+}
+
+test "Sans-I/O ScheduleQueue alternates projects within a priority instead of draining one" {
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." });
+    _ = try l.registerProject(.{ .id = "V", .name = "Venture", .repo_path = "." });
+    // META's backlog comes first in the ledger; a P0 must still win outright.
+    for (0..3) |_| _ = try l.createTicket("META", "m", "m", .feature, 2, null);
+    for (0..2) |_| _ = try l.createTicket("V", "v", "v", .feature, 2, null);
+    _ = try l.createTicket("V", "urgent", "u", .feature, 0, null);
+
+    var q = ScheduleQueue.init(gpa, 1);
+    defer q.deinit();
+    const want = [_][]const u8{ "V-T6", "META-T1", "V-T4", "META-T2", "V-T5", "META-T3" };
+    for (want) |id| {
+        const got = (try q.claimNext(&l, null)).?;
+        defer gpa.free(got);
+        try std.testing.expectEqualStrings(id, got);
+    }
+    try std.testing.expect((try q.claimNext(&l, null)) == null);
 }
 
 test "Sans-I/O ScheduleQueue leaves tickets alone when their stage's agent group is cooling down" {
