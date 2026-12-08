@@ -11,6 +11,7 @@ const gateway_mod = @import("../runtime/gateway.zig");
 const telemetry = @import("../runtime/telemetry.zig");
 const driver = @import("../runtime/driver.zig");
 const platform_ops = @import("../runtime/platform_ops.zig");
+const commands = @import("../engine/commands.zig");
 
 pub const RouteResponse = struct {
     status: http.Status,
@@ -45,6 +46,7 @@ const routes = [_]Route{
     .{ .method = .POST, .path = "/api/v1/tickets", .mutating = true, .handler = handleCreateTicket },
     .{ .method = .POST, .path = "/api/v1/ops/alerts", .mutating = true, .handler = handleOpsAlert },
     .{ .method = .POST, .path = "/api/v1/tickets/comment", .mutating = true, .handler = handleComment },
+    .{ .method = .POST, .path = "/api/v1/tickets/actions", .mutating = true, .handler = handleTicketAction },
     .{ .method = .POST, .path = "/api/v1/gates/resolve", .mutating = true, .handler = handleGateResolve },
     .{ .method = .POST, .path = "/api/v1/loop/trigger", .mutating = true, .handler = handleLoopTrigger },
 };
@@ -284,12 +286,23 @@ fn handleComment(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteRe
     return applyOp(s, gpa, .comment, body, .ok);
 }
 
+/// `{ticket_id, action, ...}`: cancel | retry | hold | resume | set_priority | edit | set_budget.
+fn handleTicketAction(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
+    const op = commands.ticketActionOp(gpa, body) catch return jsonResponse(gpa, .bad_request, "{\"error\":\"UnknownAction\"}\n");
+    return applyOp(s, gpa, op, body, .ok);
+}
+
 /// Writes straight to the store (versioned, field-merged saves make that safe next to a running
 /// worker) and kicks a loop so new or unblocked work starts now.
 fn applyOp(s: *store_mod.Store, gpa: Allocator, op: platform_ops.Op, body: []const u8, ok: http.Status) !RouteResponse {
     const id = platform_ops.apply(s, op, body) catch |err| {
         const msg = try std.fmt.allocPrint(gpa, "{{\"error\":\"{s}\"}}\n", .{@errorName(err)});
-        return .{ .status = .bad_request, .content_type = "application/json", .body = msg };
+        const status: http.Status = switch (err) {
+            error.TicketNotFound, error.GateNotFound => .not_found,
+            error.InvalidTransition, error.GateAlreadyResolved => .conflict,
+            else => .bad_request,
+        };
+        return .{ .status = status, .content_type = "application/json", .body = msg };
     };
     const resp = try std.fmt.allocPrint(gpa, "{{\"ok\":true,\"op\":\"{s}\",\"id\":\"{s}\"}}\n", .{ @tagName(op), id });
     _ = kickLoop(s, gpa);
@@ -452,6 +465,18 @@ test "http router serves routes and enforces optional Bearer auth on mutating en
     defer auth_ok.deinit(gpa);
     try std.testing.expectEqual(http.Status.ok, auth_ok.status);
     try std.testing.expect(std.mem.indexOf(u8, auth_ok.body, "\"rolled_back\":true") != null);
+
+    const cases = [_]struct { body: []const u8, status: http.Status }{
+        .{ .body = "{\"ticket_id\":\"META-T1\",\"action\":\"set_priority\",\"priority\":0}", .status = .ok },
+        .{ .body = "{\"ticket_id\":\"META-T1\",\"action\":\"resume\"}", .status = .conflict },
+        .{ .body = "{\"ticket_id\":\"META-T9\",\"action\":\"cancel\"}", .status = .not_found },
+        .{ .body = "{\"ticket_id\":\"META-T1\",\"action\":\"explode\"}", .status = .bad_request },
+    };
+    for (cases) |c| {
+        var r = try routeRequest(&s, gpa, .POST, "/api/v1/tickets/actions", c.body);
+        defer r.deinit(gpa);
+        try std.testing.expectEqual(c.status, r.status);
+    }
 }
 
 test "http router enforces Bearer auth on all /api/* routes while keeping healthz and auth/me public" {

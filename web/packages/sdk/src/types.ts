@@ -267,6 +267,25 @@ export interface CommentInput {
   body: string;
 }
 
+/**
+ * `POST /api/v1/tickets/actions`: founder steering of one ticket. Finished tickets refuse every
+ * action (409), except `retry` on a failed one. `retry`/`resume` of a parked ticket approve its gate.
+ */
+export type TicketAction =
+  | { action: "cancel" }
+  | { action: "retry" }
+  | { action: "hold" }
+  | { action: "resume" }
+  | { action: "set_priority"; priority: 0 | 1 | 2 | 3 }
+  | { action: "edit"; title?: string; brief?: string }
+  | { action: "set_budget"; budget_cents: number };
+
+export type TicketActionInput = TicketAction & {
+  ticket_id: string;
+  /** Recorded on the ledger event, e.g. why the ticket was held. */
+  note?: string;
+};
+
 /** A console mutation, already written to the ledger. `id` is the ticket or gate it touched. */
 export interface MutationResponse {
   ok: boolean;
