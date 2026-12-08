@@ -256,7 +256,8 @@ fn execSeatbelt(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
 }
 
 /// One pod per run, attached: output and exit code come back through `kubectl run --rm -i`. The
-/// pod gets only `extra_env` (agent account dirs), never the worker's own secrets.
+/// pod gets only `extra_env` (agent account dirs) and, for an agent run, its optional credential
+/// secrets (`kobo-agent-env`, `kobo-agent-<profile>`); never the worker's own secrets.
 fn execK8s(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
     const p = req.policy;
     if (p.k8s_image.len == 0) return error.MissingSandboxImage;
@@ -279,6 +280,7 @@ fn execK8s(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
         .env = env,
         .cpu = p.cpu_limit,
         .home_sub_path = agentHomeSubPath(io, &home_buf, p),
+        .secret_profile = p.agent_profile,
     };
     const overrides = try k8s_sandbox.overridesJsonAlloc(gpa, spec);
     defer gpa.free(overrides);
@@ -289,7 +291,7 @@ fn execK8s(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
 
 /// The profile's own home when `<pvc_root>/agent-homes/<id>` exists on the volume (the worker
 /// mounts the whole volume at pvc_root), else the shared `agent-home` every pod used before.
-fn agentHomeSubPath(io: Io, buf: *[k8s_sandbox.max_home_sub_path_len]u8, p: SandboxPolicy) []const u8 {
+pub fn agentHomeSubPath(io: Io, buf: *[k8s_sandbox.max_home_sub_path_len]u8, p: SandboxPolicy) []const u8 {
     const sub = k8s_sandbox.profileHomeSubPath(buf, p.agent_profile) orelse return k8s_sandbox.shared_home_sub_path;
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ std.mem.trimEnd(u8, p.k8s_pvc_root, "/"), sub }) catch return k8s_sandbox.shared_home_sub_path;
