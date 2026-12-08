@@ -73,6 +73,8 @@ pub fn buildTelemetryJsonAlloc(store: *store_mod.Store, node_name: []const u8) !
     defer gpa.free(leases_json);
     const intake_json = try platform_ops.recentIntakeJobsJsonAlloc(store, gpa);
     defer gpa.free(intake_json);
+    const requirements_json = try platform_ops.requirementCountsJsonAlloc(store, gpa);
+    defer gpa.free(requirements_json);
 
     var out: Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
@@ -84,8 +86,8 @@ pub fn buildTelemetryJsonAlloc(store: *store_mod.Store, node_name: []const u8) !
         .timestamp = store.ledger.clock_unix,
     }, .{}, w);
     try w.print(
-        ",\n  \"ledger\": {s},\n  \"gateway\": {s},\n  \"agent_connect\": {s},\n  \"self_upgrade\": {s},\n  \"events\": {s},\n  \"usage\": {s},\n  \"active_runs\": {s},\n  \"runs\": {s},\n  \"receipts\": {s},\n  \"leases\": {s},\n  \"intake_jobs\": {s}\n}}\n",
-        .{ ledger_json, gw_json, connect_json, up_json, events_arr, usage_arr, runs.active, runs.finished, runs.receipts, leases_json, intake_json },
+        ",\n  \"ledger\": {s},\n  \"gateway\": {s},\n  \"agent_connect\": {s},\n  \"self_upgrade\": {s},\n  \"events\": {s},\n  \"usage\": {s},\n  \"active_runs\": {s},\n  \"runs\": {s},\n  \"receipts\": {s},\n  \"leases\": {s},\n  \"intake_jobs\": {s},\n  \"requirements\": {s}\n}}\n",
+        .{ ledger_json, gw_json, connect_json, up_json, events_arr, usage_arr, runs.active, runs.finished, runs.receipts, leases_json, intake_json, requirements_json },
     );
     return out.toOwnedSlice();
 }

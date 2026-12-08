@@ -360,6 +360,7 @@ export function normalizeTelemetrySnapshot(
     ...(raw?.source ? { source: raw.source } : {}),
     leases: Array.isArray(raw?.leases) ? raw.leases : [],
     intake_jobs: Array.isArray(raw?.intake_jobs) ? raw.intake_jobs : [],
+    ...(Array.isArray(raw?.requirements) ? { requirements: raw.requirements } : {}),
   };
 }
 

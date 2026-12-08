@@ -62,6 +62,7 @@ const MOCK_TELEMETRY = {
       {
         id: "META",
         name: "Kobo Factory",
+        description: "把需求变成上线的软件",
         repo_path: ".",
         active_sha: "a8a9b6f1234567",
         previous_good_sha: "cd0b2a59876543",
@@ -340,6 +341,18 @@ const MOCK_TELEMETRY = {
   ],
 };
 
+// Older than the snapshot's newest requests: only the per-project list and the counts know it.
+const OLDER_JOB = {
+  id: 0,
+  project_id: "META",
+  requirement: "搭好第一版控制台",
+  actor: "founder",
+  status: "failed",
+  result: "PlannerAgentFailed",
+  created_at: nowSec - 30 * 86400,
+};
+MOCK_TELEMETRY.requirements = [{ project_id: "META", total: 3, done: 1, planning: 0 }];
+
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
@@ -374,6 +387,11 @@ function startServer() {
         // Server-sent events: hold the connection open with a heartbeat, like the real API.
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
         res.write(": ok\n\n");
+        return;
+      }
+      if (urlPath === "/api/v1/intake") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jobs: [...MOCK_TELEMETRY.intake_jobs, OLDER_JOB] }));
         return;
       }
       if (urlPath === "/api/v1/telemetry") {
@@ -416,7 +434,8 @@ async function main() {
     // The landing page is the projects overview: live strip, one row per project.
     await page.getByText("实时 · 工厂正在做什么").waitFor({ timeout: 10000 });
     await page.getByText("Kobo Factory", { exact: true }).first().waitFor({ timeout: 5000 });
-    await page.getByText("2 个需求，1 个已完成").waitFor({ timeout: 5000 });
+    await page.getByText("3 个需求，1 个已完成").waitFor({ timeout: 5000 });
+    await page.getByText("把需求变成上线的软件").waitFor({ timeout: 5000 });
     await page.getByText("可用智能体", { exact: true }).waitFor({ timeout: 5000 });
     await page.getByRole("button", { name: /待你处理 1/ }).waitFor({ timeout: 5000 });
     await page.getByText(/上线了/).first().waitFor({ timeout: 5000 });
@@ -441,6 +460,10 @@ async function main() {
     // A project row opens its detail: requirements, each with its tickets by stage.
     await page.getByText("Kobo Factory", { exact: true }).first().click();
     await page.getByText("自动化生产部署：推送后自动上线，失败自动回滚").first().waitFor({ timeout: 5000 });
+    await page.getByText("搭好第一版控制台").waitFor({ timeout: 5000 });
+    await page.getByRole("button", { name: "把需求变成上线的软件" }).click();
+    await page.getByRole("textbox", { name: "项目介绍" }).waitFor({ timeout: 5000 });
+    await page.getByRole("button", { name: "取消" }).click();
     await assertCleanDom("project-detail-light");
     await page.screenshot({ path: path.join(outDir, "project-detail-light.png"), fullPage: true });
 
@@ -504,7 +527,7 @@ async function main() {
     const mobilePage = await mobileCtx.newPage();
     mobilePage.on("pageerror", (err) => errors.push(`mobile pageerror: ${err.message}`));
     await mobilePage.goto(baseUrl, { waitUntil: "networkidle" });
-    await mobilePage.getByText("2 个需求，1 个已完成").waitFor({ timeout: 10000 });
+    await mobilePage.getByText("3 个需求，1 个已完成").waitFor({ timeout: 10000 });
     const mobileOverflow = await mobilePage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     if (mobileOverflow > 2) throw new Error(`[mobile-overview] Horizontal overflow (${mobileOverflow}px)`);
     await mobilePage.screenshot({ path: path.join(outDir, "mobile-overview-light.png"), fullPage: true });
@@ -549,6 +572,30 @@ async function main() {
       await pg.getByRole("button", { name: "切换主题" }).click();
       await pg.waitForTimeout(400);
       await shot(first === "dark" ? "light" : "dark");
+      await c.close();
+    }
+
+    // Zero projects: the page shows the command that adds one, and 新需求 leads back to it.
+    const empty = structuredClone(MOCK_TELEMETRY);
+    Object.assign(empty.ledger, { projects: [], tickets: [], gates: [], releases: [] });
+    Object.assign(empty, { intake_jobs: [], requirements: [] });
+    for (const [width, height, name] of [
+      [1440, 900, "overview-empty"],
+      [390, 844, "mobile-overview-empty"],
+    ]) {
+      const c = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2 });
+      await c.route((url) => url.pathname === "/api/v1/telemetry", (route) =>
+        route.fulfill({ contentType: "application/json", body: JSON.stringify(empty) }),
+      );
+      const pg = await c.newPage();
+      pg.on("pageerror", (err) => errors.push(`${name} pageerror: ${err.message}`));
+      await pg.goto(`${baseUrl}/#/agents`, { waitUntil: "networkidle" });
+      await pg.keyboard.press("c");
+      await pg.getByText("先添加一个项目，才能提新需求").waitFor({ timeout: 5000 });
+      await pg.getByText(/project adopt owner\/repo/).waitFor({ timeout: 5000 });
+      const overflow = await pg.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (overflow > 2) throw new Error(`[${name}] Horizontal overflow (${overflow}px)`);
+      await pg.screenshot({ path: path.join(outDir, `${name}.png`), fullPage: true });
       await c.close();
     }
 

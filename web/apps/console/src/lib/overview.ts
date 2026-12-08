@@ -1,5 +1,12 @@
 import { PAPER_MARKER, dailyCapCents, intakeTicketIds, plainTitle } from "@/lib/console";
-import type { HumanGate, IntakeJob, Project, ReleaseReceipt, Ticket } from "@kobo/sdk";
+import type {
+  HumanGate,
+  IntakeJob,
+  Project,
+  ReleaseReceipt,
+  RequirementCounts,
+  Ticket,
+} from "@kobo/sdk";
 
 /** Done vs total for a set of tickets. Live counts as done; cancelled is left out entirely. */
 export interface Progress {
@@ -77,6 +84,32 @@ export function projectRequirements(
     });
 }
 
+/** The project's counts from the snapshot; an older node sends none, so count its newest jobs. */
+export function requirementCounts(
+  counts: readonly RequirementCounts[] | undefined,
+  jobs: readonly IntakeJob[],
+  tickets: readonly Ticket[],
+  projectId: string,
+): RequirementCounts {
+  const sent = counts?.find((c) => c.project_id === projectId);
+  if (sent) return sent;
+  const reqs = projectRequirements(jobs, tickets, projectId);
+  return {
+    project_id: projectId,
+    total: reqs.length,
+    done: reqs.filter((r) => r.state === "done").length,
+    planning: reqs.filter((r) => r.job.status === "pending" || r.job.status === "running").length,
+  };
+}
+
+/** A project's full request list with the live snapshot's newest jobs on top, one per id. */
+export function mergeIntakeJobs(
+  full: readonly IntakeJob[],
+  recent: readonly IntakeJob[],
+): IntakeJob[] {
+  return [...new Map([...full, ...recent].map((j) => [j.id, j])).values()];
+}
+
 /** Tickets that came from none of the listed requirements (GitHub issues, manual, older intakes). */
 export function unlinkedTickets(
   tickets: readonly Ticket[],
@@ -126,8 +159,8 @@ export interface ProjectStatusInput {
   tickets: readonly Pick<Ticket, "id" | "stage">[];
   /** This project's gates (any status). */
   gates: readonly Pick<HumanGate, "ticket_id" | "status" | "category" | "prompt">[];
-  /** This project's planner requests. */
-  intakeJobs: readonly Pick<IntakeJob, "status">[];
+  /** This project's requests still waiting for a plan. */
+  planning: number;
   agents: AgentAvailability;
   nowSec: number;
 }
@@ -152,8 +185,7 @@ export function deriveProjectStatus(input: ProjectStatusInput): ProjectStatusRes
   const open = input.tickets.filter(
     (t) => t.stage !== "live" && t.stage !== "cancelled" && t.stage !== "failed",
   );
-  const planning = input.intakeJobs.filter((j) => j.status === "pending" || j.status === "running");
-  const hasWork = open.length > 0 || planning.length > 0;
+  const hasWork = open.length > 0 || input.planning > 0;
 
   const blocked: string[] = [];
   const decisions = pending.length - held.size;
@@ -175,7 +207,7 @@ export function deriveProjectStatus(input: ProjectStatusInput): ProjectStatusRes
   if (hasWork && agents.connected === 0) {
     return { status: "paused", reasons: ["还没有接入智能体"] };
   }
-  if (open.length > 0 && planning.length === 0 && open.every((t) => held.has(t.id))) {
+  if (open.length > 0 && input.planning === 0 && open.every((t) => held.has(t.id))) {
     return { status: "paused", reasons: [`你暂停了 ${open.length} 个工单`] };
   }
   return { status: hasWork ? "active" : "idle", reasons: [] };

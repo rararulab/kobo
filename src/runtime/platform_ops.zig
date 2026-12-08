@@ -4,7 +4,9 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const commands = @import("../engine/commands.zig");
+const requirements = @import("../engine/requirements.zig");
 const store_mod = @import("store.zig");
+const queues = @import("store_queues.zig");
 const intake_io = @import("intake_io.zig");
 const sandbox_mod = @import("sandbox.zig");
 
@@ -73,6 +75,23 @@ pub fn recentIntakeJobsJsonAlloc(store: *store_mod.Store, gpa: Allocator) ![]u8 
     return store.intakeRecentJsonAlloc(gpa);
 }
 
+/// Per-project counts over all planner requests (the jobs above are only the newest 20).
+pub fn requirementCountsJsonAlloc(store: *store_mod.Store, gpa: Allocator) ![]u8 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var tally = try requirements.Tally.init(arena.allocator(), &store.ledger);
+    try queues.intakeTally(&store.db, &tally);
+    return std.json.Stringify.valueAlloc(gpa, tally.counts, .{});
+}
+
+/// `GET /api/v1/intake?project=<id>`: that project's planner requests.
+pub fn projectIntakeJsonAlloc(store: *store_mod.Store, gpa: Allocator, project_id: []const u8) ![]u8 {
+    if (store.ledger.findProjectConst(project_id) == null) return error.ProjectNotFound;
+    const jobs = try queues.intakeProjectJsonAlloc(&store.db, gpa, project_id);
+    defer gpa.free(jobs);
+    return std.fmt.allocPrint(gpa, "{{\"jobs\":{s}}}\n", .{jobs});
+}
+
 test "platform commands write straight to the ledger and survive a concurrent stale writer" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
@@ -121,4 +140,42 @@ test "platform commands write straight to the ledger and survive a concurrent st
     const recent = try recentIntakeJobsJsonAlloc(&api, gpa);
     defer gpa.free(recent);
     try std.testing.expect(std.mem.indexOf(u8, recent, "\"status\":\"pending\"") != null);
+}
+
+test "requirement counts and the per-project list go past the snapshot's newest 20 jobs" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-requirements";
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    var s = try store_mod.Store.init(gpa, io, tmp_dir);
+    defer s.deinit();
+    for ([_][]const u8{ "OLD", "BUSY" }) |id| _ = try s.ledger.registerProject(.{ .id = id, .name = id, .repo_path = "." });
+    const tid = (try s.ledger.createTicket("OLD", "T", "b", .feature, 1, null)).id;
+    s.ledger.findTicket(tid).?.stage = .live;
+    const first = try s.intakeInsert("OLD", "first " ++ "x" ** 1000, "boss");
+    try s.intakeFinish(first, "done", tid);
+    for (0..25) |_| _ = try s.intakeInsert("BUSY", "more", "boss");
+
+    const recent = try recentIntakeJobsJsonAlloc(&s, gpa);
+    defer gpa.free(recent);
+    try std.testing.expect(std.mem.indexOf(u8, recent, "OLD") == null);
+    const counts = try requirementCountsJsonAlloc(&s, gpa);
+    defer gpa.free(counts);
+    try std.testing.expectEqualStrings(
+        \\[{"project_id":"OLD","total":1,"done":1,"planning":0},{"project_id":"BUSY","total":25,"done":0,"planning":25}]
+    , counts);
+
+    const Listed = struct { jobs: []const struct { id: i64, requirement: []const u8, result: []const u8 } };
+    const raw = try projectIntakeJsonAlloc(&s, gpa, "OLD");
+    defer gpa.free(raw);
+    const old = try std.json.parseFromSlice(Listed, gpa, raw, .{ .ignore_unknown_fields = true });
+    defer old.deinit();
+    try std.testing.expectEqual(@as(usize, 1), old.value.jobs.len);
+    try std.testing.expectEqualStrings("OLD-T1", old.value.jobs[0].result);
+    try std.testing.expectEqual(@as(usize, limits.max_intake_title_chars), old.value.jobs[0].requirement.len);
+    const busy = try projectIntakeJsonAlloc(&s, gpa, "BUSY");
+    defer gpa.free(busy);
+    try std.testing.expectEqual(@as(usize, 25), std.mem.count(u8, busy, "\"requirement\""));
+    try std.testing.expectError(error.ProjectNotFound, projectIntakeJsonAlloc(&s, gpa, "NOPE"));
 }

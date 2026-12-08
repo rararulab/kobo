@@ -10,6 +10,7 @@ import type {
   CommentInput,
   CreateTicketInput,
   IntakeInput,
+  IntakeJob,
   IntakeQueuedResponse,
   MutationResponse,
   NodeSummary,
@@ -90,6 +91,22 @@ export class KoboClient {
   /** Spend over the last `days` UTC days (server default 14, max 90). */
   async fetchSpend(days = 14): Promise<SpendReport> {
     return this.requestJson<SpendReport>(`/api/v1/spend?days=${Math.trunc(days)}`);
+  }
+
+  /** The project's planner requests, newest first; each `requirement` is cut to its start. */
+  async fetchProjectIntake(projectId: string): Promise<IntakeJob[]> {
+    const res = await this.requestJson<{ jobs: IntakeJob[] }>(
+      `/api/v1/intake?project=${encodeURIComponent(projectId)}`,
+    );
+    return res.jobs;
+  }
+
+  /** One line of at most 300 UTF-8 bytes; "" clears it. Rejects with `InvalidRequest`. */
+  async describeProject(projectId: string, description: string): Promise<MutationResponse> {
+    return this.requestJson("/api/v1/projects/description", {
+      method: "POST",
+      body: JSON.stringify({ project_id: projectId, description }),
+    });
   }
 
   async createTicket(input: CreateTicketInput): Promise<MutationResponse> {

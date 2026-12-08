@@ -55,6 +55,12 @@ test "postgres store: stale writer merges, leases exclude, intake is claimed onc
     defer job.deinit(gpa);
     try std.testing.expectEqualStrings("build it", job.requirement);
     try std.testing.expect(try api.intakeClaim(3600) == null);
+    const counts = try platform_ops.requirementCountsJsonAlloc(&api, gpa);
+    defer gpa.free(counts);
+    try std.testing.expectEqualStrings("[{\"project_id\":\"P\",\"total\":1,\"done\":0,\"planning\":1}]", counts);
+    const listed = try platform_ops.projectIntakeJsonAlloc(&api, gpa, "P");
+    defer gpa.free(listed);
+    try std.testing.expect(std.mem.indexOf(u8, listed, "build it") != null);
 
     try api.holdoutPut("P", "P-T1.sh", "exit 1\n");
     try loop.holdoutPut("P", "P-T1.sh", "exit 0\n");

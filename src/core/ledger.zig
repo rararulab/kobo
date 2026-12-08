@@ -249,11 +249,14 @@ pub const Ledger = struct {
     pub fn registerProject(self: *Ledger, input: model.Project) !*model.Project {
         limits.assert(input.id.len > 0);
         limits.assert(input.budget_cents <= limits.max_budget_cents);
+        limits.assert(model.validDescription(input.description));
         limits.assert(input.promote_after_days >= 1 and input.promote_after_days <= limits.max_promote_days);
         if (self.findProject(input.id)) |existing| {
             existing.name = try self.dupeStr(input.name);
             existing.repo_path = try self.dupeStr(input.repo_path);
             if (input.repo_slug.len > 0) existing.repo_slug = try self.dupeStr(input.repo_slug);
+            // Registering or adopting again without one keeps it; the API clears it.
+            if (input.description.len > 0) existing.description = try self.dupeStr(input.description);
             existing.cloud_target = try self.dupeStr(input.cloud_target);
             existing.budget_cents = input.budget_cents;
             existing.daily_cap_cents = input.daily_cap_cents;
@@ -275,6 +278,7 @@ pub const Ledger = struct {
             .name = try self.dupeStr(input.name),
             .repo_path = try self.dupeStr(input.repo_path),
             .repo_slug = try self.dupeStr(input.repo_slug),
+            .description = try self.dupeStr(input.description),
             .cloud_target = try self.dupeStr(input.cloud_target),
             .budget_cents = input.budget_cents,
             .spent_cents = input.spent_cents,

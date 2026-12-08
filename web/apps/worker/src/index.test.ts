@@ -87,4 +87,41 @@ describe("@kobo/worker routes", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  test("a project's requests and description reach the upstream, attributed to the user", async () => {
+    const token = await signSessionToken(
+      { login: "crrow", name: "Ryan", avatar_url: "" },
+      secret,
+      Math.floor(Date.now() / 1000),
+    );
+    const env = makeEnv({ KOBO_UPSTREAM_URL: "https://tunnel.kobo.example" });
+    const headers = { cookie: `kobo_session=${token}` };
+    const seen: [string, string][] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      seen.push([String(input), String(init?.body ?? "")]);
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    try {
+      const base = "https://kobo.crownni.com/api/v1";
+      await worker.fetch(new Request(`${base}/intake?project=P`, { headers }), env);
+      await worker.fetch(
+        new Request(`${base}/projects/description`, {
+          method: "POST",
+          headers,
+          body: '{"project_id":"P","description":"d"}',
+        }),
+        env,
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(seen).toEqual([
+      ["https://tunnel.kobo.example/api/v1/intake?project=P", ""],
+      [
+        "https://tunnel.kobo.example/api/v1/projects/description",
+        '{"project_id":"P","description":"d","actor":"crrow"}',
+      ],
+    ]);
+  });
 });
