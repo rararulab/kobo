@@ -54,6 +54,10 @@ pub const StateDb = struct {
         limits.assert(key.len > 0);
         self.lock();
         defer self.unlock();
+        return self.getLocked(gpa, key);
+    }
+
+    fn getLocked(self: *StateDb, gpa: Allocator, key: []const u8) !?[]u8 {
         var q = try self.side.db.query(struct { v: []const u8 }, "SELECT value FROM kv WHERE key = ?1", .{key});
         defer q.deinit();
         const row = try q.next() orelse return null;
@@ -65,6 +69,23 @@ pub const StateDb = struct {
         self.lock();
         defer self.unlock();
         try self.putLocked(key, value);
+    }
+
+    /// Read-modify-write of one key in a write transaction, which excludes other writers in this
+    /// process and in others: `merger.merge(stored)` gets the stored value (null when absent) and
+    /// returns the value to store.
+    pub fn update(self: *StateDb, gpa: Allocator, key: []const u8, merger: anytype) !void {
+        limits.assert(key.len > 0);
+        self.lock();
+        defer self.unlock();
+        try self.side.db.begin();
+        errdefer self.side.db.rollback() catch {};
+        const stored = try self.getLocked(gpa, key);
+        defer if (stored) |v| gpa.free(v);
+        const next = try merger.merge(stored);
+        limits.assert(next.len > 0);
+        try self.putLocked(key, next);
+        try self.side.db.commit();
     }
 
     fn putLocked(self: *StateDb, key: []const u8, value: []const u8) !void {

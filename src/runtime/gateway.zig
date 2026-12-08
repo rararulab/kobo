@@ -10,11 +10,12 @@ const agent_cli = @import("agent_cli.zig");
 const agent_usage = @import("../engine/agent_usage.zig");
 const cost = @import("../engine/cost.zig");
 const state_db = @import("state_db.zig");
+const gateway_health = @import("gateway_health.zig");
 
 /// Unified Multi-Agent Gateway:
 /// Comptime AgentAdapter table decouples CLI protocol differences from routing/failover logic.
-/// Profiles, groups and agent health persist as the `gateway` key of the state db; every attempt
-/// appends a row to its `usage` table.
+/// Profiles and groups persist as the `gateway` key of the state db, agent health one row per
+/// profile (`gateway_health.zig`); every attempt appends a row to its `usage` table.
 pub const AgentKind = agent_cli.AgentKind;
 pub const ApprovalMode = agent_cli.ApprovalMode;
 pub const AgentProfile = agent_cli.AgentProfile;
@@ -145,6 +146,7 @@ pub const Gateway = struct {
         });
         self.profiles.clearRetainingCapacity();
         try self.profiles.appendSlice(self.gpa, snap.profiles);
+        try gateway_health.overlay(self.gpa, self.arena.allocator(), self.state, self.profiles.items);
         self.groups.clearRetainingCapacity();
         try self.groups.appendSlice(self.gpa, snap.groups);
         return true;
@@ -229,6 +231,7 @@ pub const Gateway = struct {
                 prof.cooldown_until = 0;
                 prof.unavailable_reason = "";
                 prof.unavailable_strikes = 0;
+                try gateway_health.persist(self.gpa, self.arena.allocator(), self.state, prof, true, self.nowUnix());
                 try self.save();
                 return .{ .group = grp.name, .selected_profile_id = prof.id, .attempts = attempts, .failovers = attempts - 1, .outcome = outcome };
             }
@@ -286,6 +289,7 @@ pub const Gateway = struct {
         const now = self.nowUnix();
         if (health.kind == .task) {
             prof.cooldown_until = now + prof.cooldown_secs;
+            try gateway_health.persist(self.gpa, self.arena.allocator(), self.state, prof, false, now);
             return false;
         }
         const reason = try std.fmt.allocPrint(self.arena.allocator(), "{s}: {s}", .{ @tagName(health.kind), health.evidence });
@@ -297,6 +301,7 @@ pub const Gateway = struct {
             sib.cooldown_until = now + cooldown;
             sib.unavailable_reason = reason;
             sib.unavailable_strikes = strikes;
+            try gateway_health.persist(self.gpa, self.arena.allocator(), self.state, sib, false, now);
         }
         return true;
     }
