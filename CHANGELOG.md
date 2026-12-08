@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.0](https://github.com/rararulab/kobo/compare/v0.16.1...v0.17.0) (2026-12-08)
+
+
+### Features
+
+* connect agents on k8s via credential secrets or login dirs ([#117](https://github.com/rararulab/kobo/issues/117)) ([0d5cf3d](https://github.com/rararulab/kobo/commit/0d5cf3df2a331ed31f0e46710ce7b67e71633e45))
+
 ## [0.16.1](https://github.com/rararulab/kobo/compare/v0.16.0...v0.16.1) (2026-12-08)
 
 
