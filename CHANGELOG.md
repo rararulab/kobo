@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/rararulab/kobo/compare/v0.7.0...v0.7.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **console:** use the backend's stage names; tidy the incident list ([#85](https://github.com/rararulab/kobo/issues/85)) ([0da2de7](https://github.com/rararulab/kobo/commit/0da2de77f8f017c3ba079469710d2cf350106812))
+
 ## [0.7.0](https://github.com/rararulab/kobo/compare/v0.6.0...v0.7.0) (2026-12-08)
 
 
