@@ -1,16 +1,17 @@
-export type TicketKind = "feature" | "bug" | "research" | "incident" | "bootstrap";
+export type TicketKind = "feature" | "bug" | "research" | "incident" | "maintenance" | "bootstrap";
 
 export type TicketStage =
-  | "intake"
+  | "queued"
   | "researching"
   | "implementing"
   | "verifying"
   | "reviewing"
-  | "holdout_testing"
+  | "holdout"
   | "releasing"
   | "live"
   | "waiting_human"
-  | "rejected";
+  | "failed"
+  | "cancelled";
 
 export type GateStatus = "pending" | "approved" | "rejected";
 export type IncidentSeverity = "p0" | "p1" | "p2";

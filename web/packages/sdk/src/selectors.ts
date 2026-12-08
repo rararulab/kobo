@@ -16,21 +16,22 @@ export const STAGE_ORDER: readonly TicketStage[] = [
   "implementing",
   "verifying",
   "reviewing",
-  "holdout_testing",
+  "holdout",
   "releasing",
   "researching",
   "waiting_human",
-  "intake",
+  "queued",
   "live",
-  "rejected",
+  "failed",
+  "cancelled",
 ] as const;
 
 export const PIPELINE_STEPS: readonly TicketStage[] = [
-  "intake",
+  "queued",
   "implementing",
   "verifying",
   "reviewing",
-  "holdout_testing",
+  "holdout",
   "releasing",
   "live",
 ] as const;
@@ -39,13 +40,14 @@ export const STAGE_LABELS: Record<TicketStage, string> = {
   implementing: "开发中",
   verifying: "验证中",
   reviewing: "评审中",
-  holdout_testing: "留出测试",
+  holdout: "留出测试",
   releasing: "发布中",
   researching: "调研中",
   waiting_human: "等你处理",
-  intake: "已接收",
+  queued: "排队中",
   live: "已上线",
-  rejected: "已取消",
+  cancelled: "已取消",
+  failed: "失败",
 };
 
 export function shortSha(sha: string | undefined | null): string {
@@ -114,14 +116,14 @@ export interface BoardColumnSpec {
 }
 
 export const BOARD_COLUMNS: readonly BoardColumnSpec[] = [
-  { id: "backlog", label: "待开始", stages: ["intake", "researching"] },
+  { id: "backlog", label: "待开始", stages: ["queued", "researching"] },
   { id: "in_progress", label: "进行中", stages: ["implementing"] },
   {
     id: "verifying",
     label: "评审与验证",
-    stages: ["verifying", "reviewing", "holdout_testing", "releasing"],
+    stages: ["verifying", "reviewing", "holdout", "releasing"],
   },
-  { id: "waiting", label: "阻塞 / 待人工", stages: ["waiting_human", "rejected"] },
+  { id: "waiting", label: "阻塞 / 待人工", stages: ["waiting_human", "failed"] },
   { id: "shipped", label: "已上线", stages: ["live"] },
 ] as const;
 
