@@ -220,7 +220,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         }
         if (argv.has("--issue-sync")) {
             const iss = try github_io.syncGitHubIssues(ctx.store, argv.strOr("--project", "META"), argv.str("--repo"), argv.strOr("--label", "kobo:auto"), null);
-            try ctx.out.print("  issue-sync: scanned={d} created={d} dupes={d}\n", .{ iss.issues_scanned, iss.tickets_created, iss.duplicates_skipped });
+            try ctx.out.print("  issue-sync: scanned={d} created={d} dupes={d} untrusted={d}\n", .{ iss.issues_scanned, iss.tickets_created, iss.duplicates_skipped, iss.untrusted_skipped });
             const fb = try github_io.syncIssueFeedback(ctx.store, argv.str("--repo"));
             try ctx.out.print("  feedback: comments={d} commands={d} notes={d} untrusted={d}\n", .{ fb.comments_seen, fb.commands_applied, fb.notes_added, fb.untrusted_skipped });
         }
@@ -340,7 +340,7 @@ fn cmdIssue(ctx: *Context, argv: args_mod.ArgView) !void {
     if (argv.items.len >= 1 and std.mem.eql(u8, argv.items[0], "sync")) {
         const flags = args_mod.ArgView.init(argv.items[1..]);
         const sum = try github_io.syncGitHubIssues(ctx.store, flags.strOr("--project", "META"), flags.str("--repo"), flags.strOr("--label", "kobo:auto"), null);
-        return ctx.out.print("GitHub Issue sync: scanned={d} created={d} duplicates_skipped={d}\n", .{ sum.issues_scanned, sum.tickets_created, sum.duplicates_skipped });
+        return ctx.out.print("GitHub Issue sync: scanned={d} created={d} duplicates_skipped={d} untrusted={d}\n", .{ sum.issues_scanned, sum.tickets_created, sum.duplicates_skipped, sum.untrusted_skipped });
     }
     try ctx.out.writeAll("Usage: kobo issue sync [--project META] [--repo owner/name] [--label kobo:auto]\n");
 }
