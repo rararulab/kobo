@@ -22,18 +22,9 @@ pub fn spawnQualityProject(
 ) !templates.QualityPackConfig {
     limits.assert(target_dir.len > 0);
     limits.assert(service_name.len > 0);
-    const lint_src = readFileAlloc(gpa, io, "src/tools/lint.zig", 512 * 1024) catch null;
-    defer if (lint_src) |s| gpa.free(s);
-    const zig_sk = readFileAlloc(gpa, io, ".agents/skills/zig-0-16/SKILL.md", 512 * 1024) catch null;
-    defer if (zig_sk) |s| gpa.free(s);
-    const tiger_sk = readFileAlloc(gpa, io, ".agents/skills/zig-tiger-style/SKILL.md", 512 * 1024) catch null;
-    defer if (tiger_sk) |s| gpa.free(s);
-
-    var bp = try templates.generateProjectBlueprint(gpa, .{ .service_name = service_name, .stack = stack }, .{
-        .lint_zig = lint_src,
-        .zig_0_16_skill = zig_sk,
-        .tiger_style_skill = tiger_sk,
-    });
+    const assets = readHostAssets(gpa, io);
+    defer freeHostAssets(gpa, assets);
+    var bp = try templates.generateProjectBlueprint(gpa, .{ .service_name = service_name, .stack = stack }, assets);
     defer bp.deinit(gpa);
 
     for (bp.files.items) |f| {
@@ -49,6 +40,20 @@ pub fn spawnQualityProject(
         }
     }
     return bp.config;
+}
+
+/// Kobo's own arch-lint and Zig skills, handed to every project it spawns or adopts (cwd = Kobo's
+/// checkout). Missing files fall back to the template's stubs.
+pub fn readHostAssets(gpa: Allocator, io: Io) templates.HostAssets {
+    return .{
+        .lint_zig = readFileAlloc(gpa, io, "src/tools/lint.zig", 512 * 1024) catch null,
+        .zig_0_16_skill = readFileAlloc(gpa, io, ".agents/skills/zig-0-16/SKILL.md", 512 * 1024) catch null,
+        .tiger_style_skill = readFileAlloc(gpa, io, ".agents/skills/zig-tiger-style/SKILL.md", 512 * 1024) catch null,
+    };
+}
+
+pub fn freeHostAssets(gpa: Allocator, a: templates.HostAssets) void {
+    inline for (.{ a.lint_zig, a.zig_0_16_skill, a.tiger_style_skill }) |f| if (f) |s| gpa.free(s);
 }
 
 pub fn runSelfBootstrap(store: *store_mod.Store, out: *Io.Writer) !void {
@@ -73,7 +78,7 @@ pub fn runSelfBootstrap(store: *store_mod.Store, out: *Io.Writer) !void {
         .name = "OPC Child Venture #1",
         .repo_path = venture_dir,
         .budget_cents = 1000,
-        .verify_cmd = "test -f SPEC.md && test -f infra/main.tf && test -f src/tools/lint.zig",
+        .verify_cmd = "test -f SPEC.md && test -f Dockerfile && test -f src/tools/lint.zig",
         .holdout_cmd = "sh holdout/verify.sh",
         .gitops_deploy_cmd = "echo '[gitops] reconciled V1'",
         .gitops_rollback_cmd = "echo '[gitops] rolled back V1'",

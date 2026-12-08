@@ -1,0 +1,159 @@
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const limits = @import("../core/limits.zig");
+const templates = @import("../engine/templates.zig");
+const venture_gitops = @import("../engine/venture_gitops.zig");
+const store_mod = @import("store.zig");
+const bootstrap_io = @import("bootstrap_io.zig");
+
+/// Ventures are their own GitHub repos (rararulab/<name>). `kobo project adopt` takes one over,
+/// new (`--create`) or existing: clone it next to the state dir, register it, open a PR that adds
+/// the missing paved-road files (docs, holdout, CI, release), and open a PR on kobo-gitops with
+/// its paper/live deploy directory. Nothing merges here: both PRs wait for review.
+pub const AdoptOptions = struct {
+    slug: []const u8, // owner/name
+    id: ?[]const u8 = null,
+    create: bool = false,
+    gitops_slug: []const u8 = "rararulab/kobo-gitops",
+};
+
+pub const AdoptResult = struct { project_id: []u8, repo_path: []u8, paved_pr: bool, gitops_pr: bool };
+
+pub fn adopt(store: *store_mod.Store, opts: AdoptOptions) !AdoptResult {
+    const gpa = store.gpa;
+    const io = store.io;
+    const slash = std.mem.indexOfScalar(u8, opts.slug, '/') orelse return error.SlugNeedsOwner;
+    const name = opts.slug[slash + 1 ..];
+    if (!venture_gitops.validName(name)) return error.InvalidVentureName;
+
+    if (opts.create and !run(gpa, io, ".", &.{ "gh", "repo", "create", opts.slug, "--private", "--add-readme" })) return error.RepoCreateFailed;
+    const dir = try cloneOrPull(gpa, io, store.state_dir, opts.slug, name);
+    errdefer gpa.free(dir);
+
+    const assets = bootstrap_io.readHostAssets(gpa, io);
+    defer bootstrap_io.freeHostAssets(gpa, assets);
+    var bp = try templates.generateProjectBlueprint(gpa, .{ .service_name = name, .stack = .zig }, assets);
+    defer bp.deinit(gpa);
+    const paved = try propose(gpa, io, dir, "kobo/paved-road", "chore: adopt the Kobo paved road (docs, holdout, CI, release)", bp.files.items, null, name);
+
+    const pid = try std.ascii.allocUpperString(gpa, opts.id orelse name);
+    errdefer gpa.free(pid);
+    _ = try store.ledger.registerProject(.{ .id = pid, .name = name, .repo_path = dir, .verify_cmd = bp.config.verify_cmd, .holdout_cmd = bp.config.holdout_cmd });
+    try store.save();
+
+    const gitops = try proposeGitops(gpa, io, store.state_dir, opts.gitops_slug, name);
+    return .{ .project_id = pid, .repo_path = dir, .paved_pr = paved, .gitops_pr = gitops };
+}
+
+/// Keeps every adopted venture's clone on main (coordinator cycle). Kobo's own repo is pulled by
+/// the entrypoint, and non-git dirs (tests, bootstrap demos) are skipped.
+pub fn pullVentures(store: *store_mod.Store) u32 {
+    var pulled: u32 = 0;
+    for (store.ledger.projects.items) |p| {
+        if (std.mem.eql(u8, p.repo_path, ".") or !isGit(store.gpa, store.io, p.repo_path)) continue;
+        if (run(store.gpa, store.io, p.repo_path, &.{ "git", "pull", "--ff-only", "-q" })) pulled += 1;
+    }
+    return pulled;
+}
+
+fn cloneOrPull(gpa: Allocator, io: Io, state_dir: []const u8, slug: []const u8, name: []const u8) ![]u8 {
+    const dir = try std.fmt.allocPrint(gpa, "{s}/projects/{s}", .{ state_dir, name });
+    errdefer gpa.free(dir);
+    if (isGit(gpa, io, dir)) {
+        if (!run(gpa, io, dir, &.{ "git", "pull", "--ff-only", "-q" })) return error.PullFailed;
+    } else if (!run(gpa, io, ".", &.{ "gh", "repo", "clone", slug, dir })) return error.CloneFailed;
+    return dir;
+}
+
+/// Proposes the files the repo lacks as a PR from `branch` (an open PR is updated by the push).
+/// Returns false when nothing changed. A repo that already has a build keeps it and its sources;
+/// an empty one gets the template's. `edit` runs on the branch before the files are written.
+fn propose(gpa: Allocator, io: Io, dir: []const u8, branch: []const u8, title: []const u8, files: []const templates.GeneratedFile, edit: ?*const fn (Allocator, Io, []const u8, []const u8) anyerror!void, name: []const u8) !bool {
+    if (!run(gpa, io, dir, &.{ "git", "checkout", "-q", "-B", branch, "origin/HEAD" })) return error.BranchFailed;
+    defer _ = run(gpa, io, dir, &.{ "git", "checkout", "-q", "-" });
+    if (edit) |e| try e(gpa, io, dir, name);
+    const keep_sources = hasBuild(io, dir);
+    for (files) |f| {
+        if (keep_sources and isSource(f.rel_path)) continue;
+        const full = try std.fs.path.join(gpa, &.{ dir, f.rel_path });
+        defer gpa.free(full);
+        if (Io.Dir.cwd().access(io, full, .{})) |_| continue else |_| {}
+        if (std.fs.path.dirname(full)) |parent| try Io.Dir.cwd().createDirPath(io, parent);
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = full, .data = f.content });
+    }
+    if (!run(gpa, io, dir, &.{ "git", "add", "-A" })) return error.GitAddFailed;
+    if (run(gpa, io, dir, &.{ "git", "diff", "--cached", "--quiet" })) return false;
+    if (!run(gpa, io, dir, &.{ "git", "commit", "-q", "-m", title })) return error.GitCommitFailed;
+    if (!run(gpa, io, dir, &.{ "git", "push", "-q", "-f", "-u", "origin", branch })) return error.GitPushFailed;
+    _ = run(gpa, io, dir, &.{ "gh", "pr", "create", "--head", branch, "--title", title, "--body", "Opened by `kobo project adopt`; merging it is the review gate." });
+    return true;
+}
+
+fn proposeGitops(gpa: Allocator, io: Io, state_dir: []const u8, slug: []const u8, name: []const u8) !bool {
+    const dir = try cloneOrPull(gpa, io, state_dir, slug, "kobo-gitops");
+    defer gpa.free(dir);
+    var files = try venture_gitops.generate(gpa, name);
+    defer {
+        for (files.items) |f| {
+            gpa.free(f.rel_path);
+            gpa.free(f.content);
+        }
+        files.deinit(gpa);
+    }
+    const branch = try std.fmt.allocPrint(gpa, "kobo/app-{s}", .{name});
+    defer gpa.free(branch);
+    const title = try std.fmt.allocPrint(gpa, "feat: deploy {s} (paper follows releases, live pinned at 0)", .{name});
+    defer gpa.free(title);
+    return propose(gpa, io, dir, branch, title, files.items, listApp, name);
+}
+
+/// Appends `- <name>` to the cluster's app list unless it is there.
+fn listApp(gpa: Allocator, io: Io, dir: []const u8, name: []const u8) !void {
+    const path = try std.fs.path.join(gpa, &.{ dir, venture_gitops.dir_prefix ++ "kustomization.yaml" });
+    defer gpa.free(path);
+    const list = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 * 1024));
+    defer gpa.free(list);
+    const entry = try std.fmt.allocPrint(gpa, "  - {s}\n", .{name});
+    defer gpa.free(entry);
+    if (std.mem.indexOf(u8, list, entry) != null) return;
+    const sep: []const u8 = if (list.len > 0 and list[list.len - 1] != '\n') "\n" else "";
+    const next = try std.mem.concat(gpa, u8, &.{ list, sep, entry });
+    defer gpa.free(next);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = next });
+}
+
+fn isSource(path: []const u8) bool {
+    const sources = [_][]const u8{ "src/", "build.zig", "Cargo.toml", "go.mod", "package.json", "tsconfig.json", "cmd/" };
+    for (sources) |s| if (std.mem.startsWith(u8, path, s)) return true;
+    return false;
+}
+
+fn hasBuild(io: Io, dir: []const u8) bool {
+    var d = Io.Dir.cwd().openDir(io, dir, .{}) catch return false;
+    defer d.close(io);
+    for ([_][]const u8{ "build.zig", "Cargo.toml", "go.mod", "package.json" }) |f| {
+        if (d.access(io, f, .{})) |_| return true else |_| {}
+    }
+    return false;
+}
+
+fn isGit(gpa: Allocator, io: Io, dir: []const u8) bool {
+    return run(gpa, io, dir, &.{ "git", "rev-parse", "--git-dir" });
+}
+
+fn run(gpa: Allocator, io: Io, cwd: []const u8, argv: []const []const u8) bool {
+    limits.assert(argv.len > 0);
+    const res = std.process.run(gpa, io, .{ .argv = argv, .cwd = .{ .path = cwd } }) catch return false;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    return switch (res.term) {
+        .exited => |c| c == 0,
+        else => false,
+    };
+}
+
+test "an existing codebase keeps its own build and sources" {
+    try std.testing.expect(isSource("src/main.zig") and isSource("build.zig") and isSource("build.zig.zon"));
+    try std.testing.expect(!isSource("holdout/verify.sh") and !isSource(".github/workflows/release.yml") and !isSource("Dockerfile"));
+}

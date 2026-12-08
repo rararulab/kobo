@@ -40,6 +40,23 @@ only release tags deploy. `kobo version` shows what is running.
 Node prerequisites (local-rara): OrbStack with k8s enabled, `orb config set network_proxy none`
 (LESSONS #18), and `app.start_at_login true`. Flux is pinned to v2.9.1 (v2.10 needs Kubernetes ≥1.35).
 
+### Ventures (projects Kobo runs besides itself)
+
+Each venture is its own repo under rararulab, new or existing:
+`kobo project adopt rararulab/<name> [--create]`. Adopting a venture does four things:
+- clones it to `<state>/projects/<name>`;
+- registers it, and the coordinator pulls it every cycle;
+- opens a paved-road PR with only the files it lacks: docs, holdout, CI, release-please,
+  `release.yml` and a Dockerfile. A repo that has its own build keeps its build and sources;
+- opens a kobo-gitops PR for `apps/<name>/`.
+
+The kobo-gitops directory holds two namespaces from one image:
+- `<name>-paper` follows every release tag;
+- `<name>-live` is pinned and starts at 0 replicas, so going live is a human edit.
+
+Secrets (`<name>-env`, for example exchange keys, and `ghcr`) are created by hand in each
+namespace. Kobo never sees them.
+
 ### Database (Postgres via CloudNativePG)
 
 kobo-gitops `apps/kobo/postgres.yaml`: CNPG `Cluster kobo-pg` (PG 17, one instance) and a nightly `pg_dump`

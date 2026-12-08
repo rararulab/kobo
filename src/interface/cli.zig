@@ -6,7 +6,6 @@ const model = @import("../core/model.zig");
 const blueprint = @import("../engine/blueprint.zig");
 const audit_mod = @import("../engine/audit.zig");
 const self_upgrade = @import("../engine/self_upgrade.zig");
-const templates = @import("../engine/templates.zig");
 const store_mod = @import("../runtime/store.zig");
 const store_copy = @import("../runtime/store_copy.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
@@ -23,6 +22,8 @@ const pool = @import("../runtime/pool.zig");
 const http_server = @import("http_server.zig");
 const mcp = @import("mcp.zig");
 const args_mod = @import("args.zig");
+const cli_project = @import("cli_project.zig");
+const venture_io = @import("../runtime/venture_io.zig");
 
 pub const Context = struct {
     gpa: Allocator,
@@ -43,8 +44,8 @@ const CommandFn = *const fn (ctx: *Context, argv: args_mod.ArgView) anyerror!voi
 const command_table = std.StaticStringMap(CommandFn).initComptime(.{
     .{ "init", cmdInit },
     .{ "bootstrap", cmdBootstrap },
-    .{ "spawn", cmdSpawn },
-    .{ "project", cmdProject },
+    .{ "spawn", cli_project.cmdSpawn },
+    .{ "project", cli_project.cmdProject },
     .{ "sandbox", cmdSandbox },
     .{ "ask", cmdAsk },
     .{ "ticket", cmdTicket },
@@ -128,43 +129,6 @@ fn cmdBootstrap(ctx: *Context, _: args_mod.ArgView) !void {
     try lifecycle.runSelfBootstrap(ctx.store, ctx.out);
 }
 
-fn cmdSpawn(ctx: *Context, argv: args_mod.ArgView) !void {
-    if (argv.items.len < 3) return ctx.out.writeAll("Usage: kobo spawn <project_id> <service_name> <target_dir> [--stack zig|rust|go|typescript]\n");
-    const pid = argv.items[0];
-    const name = argv.items[1];
-    const dir = argv.items[2];
-    const flags = args_mod.ArgView.init(argv.items[3..]);
-    const stack = templates.stackFromString(flags.strOr("--stack", "zig")) orelse .zig;
-
-    const cfg = try lifecycle.spawnQualityProject(ctx.gpa, ctx.io, dir, name, stack, ctx.state_dir, pid);
-    _ = try ctx.store.ledger.registerProject(.{ .id = pid, .name = name, .repo_path = dir, .verify_cmd = cfg.verify_cmd, .holdout_cmd = cfg.holdout_cmd });
-    try ctx.store.save();
-    try ctx.out.print("Spawned Paved-Road {s} project {s} ({s}) at {s}\n  verify_cmd:  {s}\n  holdout_dir: {s}/holdouts/{s}\n", .{
-        @tagName(stack), pid, name, dir, cfg.verify_cmd, ctx.state_dir, pid,
-    });
-}
-
-fn cmdProject(ctx: *Context, argv: args_mod.ArgView) !void {
-    if (argv.items.len < 4 or !std.mem.eql(u8, argv.items[0], "register")) {
-        return ctx.out.writeAll("Usage: kobo project register <id> <name> <repo_path> [--verify <cmd>] [--holdout <cmd>] [--budget <cents>] [--runner <kind>]\n");
-    }
-    const flags = args_mod.ArgView.init(argv.items[4..]);
-    var proj: model.Project = .{
-        .id = argv.items[1],
-        .name = argv.items[2],
-        .repo_path = argv.items[3],
-        .verify_cmd = flags.strOr("--verify", "zig build check"),
-        .holdout_cmd = flags.strOr("--holdout", "./holdout/verify.sh"),
-        .gitops_deploy_cmd = flags.strOr("--deploy", "./tools/pr_release.sh"),
-        .cloud_target = flags.strOr("--cloud", "multi-cloud-gitops"),
-        .budget_cents = flags.intOr(u64, "--budget", 5000),
-    };
-    if (flags.str("--runner")) |r| proj.blueprint.implementer_runner = model.runnerKindFromString(r) orelse .agy;
-    const p = try ctx.store.ledger.registerProject(proj);
-    try ctx.store.save();
-    try ctx.out.print("Registered project {s} ({s}) repo={s} runner={s}\n", .{ p.id, p.name, p.repo_path, @tagName(p.blueprint.implementer_runner) });
-}
-
 fn cmdSandbox(ctx: *Context, _: args_mod.ArgView) !void {
     const resolved = sandbox_mod.resolveBackend(ctx.gpa, ctx.io, .auto);
     try ctx.out.print("Kobo Sandbox Status\n  Auto-resolved backend: {s}\n  Supported backends:    auto | docker | k8s | seatbelt | ssh | none\n", .{@tagName(resolved)});
@@ -246,6 +210,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         const ij = try platform_ops.runIntakeJobs(ctx.store);
         if (ij.done + ij.failed + ij.waiting > 0) try ctx.out.print("  intake: done={d} failed={d} waiting_for_agent={d}\n", .{ ij.done, ij.failed, ij.waiting });
         if (argv.has("--ci-sync")) {
+            _ = venture_io.pullVentures(ctx.store);
             const ci = try lifecycle.syncGitHubCi(ctx.store, argv.strOr("--project", "META"), argv.str("--repo"), null);
             main_ci_red = ci.main_ci_red;
             try ctx.out.print("  ci-sync: checked={d} failures={d} incidents_opened={d} resolved={d} main_red={s}\n", .{ ci.runs_checked, ci.failures_detected, ci.incidents_opened, ci.incidents_resolved, if (ci.main_ci_red) "true" else "false" });
