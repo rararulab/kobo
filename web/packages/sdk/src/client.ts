@@ -9,6 +9,7 @@ import type {
   NodeSummary,
   ResolveGateInput,
   TelemetrySnapshot,
+  TicketActionInput,
   TicketDetail,
 } from "./types";
 
@@ -95,6 +96,14 @@ export class KoboClient {
 
   async commentTicket(input: CommentInput): Promise<MutationResponse> {
     return this.requestJson("/api/v1/tickets/comment", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  /** Rejects with the server's error name: `InvalidTransition`, `TicketNotFound`, `InvalidRequest`. */
+  async ticketAction(input: TicketActionInput): Promise<MutationResponse> {
+    return this.requestJson("/api/v1/tickets/actions", {
       method: "POST",
       body: JSON.stringify(input),
     });

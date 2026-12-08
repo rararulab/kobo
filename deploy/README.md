@@ -57,6 +57,25 @@ The kobo-gitops directory holds two namespaces from one image:
 Secrets (`<name>-env`, for example exchange keys, and `ghcr`) are created by hand in each
 namespace. Kobo never sees them.
 
+The coordinator syncs CI and issues for each venture from its own repo (`repo_slug`, set by
+`adopt`; older ventures learn it from their clone's `origin`). Kobo's own repo goes into `META`.
+Incidents and issue tickets land on the venture, and comments and labels go back to its issues.
+
+### Founder notifications
+
+The coordinator (the `loop --ci-sync` role) sends a short message, in Chinese, with a console link,
+when a human gate opens, when every implement agent becomes unavailable, when a project's main CI
+goes red, when a ticket fails, and when a ticket stays in one stage for more than 6h. Each condition
+is sent once, and again only if it clears and comes back. What was sent is kept in the database
+(kv `notify`), so a restart doesn't re-send. The first run only records what is already true.
+Delivery is best-effort: a failed POST is retried next cycle and never fails the loop.
+
+| Variable | Meaning |
+|---|---|
+| `KOBO_NOTIFY_URL` | Unset = off. ntfy topic URL (`https://ntfy.sh/<topic>`) or any webhook taking a plain-text POST; for Telegram, `https://api.telegram.org/bot<token>/sendMessage` |
+| `KOBO_NOTIFY_KIND` | `ntfy` (default: body = message, `Title` header) or `telegram` (Bot API JSON) |
+| `KOBO_TELEGRAM_CHAT_ID` | Required when `KOBO_NOTIFY_KIND=telegram` |
+
 ### Database (Postgres via CloudNativePG)
 
 kobo-gitops `apps/kobo/postgres.yaml`: CNPG `Cluster kobo-pg` (PG 17, one instance) and a nightly `pg_dump`

@@ -252,6 +252,7 @@ pub const Ledger = struct {
         if (self.findProject(input.id)) |existing| {
             existing.name = try self.dupeStr(input.name);
             existing.repo_path = try self.dupeStr(input.repo_path);
+            if (input.repo_slug.len > 0) existing.repo_slug = try self.dupeStr(input.repo_slug);
             existing.cloud_target = try self.dupeStr(input.cloud_target);
             existing.budget_cents = input.budget_cents;
             existing.verify_cmd = try self.dupeStr(input.verify_cmd);
@@ -269,6 +270,7 @@ pub const Ledger = struct {
             .id = try self.dupeStr(input.id),
             .name = try self.dupeStr(input.name),
             .repo_path = try self.dupeStr(input.repo_path),
+            .repo_slug = try self.dupeStr(input.repo_slug),
             .cloud_target = try self.dupeStr(input.cloud_target),
             .budget_cents = input.budget_cents,
             .spent_cents = input.spent_cents,

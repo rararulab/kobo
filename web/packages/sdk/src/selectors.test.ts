@@ -106,6 +106,31 @@ describe("@kobo/sdk pure selectors", () => {
 });
 
 describe("@kobo/sdk KoboClient", () => {
+  test("ticketAction posts the typed action and surfaces the server's error name", async () => {
+    const seen: unknown[] = [];
+    const client = new KoboClient({
+      fetchImpl: async (url, init) => {
+        expect(String(url)).toBe("/api/v1/tickets/actions");
+        const body = JSON.parse(String(init?.body));
+        seen.push(body);
+        if (body.action === "resume") {
+          return new Response(JSON.stringify({ error: "InvalidTransition" }), { status: 409 });
+        }
+        return new Response(JSON.stringify({ ok: true, op: "set_priority", id: body.ticket_id }));
+      },
+    });
+    const ok = await client.ticketAction({
+      ticket_id: "META-T1",
+      action: "set_priority",
+      priority: 0,
+    });
+    expect(ok.id).toBe("META-T1");
+    expect(seen[0]).toEqual({ ticket_id: "META-T1", action: "set_priority", priority: 0 });
+    await expect(client.ticketAction({ ticket_id: "META-T1", action: "resume" })).rejects.toThrow(
+      "InvalidTransition",
+    );
+  });
+
   test("fetches telemetry snapshot using injected fetch implementation", async () => {
     const mockSnap = createEmptyTelemetry("local-rara", 1_700_000_000);
     const client = new KoboClient({

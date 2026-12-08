@@ -93,6 +93,8 @@ pub const Project = struct {
     id: []const u8,
     name: []const u8,
     repo_path: []const u8,
+    /// GitHub "owner/name" for per-project CI and issue sync; "" = not on GitHub (or Kobo itself).
+    repo_slug: []const u8 = "",
     cloud_target: []const u8 = "multi-cloud-gitops",
     budget_cents: u64 = 100_000,
     spent_cents: u64 = 0,

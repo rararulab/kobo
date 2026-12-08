@@ -313,11 +313,16 @@ const MUTATION_PATHS = new Set([
   "/api/v1/intake",
   "/api/v1/tickets",
   "/api/v1/tickets/comment",
+  "/api/v1/tickets/actions",
   "/api/v1/gates/resolve",
   "/api/v1/loop/trigger",
 ]);
 
-const ACTOR_PATHS = new Set(["/api/v1/tickets/comment", "/api/v1/intake"]);
+const ACTOR_PATHS = new Set([
+  "/api/v1/tickets/comment",
+  "/api/v1/tickets/actions",
+  "/api/v1/intake",
+]);
 
 /** Comments and planner requests are attributed to the signed-in GitHub user, never the client. */
 async function mutationBody(request: Request, pathname: string, login: string): Promise<string> {
