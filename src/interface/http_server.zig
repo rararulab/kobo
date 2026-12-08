@@ -14,6 +14,7 @@ const driver = @import("../runtime/driver.zig");
 const platform_ops = @import("../runtime/platform_ops.zig");
 const commands = @import("../engine/commands.zig");
 const budget_io = @import("../runtime/budget_io.zig");
+const metrics_io = @import("../runtime/metrics_io.zig");
 
 pub const RouteResponse = struct {
     status: http.Status,
@@ -215,31 +216,7 @@ fn handleAuthMe(_: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteRespon
 }
 
 fn handleMetrics(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
-    const l = &s.ledger;
-    var pending_gates: usize = 0;
-    for (l.gates.items) |g| if (g.status == .pending) {
-        pending_gates += 1;
-    };
-    var open_incidents: usize = 0;
-    for (l.incidents.items) |inc| if (inc.status != .resolved) {
-        open_incidents += 1;
-    };
-    const metrics = try std.fmt.allocPrint(gpa,
-        \\# TYPE factory_projects_total gauge
-        \\factory_projects_total {d}
-        \\# TYPE factory_tickets_total gauge
-        \\factory_tickets_total {d}
-        \\# TYPE factory_gates_pending gauge
-        \\factory_gates_pending {d}
-        \\# TYPE factory_incidents_open gauge
-        \\factory_incidents_open {d}
-        \\# TYPE factory_releases_total counter
-        \\factory_releases_total {d}
-        \\# TYPE factory_research_total counter
-        \\factory_research_total {d}
-        \\
-    , .{ l.projects.items.len, l.tickets.items.len, pending_gates, open_incidents, l.releases.items.len, l.research.items.len });
-    return .{ .status = .ok, .content_type = "text/plain; version=0.0.4", .body = metrics };
+    return .{ .status = .ok, .content_type = "text/plain; version=0.0.4", .body = try metrics_io.renderAlloc(s, gpa) };
 }
 
 fn handleState(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {

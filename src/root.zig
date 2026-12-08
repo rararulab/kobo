@@ -38,6 +38,7 @@ pub const engine = struct {
     pub const cost = @import("engine/cost.zig");
     pub const budget = @import("engine/budget.zig");
     pub const spend = @import("engine/spend.zig");
+    pub const metrics = @import("engine/metrics.zig");
 };
 
 pub const runtime = struct {
@@ -75,6 +76,7 @@ pub const runtime = struct {
     pub const repo_sync_io = @import("runtime/repo_sync_io.zig");
     pub const budget_io = @import("runtime/budget_io.zig");
     pub const housekeeping = @import("runtime/housekeeping.zig");
+    pub const metrics_io = @import("runtime/metrics_io.zig");
 };
 
 pub const interface = struct {
@@ -119,6 +121,7 @@ test {
     _ = engine.budget;
     _ = engine.spend;
     _ = engine.delivery;
+    _ = engine.metrics;
     _ = runtime.db;
     _ = runtime.store;
     _ = runtime.store_schema;
@@ -155,6 +158,7 @@ test {
     _ = runtime.notify_io;
     _ = runtime.repo_sync_io;
     _ = runtime.housekeeping;
+    _ = runtime.metrics_io;
     _ = interface.args;
     _ = interface.cli;
     _ = @import("interface/cli_holdout.zig");
