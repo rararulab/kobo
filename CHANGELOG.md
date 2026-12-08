@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.2](https://github.com/rararulab/kobo/compare/v0.9.1...v0.9.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **ui-preview:** follow the chinese console labels and serve the event stream ([#95](https://github.com/rararulab/kobo/issues/95)) ([730a654](https://github.com/rararulab/kobo/commit/730a654c2f4e7994001e1018ea3ceee7f620155e))
+
 ## [0.9.1](https://github.com/rararulab/kobo/compare/v0.9.0...v0.9.1) (2026-12-08)
 
 
