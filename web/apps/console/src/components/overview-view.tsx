@@ -181,19 +181,15 @@ export function OverviewView(p: OverviewViewProps) {
         </div>
       </section>
 
-      {available === 0 ? (
+      {available === 0 && connected > 0 ? (
         <a
           href="#/agents"
           className="-mt-4 flex items-center gap-3 rounded-2xl border border-surface-border bg-surface px-5 py-3.5 text-body text-foreground transition-colors duration-150 hover:bg-surface-hover"
         >
           <Dot color="var(--state-warn)" />
-          <span className="min-w-0 flex-1">
-            {connected === 0
-              ? "还没有接入任何智能体，工厂暂停中"
-              : "接入的智能体暂时都不可用，工厂停下了"}
-          </span>
+          <span className="min-w-0 flex-1">接入的智能体暂时都不可用，工厂停下了</span>
           <span className="inline-flex shrink-0 items-center gap-1 font-medium">
-            {connected === 0 ? "去接入" : "去看看"}
+            去看看
             <ArrowRight className="h-4 w-4" />
           </span>
         </a>

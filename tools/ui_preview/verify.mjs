@@ -539,7 +539,6 @@ async function main() {
       pg.on("pageerror", (err) => errors.push(`${name} pageerror: ${err.message}`));
       await pg.goto(baseUrl, { waitUntil: "networkidle" });
       await pg.getByText("还没有接入智能体，工厂停下了。").waitFor({ timeout: 10000 });
-      await pg.getByText("还没有接入任何智能体，工厂暂停中").waitFor({ timeout: 5000 });
       await pg.getByRole("button", { name: "去接入" }).waitFor({ timeout: 5000 });
       const overflow = await pg.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       if (overflow > 2) throw new Error(`[${name}] Horizontal overflow (${overflow}px)`);

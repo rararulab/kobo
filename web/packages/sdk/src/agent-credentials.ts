@@ -192,7 +192,7 @@ export function agentStatusLine(
   }
   // Without a saved report the last run's auth failure is still the best signal there is.
   if (!conn && isAuthReason(p.unavailable_reason)) return { tone: "danger", text: noLogin };
-  if (conn?.label === "未知") return { tone: "warn", text: "未知 · 无法确认凭据，可点「接入」" };
+  if (conn?.label === "未知") return { tone: "warn", text: "还没接入 · 点「接入」" };
   if (conn?.label === "已接入") return { tone: "live", text: "已接入 · 可用" };
   return { tone: "live", text: "就绪 · 可用" };
 }
