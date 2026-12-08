@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0](https://github.com/rararulab/kobo/compare/v0.13.0...v0.14.0) (2026-12-08)
+
+
+### Features
+
+* **steering:** retry sends an in-flight ticket back to implementing ([#107](https://github.com/rararulab/kobo/issues/107)) ([5f5f48b](https://github.com/rararulab/kobo/commit/5f5f48ba16fa5db2b46040db3c29ce2fe7233d84))
+
 ## [0.13.0](https://github.com/rararulab/kobo/compare/v0.12.1...v0.13.0) (2026-12-08)
 
 
