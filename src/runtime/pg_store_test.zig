@@ -56,6 +56,13 @@ test "postgres store: stale writer merges, leases exclude, intake is claimed onc
     try std.testing.expectEqualStrings("build it", job.requirement);
     try std.testing.expect(try api.intakeClaim(3600) == null);
 
+    try api.holdoutPut("P", "P-T1.sh", "exit 1\n");
+    try loop.holdoutPut("P", "P-T1.sh", "exit 0\n");
+    const hs = try check.holdoutsLoad(gpa, "P");
+    defer hs.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 1), hs.items.len);
+    try std.testing.expectEqualStrings("exit 0\n", hs.items[0].script);
+
     const events = try check.entityEventsJsonAlloc(gpa, "P-T1", 10);
     defer gpa.free(events);
     try std.testing.expect(events[0] == '[' and events.len > 2);

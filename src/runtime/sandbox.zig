@@ -36,8 +36,9 @@ pub const SandboxPolicy = struct {
     cpu_limit: []const u8 = "2",
     pids_limit: u32 = 256,
     allow_network: bool = true,
-    /// Optional absolute host path (e.g. `<state_dir>/holdouts`) kernel-denied for reads during implementation.
-    hidden_read_dir: ?[]const u8 = null,
+    /// Absolute host paths (the store holding holdout scripts, their run dirs) kernel-denied for
+    /// reads during implementation. Only seatbelt needs it: docker/k8s mount just the workspace.
+    hidden_read_paths: []const []const u8 = &.{},
     /// Explicit caller-injected home directory (avoids libc `getenv` for static zero-libc Linux builds).
     home_dir: []const u8 = "/tmp",
 
@@ -237,7 +238,7 @@ fn execDocker(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
 }
 
 fn execSeatbelt(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
-    const profile = try buildMacosSeatbeltProfile(gpa, req.handle.root_dir, req.policy.allow_network, req.policy.hidden_read_dir, req.policy.home_dir);
+    const profile = try buildMacosSeatbeltProfile(gpa, req.handle.root_dir, req.policy.allow_network, req.policy.hidden_read_paths, req.policy.home_dir);
     defer gpa.free(profile);
 
     var sb_argv: std.ArrayList([]const u8) = .empty;
@@ -318,14 +319,13 @@ pub fn fetchVerifiedCommitToHost(gpa: Allocator, io: Io, host_repo_path: []const
     return runner.gitHeadSha(gpa, io, handle.workspace_dir);
 }
 
-pub fn buildMacosSeatbeltProfile(gpa: Allocator, sandbox_root: []const u8, allow_network: bool, hidden_read_dir: ?[]const u8, home_dir: []const u8) ![]u8 {
+pub fn buildMacosSeatbeltProfile(gpa: Allocator, sandbox_root: []const u8, allow_network: bool, hidden_read_paths: []const []const u8, home_dir: []const u8) ![]u8 {
     const net_rule = if (allow_network) "(allow network*)" else "(deny network*)";
     const home_str: []const u8 = if (home_dir.len > 0) home_dir else "/tmp";
-    const hide_rule = if (hidden_read_dir) |hd|
-        try std.fmt.allocPrint(gpa, "(deny file-read* (subpath \"{s}\"))\n", .{hd})
-    else
-        try gpa.dupe(u8, "");
-    defer gpa.free(hide_rule);
+    var hide: std.ArrayList(u8) = .empty;
+    defer hide.deinit(gpa);
+    for (hidden_read_paths) |p| try hide.print(gpa, "(deny file-read* (subpath \"{s}\"))\n", .{p});
+    const hide_rule = hide.items;
 
     return std.fmt.allocPrint(gpa,
         \\(version 1)
@@ -414,11 +414,11 @@ test "sandbox GC prunes terminal tickets and only the build cache of ones awaiti
 
 test "seatbelt profile confines writes to the sandbox plus the agent and toolchain caches" {
     const gpa = std.testing.allocator;
-    const p = try buildMacosSeatbeltProfile(gpa, "/sb/T1", false, "/state/holdouts", "/Users/u");
+    const p = try buildMacosSeatbeltProfile(gpa, "/sb/T1", false, &.{ "/state/kobo.db", "/state/holdout-runs" }, "/Users/u");
     defer gpa.free(p);
     try std.testing.expect(std.mem.indexOf(u8, p, "(deny file-write*)") != null);
     try std.testing.expect(std.mem.indexOf(u8, p, "(subpath \"/sb/T1\")") != null);
     try std.testing.expect(std.mem.indexOf(u8, p, "(subpath \"/Users/u/.bun\")") != null);
     try std.testing.expect(std.mem.indexOf(u8, p, "(subpath \"/Users/u/.cache/zig\")") != null);
-    try std.testing.expect(std.mem.indexOf(u8, p, "(deny file-read* (subpath \"/state/holdouts\"))") != null);
+    try std.testing.expect(std.mem.indexOf(u8, p, "(deny file-read* (subpath \"/state/kobo.db\"))\n(deny file-read* (subpath \"/state/holdout-runs\"))") != null);
 }

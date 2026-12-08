@@ -8,6 +8,7 @@ const row_merge = @import("../engine/row_merge.zig");
 const schema = @import("store_schema.zig");
 const queues = @import("store_queues.zig");
 const run_log = @import("run_log.zig");
+const holdouts = @import("store_holdouts.zig");
 pub const IntakeJob = queues.IntakeJob;
 const entity_tables = schema.entity_tables;
 const counter_fields = schema.counter_fields;
@@ -15,12 +16,13 @@ const counter_fields = schema.counter_fields;
 /// Imperative persistence shell for the pure Sans-I/O `core/ledger.Ledger`: SQLite by default, or
 /// Postgres when `KOBO_DATABASE_URL` is set (`db.zig`; same SQL, a few dialect `pick`s).
 /// `<state_dir>/kobo.db` (WAL) holds one table per entity (`id`, JSON `doc`, `version`, generated
-/// query columns), `meta` counters, an append-only `events` table, `leases`, `intake_jobs`, and
-/// `runs` (written by worker threads through `runs`, a `RunLog` with its own connection).
+/// query columns), `meta` counters, an append-only `events` table, `leases`, `intake_jobs`,
+/// `holdouts`, and `runs` (written by worker threads through `runs`, a `RunLog` with its own connection).
 /// `save` writes, in one transaction, only rows this process changed. Each write is guarded by the
 /// row version it loaded; if another process (the API, another worker) changed the row meanwhile,
 /// the two edits are merged per field (`row_merge.merge3`, theirs wins a true conflict) and the
-/// merged row is patched back into memory. A legacy `ledger.state.json` is imported once.
+/// merged row is patched back into memory. A legacy `ledger.state.json` and a legacy
+/// `holdouts/` script tree are imported once.
 pub const Store = struct {
     gpa: Allocator,
     io: Io,
@@ -69,6 +71,7 @@ pub const Store = struct {
         try schema.ensure(&self.db);
         self.syncClock();
         try self.migrateLegacyJson();
+        _ = try self.importLegacyHoldouts();
         try self.reload();
         return self;
     }
@@ -105,6 +108,18 @@ pub const Store = struct {
     pub fn intakeFinish(self: *Store, id: i64, status: []const u8, result: []const u8) !void {
         self.syncClock();
         return queues.intakeFinish(&self.db, id, status, result, self.ledger.clock_unix);
+    }
+    // Holdout scripts (SQL in `store_holdouts.zig`): never on disk outside a holdout run.
+    pub fn holdoutPut(self: *Store, project_id: []const u8, name: []const u8, script: []const u8) !void {
+        self.syncClock();
+        return holdouts.put(&self.db, project_id, name, script, self.ledger.clock_unix);
+    }
+    pub fn holdoutsLoad(self: *Store, gpa: Allocator, project_id: []const u8) !holdouts.HoldoutList {
+        return holdouts.list(&self.db, gpa, project_id);
+    }
+    pub fn importLegacyHoldouts(self: *Store) !u32 {
+        self.syncClock();
+        return holdouts.importLegacyDir(&self.db, self.gpa, self.io, self.state_dir, self.ledger.clock_unix);
     }
     pub fn entityEventsJsonAlloc(self: *Store, gpa: Allocator, entity_id: []const u8, limit: u32) ![]u8 {
         return queues.entityEventsJsonAlloc(&self.db, gpa, entity_id, limit);
