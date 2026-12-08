@@ -243,7 +243,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         if (argv.has("--ci-sync")) {
             const ci = try lifecycle.syncGitHubCi(ctx.store, argv.strOr("--project", "META"), argv.str("--repo"), null);
             main_ci_red = ci.main_ci_red;
-            try ctx.out.print("  ci-sync: checked={d} failures={d} incidents_opened={d} main_red={s}\n", .{ ci.runs_checked, ci.failures_detected, ci.incidents_opened, if (ci.main_ci_red) "true" else "false" });
+            try ctx.out.print("  ci-sync: checked={d} failures={d} incidents_opened={d} resolved={d} main_red={s}\n", .{ ci.runs_checked, ci.failures_detected, ci.incidents_opened, ci.incidents_resolved, if (ci.main_ci_red) "true" else "false" });
         }
         if (argv.has("--issue-sync")) {
             const iss = try github_io.syncGitHubIssues(ctx.store, argv.strOr("--project", "META"), argv.str("--repo"), argv.strOr("--label", "kobo:auto"), null);
@@ -377,7 +377,7 @@ fn cmdCi(ctx: *Context, argv: args_mod.ArgView) !void {
     if (argv.items.len >= 1 and std.mem.eql(u8, argv.items[0], "sync")) {
         const flags = args_mod.ArgView.init(argv.items[1..]);
         const sum = try lifecycle.syncGitHubCi(ctx.store, flags.strOr("--project", "META"), flags.str("--repo"), null);
-        return ctx.out.print("GitHub CI sync: checked={d} failures={d} incidents_opened={d} main_red={s}\n", .{ sum.runs_checked, sum.failures_detected, sum.incidents_opened, if (sum.main_ci_red) "true" else "false" });
+        return ctx.out.print("GitHub CI sync: checked={d} failures={d} incidents_opened={d} resolved={d} main_red={s}\n", .{ sum.runs_checked, sum.failures_detected, sum.incidents_opened, sum.incidents_resolved, if (sum.main_ci_red) "true" else "false" });
     }
     try ctx.out.writeAll("Usage: kobo ci sync [--project META] [--repo owner/name]\n");
 }
