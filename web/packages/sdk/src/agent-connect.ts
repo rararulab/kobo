@@ -49,6 +49,21 @@ function connectHint(c: AgentConnectProfile): string {
   return key ? `接入：secret ${c.secret_name}（${key}）或 ${login}` : `接入：${login}`;
 }
 
+/** An `unavailable_reason` saying the CLI is not logged in: `auth: …`, a 401, "Not logged in". */
+export function isAuthReason(reason: string | undefined): boolean {
+  if (!reason) return false;
+  return reason.startsWith("auth") || /\b401\b|unauthori[sz]ed|not logged in/i.test(reason);
+}
+
+/** `unavailable_reason` minus what the saved report disproves: a missing binary the image has. */
+export function liveUnavailableReason(
+  p: Pick<AgentProfile, "unavailable_reason">,
+  c: Pick<AgentConnectProfile, "binary"> | undefined,
+): string {
+  const reason = p.unavailable_reason ?? "";
+  return c?.binary && reason.startsWith("missing") ? "" : reason;
+}
+
 /** The 智能体 page's connection status for a profile; null before the first saved report. */
 export function selectAgentConnection(
   p: Pick<AgentProfile, "id" | "cooldown_until" | "unavailable_reason">,
@@ -61,14 +76,20 @@ export function selectAgentConnection(
     const reason = c.binary ? "没有凭据：既无 secret 也无登录目录" : `镜像中没有 ${c.bin}`;
     return { label: "未接入", tone: "danger", reason, hint: connectHint(c) };
   }
-  if (p.unavailable_reason && p.cooldown_until > nowSec) {
-    const auth = p.unavailable_reason.startsWith("auth");
+  const unavailable = liveUnavailableReason(p, c);
+  // Kobo cannot read the secret, but the CLI said it is not logged in and the console saved no
+  // key for it: that is a missing login, not an unknown.
+  const auth = isAuthReason(unavailable);
+  if (auth && c.state !== "connected" && (c.set_keys ?? []).length === 0) {
     return {
-      label: "冷却中",
-      tone: "warn",
-      reason: p.unavailable_reason,
-      hint: auth ? connectHint(c) : "",
+      label: "未接入",
+      tone: "danger",
+      reason: `还没登录：${unavailable}`,
+      hint: connectHint(c),
     };
+  }
+  if (unavailable && p.cooldown_until > nowSec) {
+    return { label: "冷却中", tone: "warn", reason: unavailable, hint: auth ? connectHint(c) : "" };
   }
   if (c.state === "unknown") {
     return {

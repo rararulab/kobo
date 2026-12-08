@@ -1,5 +1,11 @@
-import type { AgentConnectReport, AgentConnection } from "./agent-connect";
-import type { AgentProfile } from "./types";
+import {
+  type AgentConnectReport,
+  type AgentConnection,
+  isAuthReason,
+  selectAgentConnection,
+} from "./agent-connect";
+import { selectAgentAlerts } from "./selectors";
+import type { AgentProfile, GatewaySnapshot } from "./types";
 
 /** `POST /api/v1/agents/credentials`: write-only, the value is never returned. */
 export interface SetAgentCredentialInput {
@@ -173,12 +179,81 @@ export function agentStatusLine(
   nowSec: number,
 ): AgentStatusLine {
   if (!p.enabled) return { tone: "off", text: "已停用 · 不参与路由" };
-  if (p.kind === "agy") return { tone: "off", text: "暂不支持 · k8s 镜像里没有 agy" };
-  if (conn?.label === "未接入") return { tone: "danger", text: "未接入 · 点「接入」" };
+  if (isAgentUnsupported(p)) return { tone: "off", text: "暂不支持 · k8s 镜像里没有 agy" };
+  const noLogin = "未接入 · 还没登录，点「接入」";
+  if (conn?.label === "未接入") {
+    return {
+      tone: "danger",
+      text: conn.reason.startsWith("还没登录") ? noLogin : "未接入 · 点「接入」",
+    };
+  }
   if (p.cooldown_until > nowSec) {
     return { tone: "warn", text: `冷却中 · ${formatRecoverIn(p.cooldown_until - nowSec)}` };
   }
+  // Without a saved report the last run's auth failure is still the best signal there is.
+  if (!conn && isAuthReason(p.unavailable_reason)) return { tone: "danger", text: noLogin };
   if (conn?.label === "未知") return { tone: "warn", text: "未知 · 无法确认凭据，可点「接入」" };
   if (conn?.label === "已接入") return { tone: "live", text: "已接入 · 可用" };
   return { tone: "live", text: "就绪 · 可用" };
+}
+
+/** agy is not published to npm, so the k8s image cannot carry it. */
+export function isAgentUnsupported(p: Pick<AgentProfile, "kind">): boolean {
+  return p.kind === "agy";
+}
+
+const BRAND_NAME: Record<string, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  gemini: "Gemini",
+  agy: "Antigravity",
+  shell: "Shell",
+};
+
+const ROLE_NAME: Record<string, string> = { impl: "开发", plan: "规划/评审" };
+
+/** "Claude · 开发" from kind `claude` and id `claude-impl`; the id itself stays secondary text. */
+export function agentDisplayName(p: Pick<AgentProfile, "id" | "kind">): string {
+  const brand = BRAND_NAME[p.kind] ?? p.kind.charAt(0).toUpperCase() + p.kind.slice(1);
+  const dash = p.id.lastIndexOf("-");
+  const role = dash > 0 ? ROLE_NAME[p.id.slice(dash + 1)] : undefined;
+  return role ? `${brand} · ${role}` : brand;
+}
+
+/** List order on the 智能体 page: usable first, then needs a login, then off; unsupported last. */
+export function agentRowRank(p: Pick<AgentProfile, "kind">, line: AgentStatusLine): number {
+  if (isAgentUnsupported(p)) return 4;
+  return { live: 0, warn: 1, danger: 2, off: 3 }[line.tone];
+}
+
+export interface AgentCounts {
+  /** Enabled profiles. */
+  enabled: number;
+  /** Enabled, supported profiles with a credential, or no sign that they lack one. */
+  connected: number;
+  /** Connected profiles that can take work right now. */
+  available: number;
+}
+
+/** What the 总览 live strip counts, by the same rules as the 智能体 rows. */
+export function selectAgentCounts(
+  gw: Pick<GatewaySnapshot, "profiles">,
+  connect: AgentConnectReport | null | undefined,
+  nowSec: number,
+): AgentCounts {
+  const alerts = new Map(selectAgentAlerts(gw, nowSec, connect).map((a) => [a.profile_id, a]));
+  const out: AgentCounts = { enabled: 0, connected: 0, available: 0 };
+  for (const p of gw.profiles) {
+    if (!p.enabled) continue;
+    out.enabled += 1;
+    if (isAgentUnsupported(p)) continue;
+    const alert = alerts.get(p.id);
+    const conn = selectAgentConnection(p, connect, nowSec);
+    if (conn?.label === "未接入" || alert?.category === "auth" || alert?.category === "missing") {
+      continue;
+    }
+    out.connected += 1;
+    if (!alert) out.available += 1;
+  }
+  return out;
 }

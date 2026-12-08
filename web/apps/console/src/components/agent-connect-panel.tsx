@@ -10,6 +10,7 @@ import {
   type AgentProfile,
   type AgentTile,
   type KoboClient,
+  agentDisplayName,
   agentLoginCommand,
   credentialErrorText,
   credentialValueError,
@@ -52,7 +53,7 @@ export function AgentConnectPanel(props: AgentConnectPanelProps) {
   const tiles = filterAgentTiles(AGENT_TILES, query).filter(
     (t) => !managed || t.kind === managed.kind,
   );
-  const title = managed ? `管理 ${managed.id}` : "接入智能体";
+  const title = managed ? `管理 ${agentDisplayName(managed)}` : "接入智能体";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -267,7 +268,7 @@ function TileForm({
         >
           {candidates.map((p) => (
             <option key={p.id} value={p.id}>
-              {p.id}
+              {agentDisplayName(p)}（{p.id}）
             </option>
           ))}
         </select>

@@ -1,3 +1,4 @@
+import { type AgentConnectReport, liveUnavailableReason } from "./agent-connect";
 import type {
   ActiveRunRecord,
   AgentAlert,
@@ -434,8 +435,10 @@ export const AGENT_ALERT_LABEL: Record<AgentAlert["category"], string> = {
 export function selectAgentAlerts(
   gw: Pick<GatewaySnapshot, "profiles">,
   nowSec: number,
+  connect?: AgentConnectReport | null,
 ): AgentAlert[] {
   const out: AgentAlert[] = [];
+  const saved = (p: AgentProfile) => connect?.profiles.find((c) => c.id === p.id);
   // Login, install, and quota belong to the CLI on the node, so a profile that has not run yet
   // shares the health of another profile using the same binary.
   const byCli = new Map<string, string>();
@@ -443,7 +446,11 @@ export function selectAgentAlerts(
     if (p.enabled && p.unavailable_reason) byCli.set(`${p.kind}|${p.bin}`, p.unavailable_reason);
   }
   for (const p of gw.profiles) {
-    const reason = p.unavailable_reason || byCli.get(`${p.kind}|${p.bin}`) || "";
+    // A "missing" reason is stale once the saved report says the image has the binary.
+    const reason = liveUnavailableReason(
+      { unavailable_reason: p.unavailable_reason || byCli.get(`${p.kind}|${p.bin}`) },
+      saved(p),
+    );
     if (!p.enabled || !reason) continue;
     const sep = reason.indexOf(":");
     const head = sep > 0 ? reason.slice(0, sep) : "";
