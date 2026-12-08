@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.1](https://github.com/rararulab/kobo/compare/v0.16.0...v0.16.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* host-based tamper base, per-profile agent health, fair scheduling ([#115](https://github.com/rararulab/kobo/issues/115)) ([9e6ae37](https://github.com/rararulab/kobo/commit/9e6ae371ff8387f0c075e2b5276889b0a0b77916))
+
 ## [0.16.0](https://github.com/rararulab/kobo/compare/v0.15.0...v0.16.0) (2026-12-08)
 
 
