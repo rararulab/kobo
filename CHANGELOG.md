@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1](https://github.com/rararulab/kobo/compare/v0.10.0...v0.10.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* runtime reliability (API wake, 429 cooldowns, lease keeper, graceful shutdown) ([#94](https://github.com/rararulab/kobo/issues/94)) ([98c30a5](https://github.com/rararulab/kobo/commit/98c30a53492f347ac81990367cc4f687dc4f1e8c))
+
 ## [0.10.0](https://github.com/rararulab/kobo/compare/v0.9.2...v0.10.0) (2026-12-08)
 
 
