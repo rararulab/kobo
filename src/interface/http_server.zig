@@ -7,6 +7,7 @@ const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const http_stream = @import("http_stream.zig");
 const store_mod = @import("../runtime/store.zig");
+const loop_kick = @import("loop_kick.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
 const telemetry = @import("../runtime/telemetry.zig");
 const driver = @import("../runtime/driver.zig");
@@ -261,7 +262,7 @@ fn handleIntake(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteRes
     const job = platform_ops.enqueueIntake(s, body) catch {
         return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid intake request\"}\n");
     };
-    _ = kickLoop(s, gpa);
+    _ = loop_kick.kickLoop(s, gpa);
     const resp = try std.fmt.allocPrint(gpa, "{{\"queued\":true,\"job_id\":{d}}}\n", .{job});
     return .{ .status = .accepted, .content_type = "application/json", .body = resp };
 }
@@ -305,7 +306,7 @@ fn applyOp(s: *store_mod.Store, gpa: Allocator, op: platform_ops.Op, body: []con
         return .{ .status = status, .content_type = "application/json", .body = msg };
     };
     const resp = try std.fmt.allocPrint(gpa, "{{\"ok\":true,\"op\":\"{s}\",\"id\":\"{s}\"}}\n", .{ @tagName(op), id });
-    _ = kickLoop(s, gpa);
+    _ = loop_kick.kickLoop(s, gpa);
     return .{ .status = ok, .content_type = "application/json", .body = resp };
 }
 
@@ -339,50 +340,11 @@ fn handleLoopTrigger(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteR
     if (builtin.is_test and !s.state.wake_only) {
         return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"background kobo loop queued (test mode)\"}\n");
     }
-    if (!kickLoop(s, gpa)) {
+    if (!loop_kick.kickLoop(s, gpa)) {
         return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"loop trigger accepted (background spawn unavailable)\"}\n");
     }
     if (s.state.wake_only) return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"wake requested: an idle worker starts a cycle within seconds\"}\n");
     return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"background kobo loop triggered\"}\n");
-}
-
-/// Gets new or unblocked work started now. Under Kubernetes (`StateDb.wake_only`) it only records
-/// a wake request, which an idle worker or the coordinator takes within seconds: the API pod holds
-/// secrets and has no sandbox, so it never runs a loop itself. Locally it starts one background
-/// cycle (never `--self-upgrade`); the wrapper's loop.lock makes that a no-op while a cycle runs
-/// (its successor picks the work up within one launchd interval).
-fn kickLoop(s: *store_mod.Store, gpa: Allocator) bool {
-    limits.assert(s.state_dir.len > 0);
-    if (s.state.wake_only) {
-        s.state.requestWake("api") catch |err| {
-            std.debug.print("loop wake request failed: {s}\n", .{@errorName(err)});
-            return false;
-        };
-        return true;
-    }
-    if (builtin.is_test) return false;
-    const exe_owned = std.process.executablePathAlloc(s.io, gpa) catch null;
-    defer if (exe_owned) |p| gpa.free(p);
-    const kobo_bin: []const u8 = if (exe_owned) |p| p else "kobo";
-
-    // Detach via a short-lived /bin/sh wrapper with ignored stdio so the HTTP
-    // thread never blocks and waiting on sh prevents zombie processes.
-    const script =
-        "if [ -f tools/kobo_loop_wrapper.sh ]; then " ++
-        "KOBO_LOOP_SELF_UPGRADE=0 /bin/sh tools/kobo_loop_wrapper.sh \"$1\" \"$2\" >> \"$1/kobo-loop.out.log\" 2>&1 & " ++
-        "else " ++
-        "\"$2\" --state-dir \"$1\" loop --once >> \"$1/kobo-loop.out.log\" 2>&1 & " ++
-        "fi";
-    var child = std.process.spawn(s.io, .{
-        .argv = &.{ "/bin/sh", "-c", script, "kobo-trigger", s.state_dir, kobo_bin },
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .ignore,
-    }) catch return false;
-    if (child.wait(s.io)) |_| {} else |err| {
-        std.debug.print("loop trigger wait error: {s}\n", .{@errorName(err)});
-    }
-    return true;
 }
 
 fn handleUiIndex(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {

@@ -22,12 +22,11 @@ const http_server = @import("http_server.zig");
 const mcp = @import("mcp.zig");
 const args_mod = @import("args.zig");
 const cli_project = @import("cli_project.zig");
+const cli_ops = @import("cli_ops.zig");
 const cli_holdout = @import("cli_holdout.zig");
 const venture_io = @import("../runtime/venture_io.zig");
 const notify_io = @import("../runtime/notify_io.zig");
 const repo_sync_io = @import("../runtime/repo_sync_io.zig");
-const store_side = @import("../runtime/store_side.zig");
-const k8s_gc = @import("../runtime/k8s_gc.zig");
 
 pub const Context = struct {
     gpa: Allocator,
@@ -50,7 +49,7 @@ const command_table = std.StaticStringMap(CommandFn).initComptime(.{
     .{ "bootstrap", cmdBootstrap },
     .{ "spawn", cli_project.cmdSpawn },
     .{ "project", cli_project.cmdProject },
-    .{ "sandbox", cmdSandbox },
+    .{ "sandbox", cli_ops.cmdSandbox },
     .{ "ask", cmdAsk },
     .{ "ticket", cmdTicket },
     .{ "tick", cmdTick },
@@ -103,7 +102,7 @@ pub fn executeWithEnv(gpa: Allocator, io: Io, raw_args: []const []const u8, env:
     }
 
     // Polled every few seconds by every pod (deploy/entrypoint.sh): opens no ledger.
-    if (std.mem.eql(u8, argv[0], "wake")) return cmdWake(gpa, io, state_dir, env, args_mod.ArgView.init(argv[1..]), out);
+    if (std.mem.eql(u8, argv[0], "wake")) return cli_ops.cmdWake(gpa, io, state_dir, env, args_mod.ArgView.init(argv[1..]), out);
     const handler = command_table.get(argv[0]) orelse {
         try out.print("Unknown command: {s}\n", .{argv[0]});
         try printUsage(out);
@@ -136,40 +135,11 @@ fn cmdBootstrap(ctx: *Context, _: args_mod.ArgView) !void {
     try lifecycle.runSelfBootstrap(ctx.store, ctx.out);
 }
 
-/// `wake request` asks idle loop processes for a cycle now; `wake check` prints "wake" (and clears
-/// the request) or "idle". Only the side connection: no ledger load, no schema work.
-fn cmdWake(gpa: Allocator, io: Io, state_dir: []const u8, env: ?*const std.process.Environ.Map, argv: args_mod.ArgView, out: *Io.Writer) !void {
-    const sub = if (argv.items.len > 0) argv.items[0] else "";
-    const check = std.mem.eql(u8, sub, "check");
-    if (!check and !std.mem.eql(u8, sub, "request")) return out.writeAll("Usage: kobo wake check | request\n");
-    try Io.Dir.cwd().createDirPath(io, state_dir);
-    const db_path = try std.fmt.allocPrintSentinel(gpa, "{s}/kobo.db", .{state_dir}, 0);
-    defer gpa.free(db_path);
-    const side = try store_side.Side.open(gpa, io, db_path, if (env) |m| m.get("KOBO_DATABASE_URL") else null);
-    defer side.close();
-    var state = side.state;
-    if (!check) {
-        try state.requestWake("cli");
-        return out.writeAll("wake requested\n");
-    }
-    return out.writeAll(if (try state.takeWake()) "wake\n" else "idle\n");
-}
-
 /// The API only records wake requests under Kubernetes, or with `KOBO_LOOP_MODE=wake`
 /// (`KOBO_LOOP_MODE=spawn` forces the local background cycle).
 fn loopWakeOnly(ctx: *const Context) bool {
     if (ctx.getEnv("KOBO_LOOP_MODE")) |mode| return std.mem.eql(u8, mode, "wake");
     return ctx.getEnv("KUBERNETES_SERVICE_HOST") != null;
-}
-
-fn cmdSandbox(ctx: *Context, argv: args_mod.ArgView) !void {
-    if (argv.items.len > 0 and std.mem.eql(u8, argv.items[0], "gc-pods")) {
-        const policy = (sandbox_mod.SandboxPolicy{ .backend = .k8s }).withK8sEnv(ctx.env);
-        const n = try k8s_gc.deleteOrphanPods(ctx.store, policy.k8s_namespace);
-        return ctx.out.print("sandbox gc-pods: deleted {d} orphaned pod(s)\n", .{n});
-    }
-    const resolved = sandbox_mod.resolveBackend(ctx.gpa, ctx.io, .auto);
-    try ctx.out.print("Kobo Sandbox Status\n  Auto-resolved backend: {s}\n  Supported backends:    auto | docker | k8s | seatbelt | ssh | none\n", .{@tagName(resolved)});
 }
 
 fn cmdAsk(ctx: *Context, argv: args_mod.ArgView) !void {
