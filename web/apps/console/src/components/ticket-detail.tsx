@@ -722,8 +722,12 @@ function TicketActions({
   const [amount, setAmount] = useState("10");
   const failed = ticket.stage === "failed";
   const parked = ticket.stage === "waiting_human";
-  // `retry` brings back a failed ticket or approves a parked one's gate; `resume` needs that gate.
-  const canRetry = failed || (parked && Boolean(pendingGate));
+  // `retry` brings back a failed ticket, approves a parked one's gate, or sends an in-flight one
+  // back to implementing (rework); `resume` needs that gate.
+  const inFlight = ["researching", "verifying", "reviewing", "holdout", "releasing"].includes(
+    ticket.stage,
+  );
+  const canRetry = failed || inFlight || (parked && Boolean(pendingGate));
   const cents = parseDollarsToCents(amount);
 
   async function topUp(add: number) {
@@ -743,7 +747,7 @@ function TicketActions({
         size="sm"
         variant="outline"
         disabled={busy || !canRetry}
-        title={canRetry ? "回到开发阶段，重试次数清零" : "只在失败或等你决定时可用"}
+        title={canRetry ? "退回开发阶段重做，重试次数清零" : "排队中或开发中的工单无需重试"}
         onClick={() => void run({ action: "retry" }, "已重试")}
       >
         <RotateCcw className="hidden h-3.5 w-3.5 sm:block" />
