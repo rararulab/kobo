@@ -1,6 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const git_ws = @import("git_ws.zig");
 
 pub const WorktreeHandle = struct {
     path: []u8,
@@ -59,33 +60,6 @@ pub fn ensureWorktree(
     return .{ .path = wt_path, .branch = branch, .isolated = true };
 }
 
-pub fn commitIfDirty(gpa: Allocator, io: Io, worktree_path: []const u8, message: []const u8) ![]u8 {
-    const status = try std.process.run(gpa, io, .{
-        .argv = &.{ "git", "status", "--porcelain" },
-        .cwd = .{ .path = worktree_path },
-    });
-    defer gpa.free(status.stdout);
-    defer gpa.free(status.stderr);
-
-    if (std.mem.trim(u8, status.stdout, " \r\n\t").len > 0) {
-        const add_res = try std.process.run(gpa, io, .{ .argv = &.{ "git", "add", "-A" }, .cwd = .{ .path = worktree_path } });
-        defer gpa.free(add_res.stdout);
-        defer gpa.free(add_res.stderr);
-
-        const commit_res = try std.process.run(gpa, io, .{
-            .argv = &.{ "git", "-c", "user.name=Meta-Factory Agent", "-c", "user.email=agent@meta-factory.local", "commit", "-m", message },
-            .cwd = .{ .path = worktree_path },
-        });
-        defer gpa.free(commit_res.stdout);
-        defer gpa.free(commit_res.stderr);
-    }
-
-    const head = try std.process.run(gpa, io, .{ .argv = &.{ "git", "rev-parse", "HEAD" }, .cwd = .{ .path = worktree_path } });
-    defer gpa.free(head.stdout);
-    defer gpa.free(head.stderr);
-    return gpa.dupe(u8, std.mem.trim(u8, head.stdout, " \r\n\t"));
-}
-
 pub fn removeWorktree(gpa: Allocator, io: Io, repo_path: []const u8, worktree_path: []const u8) void {
     const res = std.process.run(gpa, io, .{
         .argv = &.{ "git", "worktree", "remove", "--force", worktree_path },
@@ -132,7 +106,7 @@ test "worktree isolates agent edits from main branch" {
     defer gpa.free(init_res.stdout);
     defer gpa.free(init_res.stderr);
 
-    const orig_sha = try commitIfDirty(gpa, io, repo_dir, "noop");
+    const orig_sha = try git_ws.commitIfDirty(gpa, io, repo_dir, "noop", false);
     defer gpa.free(orig_sha);
 
     var wt = try ensureWorktree(gpa, io, repo_dir, state_dir, "META-T99");
@@ -143,11 +117,11 @@ test "worktree isolates agent edits from main branch" {
     defer gpa.free(wt_file);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = wt_file, .data = "v2-from-agent\n" });
 
-    const new_sha = try commitIfDirty(gpa, io, wt.path, "agent update");
+    const new_sha = try git_ws.commitIfDirty(gpa, io, wt.path, "agent update", false);
     defer gpa.free(new_sha);
     try std.testing.expect(!std.mem.eql(u8, orig_sha, new_sha));
 
-    const main_sha = try commitIfDirty(gpa, io, repo_dir, "noop");
+    const main_sha = try git_ws.commitIfDirty(gpa, io, repo_dir, "noop", false);
     defer gpa.free(main_sha);
     try std.testing.expectEqualStrings(orig_sha, main_sha);
     removeWorktree(gpa, io, repo_dir, wt.path);

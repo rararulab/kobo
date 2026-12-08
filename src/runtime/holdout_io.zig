@@ -5,6 +5,7 @@ const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const acceptance = @import("../engine/acceptance.zig");
 const runner = @import("runner.zig");
+const git_ws = @import("git_ws.zig");
 const sandbox_mod = @import("sandbox.zig");
 const RunLog = @import("run_log.zig").RunLog;
 const store_mod = @import("store.zig");
@@ -66,23 +67,20 @@ pub fn lockHoldout(store: *store_mod.Store, project_id: []const u8, scenario_nam
     return name;
 }
 
-pub fn auditWorkspaceDiff(gpa: Allocator, io: Io, workspace_dir: []const u8, kind: model.TicketKind) !acceptance.DiffAuditResult {
+/// `strict`: the workspace is a sandbox clone (see `git_ws.zig`). Git there runs hardened; a
+/// refused git config fails the audit.
+pub fn auditWorkspaceDiff(gpa: Allocator, io: Io, workspace_dir: []const u8, kind: model.TicketKind, strict: bool) !acceptance.DiffAuditResult {
     limits.assert(workspace_dir.len > 0);
     if (acceptance.ticketMayModifyProtected(kind)) {
         return .{ .passed = true, .summary = try gpa.dupe(u8, "Maintenance/bootstrap ticket exempt from tamper guard") };
     }
-    const diff_cmd =
-        \\if git rev-parse --verify origin/HEAD >/dev/null 2>&1; then
-        \\  git diff --name-only origin/HEAD..HEAD
-        \\fi
-        \\git status --porcelain | awk '{print $NF}'
-    ;
-    const res = std.process.run(gpa, io, .{ .argv = &.{ "/bin/sh", "-c", diff_cmd }, .cwd = .{ .path = workspace_dir } }) catch {
-        return .{ .passed = true, .summary = try gpa.dupe(u8, "Non-git workspace; skipped diff audit") };
+    const paths = git_ws.changedPathsAlloc(gpa, io, workspace_dir, strict) catch |err| switch (err) {
+        error.HostileGitConfig => return .{ .passed = false, .summary = try gpa.dupe(u8, "Workspace git config refused (include, gitfile or unusable filter); tamper guard failed closed") },
+        error.NotAGitRepo => return .{ .passed = true, .summary = try gpa.dupe(u8, "Non-git workspace; skipped diff audit") },
+        else => |e| return e,
     };
-    defer gpa.free(res.stdout);
-    defer gpa.free(res.stderr);
-    return acceptance.auditChangedPathList(gpa, res.stdout, kind);
+    defer gpa.free(paths);
+    return acceptance.auditChangedPathList(gpa, paths, kind);
 }
 
 /// Where holdout scripts execute: the ticket's sandbox when the step has one (k8s pod, docker,
@@ -184,22 +182,10 @@ pub fn verifyRedGreenOnBase(
     Io.Dir.cwd().deleteTree(io, base_dir) catch {};
     defer Io.Dir.cwd().deleteTree(io, base_dir) catch {};
 
-    const prep_cmd = try std.fmt.allocPrint(
-        gpa,
-        "BASE_SHA=\"$(git rev-parse --verify origin/HEAD 2>/dev/null)\" && git clone --no-hardlinks . '{s}' >/dev/null 2>&1 && git -C '{s}' checkout --detach \"$BASE_SHA\" >/dev/null 2>&1",
-        .{ base_dir, base_dir },
-    );
-    defer gpa.free(prep_cmd);
-    const prep = std.process.run(gpa, io, .{ .argv = &.{ "/bin/sh", "-c", prep_cmd }, .cwd = .{ .path = workspace_dir } }) catch {
+    const prepared = git_ws.cloneAtOriginHead(gpa, io, workspace_dir, base_dir, sr.sandbox != null) catch {
         return .{ .passed = true, .summary = try gpa.dupe(u8, "Base checkout unavailable; skipped Red-Green check") };
     };
-    defer gpa.free(prep.stdout);
-    defer gpa.free(prep.stderr);
-    const prep_ok = switch (prep.term) {
-        .exited => |c| c == 0,
-        else => false,
-    };
-    if (!prep_ok) return .{ .passed = true, .summary = try gpa.dupe(u8, "No origin/HEAD in workspace; skipped Red-Green check") };
+    if (!prepared) return .{ .passed = true, .summary = try gpa.dupe(u8, "No origin/HEAD in workspace; skipped Red-Green check") };
 
     const rg_run_id = try std.fmt.allocPrint(gpa, "{s}-base-red", .{run_id});
     defer gpa.free(rg_run_id);
@@ -233,7 +219,7 @@ test "runtime holdout_io detects git tamper and verifies Red-Green falsification
     defer gpa.free(s3.stdout);
     defer gpa.free(s3.stderr);
 
-    var tamper = try auditWorkspaceDiff(gpa, io, clone_dir, .feature);
+    var tamper = try auditWorkspaceDiff(gpa, io, clone_dir, .feature, true);
     defer tamper.deinit(gpa);
     try std.testing.expect(!tamper.passed);
 

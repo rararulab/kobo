@@ -11,6 +11,7 @@ const workspace_refresh = @import("../engine/workspace_refresh.zig");
 const store_mod = @import("store.zig");
 const runner = @import("runner.zig");
 const worktree_mod = @import("worktree.zig");
+const git_ws = @import("git_ws.zig");
 const sandbox_mod = @import("sandbox.zig");
 const gateway_mod = @import("gateway.zig");
 const holdout_io = @import("holdout_io.zig");
@@ -196,6 +197,7 @@ fn execImplementStep(store: *store_mod.Store, pid: []const u8, repo_path: []cons
     var sha: []u8 = undefined;
     var refresh_note: ?[]u8 = null;
     defer if (refresh_note) |n| store.gpa.free(n);
+    var git_refused = false;
     {
         const unlock = ScopedUnlock.enter(hooks.ledger_mutex, store.io);
         defer unlock.exit();
@@ -214,11 +216,20 @@ fn execImplementStep(store: *store_mod.Store, pid: []const u8, repo_path: []cons
         defer if (refresh_note != null) store.gpa.free(impl_prompt);
         outcome = try dispatchOrShell(store.gpa, store.io, &store.state, &env, impl_hooks, impl_hooks.implement_cmd, pid, "implement", impl_prompt, state_dir, run_id);
         errdefer outcome.deinit(store.gpa);
-        sha = try resolveCandidateSha(store.gpa, store.io, &env, repo_path, tid, title, impl_hooks);
+        sha = resolveCandidateSha(store.gpa, store.io, &env, repo_path, tid, title, impl_hooks) catch |err| switch (err) {
+            // The work cannot be committed safely: the step fails (bounded by the verify breaker).
+            error.HostileGitConfig => refused: {
+                git_refused = true;
+                outcome.passed = false;
+                break :refused try git_ws.headSha(store.gpa, store.io, env.cwd);
+            },
+            else => |e| return e,
+        };
     }
     defer outcome.deinit(store.gpa);
     defer store.gpa.free(sha);
     if (refresh_note) |n| try store.ledger.appendEvent("sandbox.rebase_conflict", "sandbox", pid, tid, n);
+    if (git_refused) try store.ledger.appendEvent("sandbox.git_config_refused", "sandbox", pid, tid, "workspace git config refused (include, gitfile .git or unusable filter name); nothing committed");
 
     const was_over = blk: {
         const t = store.ledger.findTicket(tid) orelse break :blk false;
@@ -283,7 +294,7 @@ fn execReviewStep(store: *store_mod.Store, pid: []const u8, repo_path: []const u
         defer env.deinit(store.gpa);
 
         if (env.sandbox != null or env.worktree != null) {
-            var audit = try holdout_io.auditWorkspaceDiff(store.gpa, store.io, env.cwd, kind);
+            var audit = try holdout_io.auditWorkspaceDiff(store.gpa, store.io, env.cwd, kind, env.sandbox != null);
             if (!audit.passed) {
                 tamper_msg = audit.summary;
                 break :blk null;
@@ -484,9 +495,18 @@ fn resolveCandidateSha(gpa: Allocator, io: Io, env: *const ExecEnv, repo_path: [
     if (hooks.candidate_sha_override) |s| return gpa.dupe(u8, s);
     const msg = try std.fmt.allocPrint(gpa, "kobo({s}): {s}", .{ tid, title });
     defer gpa.free(msg);
-    if (env.sandbox) |sb| if (sb.isolated_clone) return worktree_mod.commitIfDirty(gpa, io, sb.workspace_dir, msg) catch runner.gitHeadSha(gpa, io, sb.workspace_dir);
-    if (env.worktree) |w| if (w.isolated) return worktree_mod.commitIfDirty(gpa, io, w.path, msg) catch runner.gitHeadSha(gpa, io, w.path);
+    // The workspace is model-written: git there runs hardened (`engine/git_guard.zig`); a
+    // refused config is `error.HostileGitConfig`, which fails the implement step.
+    if (env.sandbox) |sb| if (sb.isolated_clone) return commitOrHead(gpa, io, sb.workspace_dir, msg, true);
+    if (env.worktree) |w| if (w.isolated) return commitOrHead(gpa, io, w.path, msg, false);
     return runner.gitHeadSha(gpa, io, repo_path);
+}
+
+fn commitOrHead(gpa: Allocator, io: Io, dir: []const u8, msg: []const u8, strict: bool) ![]u8 {
+    return git_ws.commitIfDirty(gpa, io, dir, msg, strict) catch |err| switch (err) {
+        error.HostileGitConfig => err,
+        else => git_ws.headSha(gpa, io, dir),
+    };
 }
 
 test "gates verify something real: verdict lines decide review and research; no release command, no live" {
