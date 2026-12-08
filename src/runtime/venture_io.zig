@@ -57,6 +57,33 @@ pub fn pullVentures(store: *store_mod.Store) u32 {
     return pulled;
 }
 
+/// Merges every open release-please PR of every project (Kobo itself included): releasing is part
+/// of autonomous iteration, not a human step. Safe because each repo's release.yml reruns its gates
+/// on the tag before publishing an image, so a bad release never deploys. Returns PRs merged.
+pub fn mergeReleasePrs(store: *store_mod.Store) u32 {
+    const gpa = store.gpa;
+    const io = store.io;
+    var merged: u32 = 0;
+    for (store.ledger.projects.items) |p| {
+        if (!isGit(gpa, io, p.repo_path)) continue;
+        const res = std.process.run(gpa, io, .{
+            .argv = &.{ "gh", "pr", "list", "--state", "open", "--label", "autorelease: pending", "--json", "number", "-q", ".[].number" },
+            .cwd = .{ .path = p.repo_path },
+        }) catch continue;
+        defer gpa.free(res.stdout);
+        defer gpa.free(res.stderr);
+        var it = std.mem.tokenizeAny(u8, res.stdout, " \r\n");
+        var n: u32 = 0;
+        while (it.next()) |num| : (n += 1) {
+            limits.assert(n < 16); // release-please keeps one release PR per package
+            if (!run(gpa, io, p.repo_path, &.{ "gh", "pr", "merge", num, "--squash" })) continue;
+            store.ledger.appendEvent("release.pr_merged", "kobo", p.id, "", num) catch {};
+            merged += 1;
+        }
+    }
+    return merged;
+}
+
 fn cloneOrPull(gpa: Allocator, io: Io, state_dir: []const u8, slug: []const u8, name: []const u8) ![]u8 {
     const dir = try std.fmt.allocPrint(gpa, "{s}/projects/{s}", .{ state_dir, name });
     errdefer gpa.free(dir);
