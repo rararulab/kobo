@@ -205,6 +205,38 @@ export interface UsageRecord {
   rate_limited: boolean;
   duration_ms: number;
   receipt_path: string;
+  /** Billed cost, or a duration estimate when `estimated`. */
+  cost_cents?: number;
+  estimated?: boolean;
+  project_id?: string;
+}
+
+/** `GET /api/v1/spend?days=N`: one UTC day's spend for one project. */
+export interface SpendDayProject {
+  day: string;
+  project_id: string;
+  cents: number;
+  estimated_cents: number;
+}
+
+export interface SpendProfileTotal {
+  profile_id: string;
+  agent_kind: string;
+  cents: number;
+  estimated_cents: number;
+  attempts: number;
+}
+
+export interface SpendReport {
+  days: number;
+  /** First second of the window (unix, UTC midnight). */
+  since: number;
+  total_cents: number;
+  estimated_cents: number;
+  /** Fraction (0..1) of `total_cents` that is a duration estimate, not a billed cost. */
+  estimated_share: number;
+  by_day: SpendDayProject[];
+  by_profile: SpendProfileTotal[];
 }
 
 export interface ReceiptSummary {

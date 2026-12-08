@@ -433,6 +433,9 @@ export default {
           return await handleTelemetryGet(request, env);
         }
         if (request.method === "GET" && TICKET_DETAIL.test(path)) return await proxyGet(env, path);
+        if (request.method === "GET" && path === "/api/v1/spend") {
+          return await proxyGet(env, `${path}${url.search}`);
+        }
         if (request.method === "GET" && path === "/api/v1/stream") {
           return await proxyStream(request, env);
         }
