@@ -229,6 +229,8 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             _ = venture_io.pullVentures(ctx.store);
             const released = venture_io.mergeReleasePrs(ctx.store);
             if (released > 0) try ctx.out.print("  release: merged {d} release PR(s)\n", .{released});
+            const pr = try venture_io.syncPromotions(ctx.store);
+            if (pr.paper_moved + pr.gates_opened + pr.prs_opened + pr.failed > 0) try ctx.out.print("  promote: paper_moved={d} gates_opened={d} live_prs={d} failed={d}\n", .{ pr.paper_moved, pr.gates_opened, pr.prs_opened, pr.failed });
             ci = try repo_sync_io.syncAllCi(ctx.store, cycle_arena.allocator(), home, argv.str("--repo"));
             try ctx.out.print("  ci-sync: repos={d} repo_failures={d} checked={d} failures={d} incidents_opened={d} resolved={d} main_red={s}\n", .{ ci.repos, ci.repo_failures, ci.sum.runs_checked, ci.sum.failures_detected, ci.sum.incidents_opened, ci.sum.incidents_resolved, if (ci.sum.main_ci_red) "true" else "false" });
         }

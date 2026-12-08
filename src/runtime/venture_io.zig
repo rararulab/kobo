@@ -5,6 +5,7 @@ const limits = @import("../core/limits.zig");
 const templates = @import("../engine/templates.zig");
 const venture_gitops = @import("../engine/venture_gitops.zig");
 const repo_sync = @import("../engine/repo_sync.zig");
+const promotion = @import("../engine/promotion.zig");
 const store_mod = @import("store.zig");
 const bootstrap_io = @import("bootstrap_io.zig");
 
@@ -16,8 +17,10 @@ pub const AdoptOptions = struct {
     slug: []const u8, // owner/name
     id: ?[]const u8 = null,
     create: bool = false,
-    gitops_slug: []const u8 = "rararulab/kobo-gitops",
+    gitops_slug: []const u8 = default_gitops_slug,
 };
+
+pub const default_gitops_slug = "rararulab/kobo-gitops";
 
 pub const AdoptResult = struct { project_id: []u8, repo_path: []u8, paved_pr: bool, gitops_pr: bool };
 
@@ -44,6 +47,7 @@ pub fn adopt(store: *store_mod.Store, opts: AdoptOptions) !AdoptResult {
 
     const pid = try std.ascii.allocUpperString(gpa, opts.id orelse name);
     errdefer gpa.free(pid);
+    const prev = store.ledger.findProject(pid); // re-adopting keeps the human's release settings
     _ = try store.ledger.registerProject(.{
         .id = pid,
         .name = name,
@@ -54,6 +58,8 @@ pub fn adopt(store: *store_mod.Store, opts: AdoptOptions) !AdoptResult {
         .gitops_deploy_cmd = release_cmd,
         .agent_docs = ctx.agent_docs,
         .stack = ctx.stack,
+        .auto_merge_releases = if (prev) |e| e.auto_merge_releases else true,
+        .promote_after_days = if (prev) |e| e.promote_after_days else 3,
     });
     try store.save();
 
@@ -145,15 +151,16 @@ pub fn backfillRepoSlugs(store: *store_mod.Store) !u32 {
     return filled;
 }
 
-/// Merges every open release-please PR of every project (Kobo itself included): releasing is part
-/// of autonomous iteration, not a human step. Safe because each repo's release.yml reruns its gates
-/// on the tag before publishing an image, so a bad release never deploys. Returns PRs merged.
+/// Merges every open release-please PR of every project that keeps `auto_merge_releases` (Kobo
+/// itself included): releasing is part of autonomous iteration, not a human step. Safe because each
+/// repo's release.yml reruns its gates on the tag before publishing an image, so a bad release never
+/// deploys, and a release reaches only paper: live needs a `promote_live` gate. Returns PRs merged.
 pub fn mergeReleasePrs(store: *store_mod.Store) u32 {
     const gpa = store.gpa;
     const io = store.io;
     var merged: u32 = 0;
     for (store.ledger.projects.items) |p| {
-        if (!isGit(gpa, io, p.repo_path)) continue;
+        if (!p.auto_merge_releases or !isGit(gpa, io, p.repo_path)) continue;
         const res = std.process.run(gpa, io, .{
             .argv = &.{ "gh", "pr", "list", "--state", "open", "--label", "autorelease: pending", "--json", "number", "-q", ".[].number" },
             .cwd = .{ .path = p.repo_path },
@@ -197,12 +204,18 @@ fn propose(gpa: Allocator, io: Io, dir: []const u8, branch: []const u8, title: [
         if (std.fs.path.dirname(full)) |parent| try Io.Dir.cwd().createDirPath(io, parent);
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = full, .data = f.content });
     }
+    if (!try commitAndPush(gpa, io, dir, branch, title)) return false;
+    _ = run(gpa, io, dir, &.{ "gh", "pr", "create", "--head", branch, "--title", title, "--body", "Opened by `kobo project adopt`; merging it is the review gate." });
+    return true;
+}
+
+/// Commits everything on `branch` and force-pushes it. False when there was nothing to commit.
+fn commitAndPush(gpa: Allocator, io: Io, dir: []const u8, branch: []const u8, title: []const u8) !bool {
     if (!run(gpa, io, dir, &.{ "git", "add", "-A" })) return error.GitAddFailed;
     if (run(gpa, io, dir, &.{ "git", "diff", "--cached", "--quiet" })) return false;
     // Same identity as ticket commits (worktree.zig): containers have no global git config.
     if (!run(gpa, io, dir, &.{ "git", "-c", "user.name=Meta-Factory Agent", "-c", "user.email=agent@meta-factory.local", "commit", "-q", "-m", title })) return error.GitCommitFailed;
     if (!run(gpa, io, dir, &.{ "git", "push", "-q", "-f", "-u", "origin", branch })) return error.GitPushFailed;
-    _ = run(gpa, io, dir, &.{ "gh", "pr", "create", "--head", branch, "--title", title, "--body", "Opened by `kobo project adopt`; merging it is the review gate." });
     return true;
 }
 
@@ -237,6 +250,103 @@ fn listApp(gpa: Allocator, io: Io, dir: []const u8, name: []const u8) !void {
     const next = try std.mem.concat(gpa, u8, &.{ list, sep, entry });
     defer gpa.free(next);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = next });
+}
+
+pub const PromotionSummary = struct { paper_moved: u32 = 0, gates_opened: u32 = 0, prs_opened: u32 = 0, failed: u32 = 0 };
+
+/// Coordinator cycle: record the release each venture's paper deploy now follows, open a
+/// `promote_live` gate for ventures whose paper run became eligible, and open the live PR for each
+/// approved gate. The PR is never merged here: merging it is the human's live switch.
+pub fn syncPromotions(store: *store_mod.Store) !PromotionSummary {
+    var sum: PromotionSummary = .{};
+    try store.syncCounters();
+    sum.paper_moved = try observePaper(store);
+    sum.gates_opened = try promotion.openGates(&store.ledger);
+    for (0..store.ledger.gates.items.len) |i| {
+        const g = store.ledger.gates.items[i];
+        const version = promotion.awaitingPr(&store.ledger, g) orelse continue;
+        const p = store.ledger.findProject(g.project_id) orelse continue;
+        const url = proposeLive(store.gpa, store.io, store.state_dir, default_gitops_slug, p.name, version) catch |e| {
+            try store.ledger.appendEvent("promotion.failed", "kobo", g.project_id, g.id, @errorName(e));
+            sum.failed += 1;
+            continue;
+        };
+        defer store.gpa.free(url);
+        // The queued receipt marks the gate as acted on; merging the PR is what puts it live.
+        _ = try store.ledger.recordRelease(g.project_id, g.id, version, version, .queued, url);
+        try store.ledger.appendEvent("promotion.pr_opened", "kobo", g.project_id, g.id, url);
+        sum.prs_opened += 1;
+    }
+    if (sum.paper_moved + sum.gates_opened + sum.prs_opened + sum.failed > 0) try store.save();
+    return sum;
+}
+
+/// Paper follows the newest release tag (Flux image policy), so the repo's latest GitHub release is
+/// what paper runs. A tag seen for the first time gets a paper receipt dated now: the soak clock
+/// starts when Kobo saw it, never earlier. Kobo itself (repo ".") has no paper deploy.
+fn observePaper(store: *store_mod.Store) !u32 {
+    const gpa = store.gpa;
+    var moved: u32 = 0;
+    for (store.ledger.projects.items) |p| {
+        if (std.mem.eql(u8, p.repo_path, ".") or !isGit(gpa, store.io, p.repo_path)) continue;
+        const out = runOut(gpa, store.io, p.repo_path, &.{ "gh", "release", "view", "--json", "tagName", "-q", ".tagName" }) orelse continue;
+        defer gpa.free(out);
+        const tag = std.mem.trim(u8, out, " \r\n");
+        if (!promotion.validVersion(tag)) continue;
+        if (promotion.currentPaper(store.ledger.releases.items, p.id)) |cur| if (std.mem.eql(u8, cur.version, tag)) continue;
+        _ = try store.ledger.recordRelease(p.id, promotion.paper_marker, tag, tag, .released, "paper deploy follows this release tag");
+        moved += 1;
+    }
+    return moved;
+}
+
+/// Opens (or refreshes) the kobo-gitops PR that pins `<name>-live` to `version` at one replica and
+/// returns its URL. When main already has exactly that, returns the repo URL instead of a PR.
+fn proposeLive(gpa: Allocator, io: Io, state_dir: []const u8, slug: []const u8, name: []const u8, version: []const u8) ![]u8 {
+    limits.assert(venture_gitops.validName(name) and promotion.validVersion(version));
+    const dir = try cloneOrPull(gpa, io, state_dir, slug, "kobo-gitops");
+    defer gpa.free(dir);
+    const branch = try std.fmt.allocPrint(gpa, "kobo/live-{s}-{s}", .{ name, version });
+    defer gpa.free(branch);
+    if (!run(gpa, io, dir, &.{ "git", "checkout", "-q", "-B", branch, "origin/HEAD" })) return error.BranchFailed;
+    defer _ = run(gpa, io, dir, &.{ "git", "checkout", "-q", "-" });
+
+    const rel = try venture_gitops.livePath(gpa, name);
+    defer gpa.free(rel);
+    const path = try std.fs.path.join(gpa, &.{ dir, rel });
+    defer gpa.free(path);
+    const live = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 * 1024));
+    defer gpa.free(live);
+    const next = try venture_gitops.pinLive(gpa, live, name, version);
+    defer gpa.free(next);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = next });
+
+    const title = try std.fmt.allocPrint(gpa, "feat: put {s} {s} live (real money, 1 replica)", .{ name, version });
+    defer gpa.free(title);
+    if (!try commitAndPush(gpa, io, dir, branch, title)) return std.fmt.allocPrint(gpa, "https://github.com/{s}", .{slug});
+    const body = "Opened by Kobo after a human approved the `promote_live` gate: paper ran this release incident-free. Merging this PR switches live trading on; Kobo never merges it.";
+    if (runOut(gpa, io, dir, &.{ "gh", "pr", "create", "--head", branch, "--title", title, "--body", body })) |url| return trimOwned(gpa, url);
+    const url = runOut(gpa, io, dir, &.{ "gh", "pr", "view", branch, "--json", "url", "-q", ".url" }) orelse return error.PrCreateFailed;
+    return trimOwned(gpa, url);
+}
+
+fn trimOwned(gpa: Allocator, s: []u8) ![]u8 {
+    defer gpa.free(s);
+    return gpa.dupe(u8, std.mem.trim(u8, s, " \r\n"));
+}
+
+/// Stdout of a successful command (caller frees), or null.
+fn runOut(gpa: Allocator, io: Io, cwd: []const u8, argv: []const []const u8) ?[]u8 {
+    limits.assert(argv.len > 0);
+    const res = std.process.run(gpa, io, .{ .argv = argv, .cwd = .{ .path = cwd } }) catch return null;
+    gpa.free(res.stderr);
+    const ok = switch (res.term) {
+        .exited => |c| c == 0,
+        else => false,
+    };
+    if (ok) return res.stdout;
+    gpa.free(res.stdout);
+    return null;
 }
 
 fn isSource(path: []const u8) bool {

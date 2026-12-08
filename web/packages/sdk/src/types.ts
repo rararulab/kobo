@@ -14,6 +14,14 @@ export type TicketStage =
   | "cancelled";
 
 export type GateStatus = "pending" | "approved" | "rejected";
+/** `promote_live` has no ticket: approving it opens the kobo-gitops PR that puts a venture live. */
+export type GateCategory =
+  | "billing_budget"
+  | "external_auth_domain"
+  | "destructive_op"
+  | "compliance_security"
+  | "strategic_decision"
+  | "promote_live";
 export type IncidentSeverity = "p0" | "p1" | "p2";
 export type IncidentStatus = "open" | "mitigating" | "resolved";
 
@@ -61,7 +69,7 @@ export interface HumanGate {
   id: string;
   project_id: string;
   ticket_id: string;
-  category: string;
+  category: GateCategory;
   prompt: string;
   status: GateStatus;
   resolution_note: string;

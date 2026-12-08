@@ -18,6 +18,7 @@ export const CATEGORY_LABEL: Record<string, string> = {
   billing_budget: "超出预算",
   compliance_security: "需要你确认",
   research_exhausted: "智能体卡住了",
+  promote_live: "上线实盘",
 };
 
 interface GateCardProps {

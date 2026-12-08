@@ -24,6 +24,7 @@ pub const run_log_prune_every: u32 = 50; // prune on ~1 in N finishes (by run id
 pub const max_holdouts_per_project: u32 = 4096;
 pub const max_holdout_script_bytes: u32 = 256 * 1024;
 pub const max_budget_cents: u64 = 100_000_000; // $1,000,000 hard sanity ceiling
+pub const max_promote_days: u32 = 365; // paper soak before a live promotion gate
 
 /// Always-on assertion (never stripped in ReleaseSafe / ReleaseFast).
 /// Following TigerStyle: invariant violations crash immediately and loudly

@@ -51,6 +51,8 @@ pub const GateCategory = enum {
     destructive_op,
     compliance_security,
     strategic_decision,
+    /// Put a venture's paper-proven release on its live (real money) deploy. Has no ticket.
+    promote_live,
 };
 
 pub const GateStatus = enum {
@@ -109,6 +111,10 @@ pub const Project = struct {
     agent_docs: []const u8 = "",
     /// The project's toolchain ("zig", "rust", "go", "ts"); empty when unknown.
     stack: []const u8 = "",
+    /// Merge the project's release-please PRs every coordinator cycle (`venture_io.mergeReleasePrs`).
+    auto_merge_releases: bool = true,
+    /// Days paper must run one release, incident-free, before a `promote_live` gate opens.
+    promote_after_days: u32 = 3,
     blueprint: BlueprintConfig = .{},
     created_at: i64 = 0,
 };

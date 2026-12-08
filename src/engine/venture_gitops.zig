@@ -48,6 +48,45 @@ fn add(gpa: Allocator, files: *std.ArrayList(templates.GeneratedFile), name: []c
     try templates.addRaw(gpa, files, rel, text);
 }
 
+pub fn livePath(gpa: Allocator, name: []const u8) ![]u8 {
+    limits.assert(validName(name));
+    return std.fmt.allocPrint(gpa, dir_prefix ++ "{s}/live.yaml", .{name});
+}
+
+/// The live manifest after a human-approved promotion: image pinned to `version` (a release tag,
+/// `v` dropped like the image tags release.yml pushes) and one replica. Every other line is kept.
+pub fn pinLive(gpa: Allocator, live: []const u8, name: []const u8, version: []const u8) ![]u8 {
+    limits.assert(validName(name) and version.len > 0);
+    const tag = if (version[0] == 'v') version[1..] else version;
+    const image_key = try std.fmt.allocPrint(gpa, "image: ghcr.io/rararulab/{s}:", .{name});
+    defer gpa.free(image_key);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var scaled = false;
+    var pinned = false;
+    var it = std.mem.splitScalar(u8, live, '\n');
+    var n: u32 = 0;
+    while (it.next()) |line| : (n += 1) {
+        limits.assert(n < 4096); // a deploy manifest, not a dump
+        if (n > 0) try out.append(gpa, '\n');
+        const body = std.mem.trimStart(u8, line, " ");
+        const indent = line[0 .. line.len - body.len];
+        if (!scaled and std.mem.startsWith(u8, body, "replicas: ")) {
+            try out.print(gpa, "{s}replicas: 1", .{indent});
+            scaled = true;
+            continue;
+        }
+        if (!pinned and std.mem.startsWith(u8, body, image_key)) {
+            try out.print(gpa, "{s}{s}{s} # pinned: promoted by hand", .{ indent, image_key, tag });
+            pinned = true;
+            continue;
+        }
+        try out.appendSlice(gpa, line);
+    }
+    if (!scaled or !pinned) return error.LiveManifestUnrecognized;
+    return out.toOwnedSlice(gpa);
+}
+
 const kustomization =
     \\apiVersion: kustomize.config.k8s.io/v1beta1
     \\kind: Kustomization
@@ -125,4 +164,27 @@ test "a venture gets a paper deployment that follows releases and a pinned live 
     try std.testing.expect(std.mem.indexOf(u8, live, "$imagepolicy") == null);
     try std.testing.expect(std.mem.indexOf(u8, live, "replicas: 0") != null);
     try std.testing.expect(!validName("Bad_Name") and validName("trader-2"));
+}
+
+test "promoting pins the live image to the release and scales it to one replica" {
+    const gpa = std.testing.allocator;
+    var files = try generate(gpa, "trader");
+    defer {
+        for (files.items) |f| {
+            gpa.free(f.rel_path);
+            gpa.free(f.content);
+        }
+        files.deinit(gpa);
+    }
+    const path = try livePath(gpa, "trader");
+    defer gpa.free(path);
+    try std.testing.expectEqualStrings(files.items[3].rel_path, path);
+    const live = try pinLive(gpa, files.items[3].content, "trader", "v0.3.0");
+    defer gpa.free(live);
+    try std.testing.expect(std.mem.indexOf(u8, live, "  replicas: 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, live, "image: ghcr.io/rararulab/trader:0.3.0 # pinned: promoted by hand\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, live, "0.1.0") == null);
+    try std.testing.expect(std.mem.indexOf(u8, live, "name: trader-live") != null);
+    try std.testing.expectEqual(files.items[3].content.len, live.len); // only the two values changed
+    try std.testing.expectError(error.LiveManifestUnrecognized, pinLive(gpa, "kind: Namespace\n", "trader", "v0.3.0"));
 }
