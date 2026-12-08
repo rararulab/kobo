@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/rararulab/kobo/compare/v0.12.0...v0.12.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **adopt:** re-adopting a venture keeps its budget, daily cap and blueprint ([#103](https://github.com/rararulab/kobo/issues/103)) ([6e19e8f](https://github.com/rararulab/kobo/commit/6e19e8f2b25a85df24cde9b0f697a85d763fb0d4))
+
 ## [0.12.0](https://github.com/rararulab/kobo/compare/v0.11.0...v0.12.0) (2026-12-08)
 
 
