@@ -24,22 +24,25 @@ because the container is the isolation boundary.
 
 ## Kubernetes (local-rara)
 
-`deploy/k8s/kobo.yaml`: namespace `kobo`, one RWO volume, `kobo-api` (with the cloudflared
-sidecar, http2), `kobo-coordinator` (exactly one), `kobo-worker` (scale freely). Install or
-update on the node with `deploy/k8s/install.sh` (secrets come from `~/.config/kobo/*`).
+Kobo's cluster is managed by Flux from **rararulab/kobo-gitops** (`clusters/local-rara`). It runs
+namespace `kobo` with one RWO volume, `kobo-api` (with the cloudflared sidecar, http2),
+`kobo-coordinator` (exactly one) and `kobo-worker` (scale freely), plus the database below. To
+change any of that, edit the YAML in kobo-gitops; don't `kubectl apply` it here.
+`deploy/k8s/install.sh` covers only what Flux does not manage: secrets from `~/.config/kobo/*`
+and the CloudNativePG operator.
 
-CD: the image workflow publishes multi-arch `ghcr.io/rararulab/kobo:<sha>`. Each coordinator cycle
-runs `kobo-rollout`, which moves all three deployments to the newest main image whose `verify` CI
-job passed. RBAC only allows patching those three deployments.
+Releases: release-please keeps a release PR open on this repo. Merging it tags `vX.Y.Z`, and
+`release.yml` reruns the gates, attaches binaries and publishes `ghcr.io/rararulab/kobo:X.Y.Z`. Flux
+image automation commits that tag to kobo-gitops within about 5 minutes and rolls the
+deployments. Main commits still publish `:<sha>` images (used by sandboxes and for testing), but
+only release tags deploy. `kobo version` shows what is running.
 
 Node prerequisites (local-rara): OrbStack with k8s enabled, `orb config set network_proxy none`
-(LESSONS #18), and `app.start_at_login true`. The pre-k8s launchd jobs are parked in
-`~/Library/LaunchAgents/disabled-pre-k8s/`; to roll back, scale the deployments to 0, move the
-plists back, and `launchctl bootstrap` them (state: `.factory/backups/kobo.pre-k8s-*.db`).
+(LESSONS #18), and `app.start_at_login true`. Flux is pinned to v2.9.1 (v2.10 needs Kubernetes ≥1.35).
 
 ### Database (Postgres via CloudNativePG)
 
-`deploy/k8s/postgres.yaml`: CNPG `Cluster kobo-pg` (PG 17, one instance) and a nightly `pg_dump`
+kobo-gitops `apps/kobo/postgres.yaml`: CNPG `Cluster kobo-pg` (PG 17, one instance) and a nightly `pg_dump`
 CronJob to `/work/backups`. Every Kobo pod gets `KOBO_DATABASE_URL` from CNPG's `kobo-pg-app`
 secret; without it Kobo keeps using `<state_dir>/kobo.db` (SQLite).
 
