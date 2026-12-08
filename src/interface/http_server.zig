@@ -336,19 +336,30 @@ fn handleGateResolve(s: *store_mod.Store, gpa: Allocator, body: []const u8) !Rou
 }
 
 fn handleLoopTrigger(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
-    if (builtin.is_test) {
+    if (builtin.is_test and !s.state.wake_only) {
         return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"background kobo loop queued (test mode)\"}\n");
     }
     if (!kickLoop(s, gpa)) {
         return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"loop trigger accepted (background spawn unavailable)\"}\n");
     }
+    if (s.state.wake_only) return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"wake requested: an idle worker starts a cycle within seconds\"}\n");
     return jsonResponse(gpa, .accepted, "{\"triggered\":true,\"note\":\"background kobo loop triggered\"}\n");
 }
 
-/// Starts one background cycle; the wrapper's loop.lock makes this a no-op while a cycle runs
+/// Gets new or unblocked work started now. Under Kubernetes (`StateDb.wake_only`) it only records
+/// a wake request, which an idle worker or the coordinator takes within seconds: the API pod holds
+/// secrets and has no sandbox, so it never runs a loop itself. Locally it starts one background
+/// cycle (never `--self-upgrade`); the wrapper's loop.lock makes that a no-op while a cycle runs
 /// (its successor picks the work up within one launchd interval).
 fn kickLoop(s: *store_mod.Store, gpa: Allocator) bool {
     limits.assert(s.state_dir.len > 0);
+    if (s.state.wake_only) {
+        s.state.requestWake("api") catch |err| {
+            std.debug.print("loop wake request failed: {s}\n", .{@errorName(err)});
+            return false;
+        };
+        return true;
+    }
     if (builtin.is_test) return false;
     const exe_owned = std.process.executablePathAlloc(s.io, gpa) catch null;
     defer if (exe_owned) |p| gpa.free(p);
@@ -358,7 +369,7 @@ fn kickLoop(s: *store_mod.Store, gpa: Allocator) bool {
     // thread never blocks and waiting on sh prevents zombie processes.
     const script =
         "if [ -f tools/kobo_loop_wrapper.sh ]; then " ++
-        "/bin/sh tools/kobo_loop_wrapper.sh \"$1\" \"$2\" >> \"$1/kobo-loop.out.log\" 2>&1 & " ++
+        "KOBO_LOOP_SELF_UPGRADE=0 /bin/sh tools/kobo_loop_wrapper.sh \"$1\" \"$2\" >> \"$1/kobo-loop.out.log\" 2>&1 & " ++
         "else " ++
         "\"$2\" --state-dir \"$1\" loop --once >> \"$1/kobo-loop.out.log\" 2>&1 & " ++
         "fi";
@@ -477,6 +488,23 @@ test "http router serves routes and enforces optional Bearer auth on mutating en
         defer r.deinit(gpa);
         try std.testing.expectEqual(c.status, r.status);
     }
+}
+
+test "under Kubernetes an API write only records a wake request for the workers" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-http-wake";
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    var s = try store_mod.Store.init(gpa, io, tmp_dir);
+    defer s.deinit();
+    s.state.wake_only = true;
+
+    var r = try routeRequest(&s, gpa, .POST, "/api/v1/loop/trigger", "");
+    defer r.deinit(gpa);
+    try std.testing.expectEqual(http.Status.accepted, r.status);
+    try std.testing.expect(try s.state.takeWake());
+    try std.testing.expect(!try s.state.takeWake());
 }
 
 test "http router enforces Bearer auth on all /api/* routes while keeping healthz and auth/me public" {
