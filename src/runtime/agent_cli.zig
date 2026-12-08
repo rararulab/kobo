@@ -36,6 +36,8 @@ pub const AgentProfile = struct {
     cooldown_until: i64 = 0,
     /// Non-empty while the agent itself is unusable (quota/auth/missing binary); skipped until cooldown_until.
     unavailable_reason: []const u8 = "",
+    /// Consecutive unavailable failures since the last success; escalates auth/missing cooldowns.
+    unavailable_strikes: u32 = 0,
     enabled: bool = true,
 };
 
