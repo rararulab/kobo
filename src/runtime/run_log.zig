@@ -79,6 +79,12 @@ pub const RunLog = struct {
             utf8Tail(run.stderr, limits.max_run_log_tail_bytes),
             run.run_id,
         });
+        if (prunesOnFinish(run.run_id)) {
+            // Best-effort retention; `runs_by_started` keeps the scan cheap.
+            _ = self.db.run("DELETE FROM runs WHERE started_at < ?1", .{run.finished_at - limits.run_log_retention_s}) catch |err| {
+                std.log.warn("run_log: prune: {s}", .{@errorName(err)});
+            };
+        }
     }
 
     /// The newest `limit` finished runs, newest first. Rows and strings live in `arena`.
@@ -110,6 +116,11 @@ pub const RunLog = struct {
 };
 
 pub const orphan_after_s: i64 = 2 * 3600;
+
+/// About one finish in `run_log_prune_every` also deletes runs past retention.
+fn prunesOnFinish(run_id: []const u8) bool {
+    return std.hash.Wyhash.hash(0, run_id) % limits.run_log_prune_every == 0;
+}
 
 pub const Finished = struct {
     run_id: []const u8,
@@ -209,4 +220,34 @@ test "run log records a run from start to finish and lists active and finished r
 
     log.start("r1", "zig build", 20_000); // same id again: a fresh run
     try std.testing.expectEqual(@as(usize, 0), (try log.recentFinished(a, 10)).len);
+}
+
+test "a throttled finish prunes runs older than the retention window" {
+    const store_mod = @import("store.zig");
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const dir = ".factory/test-run-log-prune";
+    Io.Dir.cwd().deleteTree(io, dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, dir) catch {};
+    var s = try store_mod.Store.init(gpa, io, dir);
+    defer s.deinit();
+    const log = s.runs;
+    const now: i64 = 100 * 24 * 3600;
+
+    log.start("ancient", "old", now - limits.run_log_retention_s - 10);
+    try log.finish(.{ .run_id = "ancient", .finished_at = now - limits.run_log_retention_s - 5, .exit_code = 0, .duration_ms = 1, .stdout = "", .stderr = "" });
+    log.start("recent", "new", now - 3600);
+    try log.finish(.{ .run_id = "recent", .finished_at = now - 3500, .exit_code = 0, .duration_ms = 1, .stdout = "", .stderr = "" });
+
+    // The first run id whose finish triggers pruning (about 1 in run_log_prune_every).
+    var buf: [32]u8 = undefined;
+    const pruner = for (0..10 * limits.run_log_prune_every) |i| {
+        const id = try std.fmt.bufPrint(&buf, "run-{d}", .{i});
+        if (prunesOnFinish(id)) break id;
+    } else unreachable;
+    log.start(pruner, "prune", now);
+    try log.finish(.{ .run_id = pruner, .finished_at = now, .exit_code = 0, .duration_ms = 1, .stdout = "", .stderr = "" });
+
+    try std.testing.expectEqual(@as(i64, 0), try log.db.scalarInt("SELECT count(*) FROM runs WHERE id = ?1", .{"ancient"}));
+    try std.testing.expectEqual(@as(i64, 2), try log.db.scalarInt("SELECT count(*) FROM runs", .{}));
 }

@@ -19,6 +19,8 @@ pub const max_telemetry_runs: u32 = 25;
 pub const max_telemetry_active_runs: u32 = 16;
 pub const max_telemetry_run_output_bytes: u32 = 4096;
 pub const max_run_log_tail_bytes: u32 = 16 * 1024; // per stream, stored in the `runs` table
+pub const run_log_retention_s: i64 = 30 * 24 * 3600; // `runs` rows older than this are pruned
+pub const run_log_prune_every: u32 = 50; // prune on ~1 in N finishes (by run id hash)
 pub const max_budget_cents: u64 = 100_000_000; // $1,000,000 hard sanity ceiling
 
 /// Always-on assertion (never stripped in ReleaseSafe / ReleaseFast).

@@ -48,13 +48,22 @@ pub const Store = struct {
         const db_path = try std.fmt.allocPrintSentinel(gpa, "{s}/kobo.db", .{state_dir}, 0);
         defer gpa.free(db_path);
 
+        var main_db = if (database_url) |u| try db_mod.Db.openPg(io, gpa, u) else try db_mod.Db.open(db_path);
+        const runs = blk: {
+            errdefer main_db.close();
+            break :blk try run_log.RunLog.open(gpa, io, db_path, database_url);
+        };
         var self: Store = .{
             .gpa = gpa,
             .io = io,
-            .state_dir = try gpa.dupe(u8, state_dir),
+            .state_dir = gpa.dupe(u8, state_dir) catch |err| {
+                runs.close();
+                main_db.close();
+                return err;
+            },
             .ledger = ledger_mod.Ledger.init(gpa),
-            .db = if (database_url) |u| try db_mod.Db.openPg(io, gpa, u) else try db_mod.Db.open(db_path),
-            .runs = try run_log.RunLog.open(gpa, io, db_path, database_url),
+            .db = main_db,
+            .runs = runs,
         };
         errdefer self.deinit();
         try schema.ensure(&self.db);
