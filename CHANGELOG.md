@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.0](https://github.com/rararulab/kobo/compare/v0.2.0...v0.3.0) (2026-12-08)
+
+
+### Features
+
+* **release:** the coordinator merges release PRs itself ([#72](https://github.com/rararulab/kobo/issues/72)) ([b0a6b54](https://github.com/rararulab/kobo/commit/b0a6b545e8443fadde7b320aa670b53b5afac30e))
+
+
+### Bug Fixes
+
+* **ventures:** adopt commits with Kobo's agent identity ([#74](https://github.com/rararulab/kobo/issues/74)) ([2185c16](https://github.com/rararulab/kobo/commit/2185c16b9e89816c614877e1e0357dea0714a243))
+
 ## [0.2.0](https://github.com/rararulab/kobo/compare/v0.1.0...v0.2.0) (2026-12-08)
 
 
