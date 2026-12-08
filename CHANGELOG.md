@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/rararulab/kobo/compare/v0.8.0...v0.9.0) (2026-12-08)
+
+
+### Features
+
+* **pipeline:** make review, research and release gates verify something real ([#88](https://github.com/rararulab/kobo/issues/88)) ([5a8081e](https://github.com/rararulab/kobo/commit/5a8081e0edfd60c07ab7d58a7007e3a91b9ae215))
+
 ## [0.8.0](https://github.com/rararulab/kobo/compare/v0.7.1...v0.8.0) (2026-12-08)
 
 
