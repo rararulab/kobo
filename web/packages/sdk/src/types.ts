@@ -14,14 +14,17 @@ export type TicketStage =
   | "cancelled";
 
 export type GateStatus = "pending" | "approved" | "rejected";
-/** `promote_live` has no ticket: approving it opens the kobo-gitops PR that puts a venture live. */
+/** `promote_live` has no ticket: approving it opens the kobo-gitops PR that puts a venture live.
+ *  `plan_approval` has no ticket either: it holds the tickets one planner intake created
+ *  (`Ticket.plan_gate_id`); approving starts them, rejecting cancels them. */
 export type GateCategory =
   | "billing_budget"
   | "external_auth_domain"
   | "destructive_op"
   | "compliance_security"
   | "strategic_decision"
-  | "promote_live";
+  | "promote_live"
+  | "plan_approval";
 export type IncidentSeverity = "p0" | "p1" | "p2";
 export type IncidentStatus = "open" | "mitigating" | "resolved";
 
@@ -92,6 +95,8 @@ export interface Ticket {
   holdout_sha: string;
   /** Ticket ids that must be live before this one starts. */
   blocked_by?: string[];
+  /** The `plan_approval` gate this planned ticket waits behind ("" = none). */
+  plan_gate_id?: string;
   /** Human comments (platform or GitHub) carried into the next implement prompt. */
   human_feedback?: string;
   next_step?: string;

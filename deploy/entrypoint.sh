@@ -30,6 +30,9 @@ if kobo --state-dir "$STATE" db stats 2>/dev/null | grep -q 'projects=0'; then
   kobo --state-dir "$STATE" project register "${KOBO_PROJECT_ID:-META}" "${KOBO_PROJECT_NAME:-Kobo Control Plane}" . \
     --budget "${KOBO_PROJECT_BUDGET_CENTS:-30000}" || true # a racing container may have registered it first
 fi
+# The home project keeps its autonomy: its planner tickets start without a plan_approval gate.
+# Written only on a change; KOBO_HOME_AUTO_APPROVE_PLANS=off puts it behind the gate too.
+kobo --state-dir "$STATE" project auto-approve-plans "${KOBO_PROJECT_ID:-META}" "${KOBO_HOME_AUTO_APPROVE_PLANS:-on}" || true
 
 # KOBO_SANDBOX=k8s runs every agent/verify step in its own pod, on this container's own image.
 if [ -n "${KUBERNETES_SERVICE_HOST:-}" ] && [ -n "${KOBO_IMAGE_SHA:-}" ]; then

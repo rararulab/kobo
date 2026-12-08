@@ -8,6 +8,7 @@ const runner = @import("runner.zig");
 const RunLog = @import("run_log.zig").RunLog;
 const model = @import("../core/model.zig");
 const remote = @import("remote.zig");
+const git_ws = @import("git_ws.zig");
 
 /// Pluggable Sandbox Driver Interface (docker / k8s / seatbelt / ssh / none).
 /// Subagents run inside an independent `git clone --no-hardlinks` workspace + OS/container/SSH boundary,
@@ -324,17 +325,13 @@ fn execDirect(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
     return runner.runArgv(gpa, io, req.argv, req.handle.workspace_dir, req.log, req.run_id, req.summary_cmd, req.extra_env);
 }
 
+/// Fetches the workspace's HEAD into the host repo as `factory/<ticket>` (hardened: the fetch's
+/// upload-pack runs on the model-written workspace) and returns the sha the host now holds.
 pub fn fetchVerifiedCommitToHost(gpa: Allocator, io: Io, host_repo_path: []const u8, handle: *const SandboxHandle) ![]u8 {
-    if (!handle.isolated_clone) return runner.gitHeadSha(gpa, io, handle.workspace_dir);
-    const refspec = try std.fmt.allocPrint(gpa, "HEAD:refs/heads/factory/{s}", .{handle.ticket_id});
-    defer gpa.free(refspec);
-    const res = try std.process.run(gpa, io, .{
-        .argv = &.{ "git", "fetch", "--force", handle.workspace_dir, refspec },
-        .cwd = .{ .path = host_repo_path },
-    });
-    defer gpa.free(res.stdout);
-    defer gpa.free(res.stderr);
-    return runner.gitHeadSha(gpa, io, handle.workspace_dir);
+    if (!handle.isolated_clone) return git_ws.headSha(gpa, io, handle.workspace_dir);
+    const dst = try std.fmt.allocPrint(gpa, "refs/heads/factory/{s}", .{handle.ticket_id});
+    defer gpa.free(dst);
+    return git_ws.fetchToHost(gpa, io, host_repo_path, handle.workspace_dir, "HEAD", dst);
 }
 
 /// Before an implement retry: moves the host repo's current branch (the default branch, which
@@ -352,13 +349,7 @@ pub fn refreshWorkspace(gpa: Allocator, io: Io, host_repo_path: []const u8, hand
 
     const refspec = try std.fmt.allocPrint(gpa, "+refs/heads/{s}:refs/remotes/origin/{s}", .{ branch, branch });
     defer gpa.free(refspec);
-    const push = std.process.run(gpa, io, .{
-        .argv = &.{ "git", "push", "--quiet", "--no-verify", "--receive-pack=git -c core.hooksPath=/dev/null receive-pack", handle.workspace_dir, refspec },
-        .cwd = .{ .path = host_repo_path },
-    }) catch return null;
-    defer gpa.free(push.stdout);
-    defer gpa.free(push.stderr);
-    if (!exitedOk(push.term)) return null;
+    if (!git_ws.pushToWorkspace(gpa, io, host_repo_path, handle.workspace_dir, refspec)) return null;
 
     const script = try workspace_refresh.rebaseScriptAlloc(gpa, branch);
     defer gpa.free(script);

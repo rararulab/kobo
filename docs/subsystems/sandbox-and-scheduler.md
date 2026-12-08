@@ -2,6 +2,7 @@
 
 ## Source of Truth
 - Pluggable sandbox drivers: `src/runtime/sandbox.zig` (`BackendDriver`, `provision`, `execInSandbox`, `buildMacosSeatbeltProfile`, `fetchVerifiedCommitToHost`)
+- Hardened worker-side git on model-written workspaces: `src/engine/git_guard.zig` (argv, threat model), `src/runtime/git_ws.zig`
 - Pure scheduler queue: `src/engine/scheduler.zig` (`ScheduleQueue`, `isClaimable`, `depsSatisfied`, `countRunnable`, `countStage`)
 - Parallel worker pool & verify slot serialization: `src/runtime/pool.zig` (`runParallelPool`, `workerLoop`)
 
@@ -12,6 +13,8 @@
 4. **Dependency Gating**: A ticket with `blocked_by` is claimed only after every listed ticket is `.live`. The planner writes it from `depends_on` and keeps only backward references, so plans cannot form cycles. A failed or cancelled dependency keeps blocking until a human re-plans. Unknown ids never block.
 5. **Quota-Aware Claims**: When every member of a gateway routing group is cooling down (quota/auth), tickets in the stages that dispatch to it (`queued`/`implementing` → `implement`, `reviewing` → `review`, `researching` → `research`) stay unclaimed for the cycle. Agent-free stages keep moving.
 6. **Worker Leases**: Before running a ticket, a worker takes a row in `leases` (`owner` = `<host>:<random>`, 30 min TTL) and renews it before every step; a failed renewal (the lease expired and another worker took it) stops this worker on that ticket. SQL lives in `src/runtime/store_queues.zig`, reached only through `Store`. Other worker processes skip a leased ticket, a crashed worker's tickets free up when the lease expires, and the console shows who holds what (`telemetry.leases`). A step's outcome is applied with refreshed id counters (`driver.applyAndSave`), so gates, research, and release ids do not collide across processes.
+7. **No Workspace Config Runs in the Worker**: The worker holds GH_TOKEN, the database URL, the API token and pod-create RBAC, so git it runs on a workspace (commit, tamper audit, Red-Green base clone, fetch of the verified commit, the refresh push) goes through `git_guard.argvAlloc`: system/global config off, hooks/fsmonitor/untracked cache/gpg signing/auto-gc off, explicit `--git-dir`/`--work-tree`, empty overrides for every filter the repo config names, `--no-verify` on commit, and the same flags on the workspace's own receive-pack/upload-pack (git drops `-c` for a local transport). A config with `include`/`includeIf`, or a sandbox workspace whose `.git` is not a real directory, is refused: the commit step fails and the tamper audit fails closed.
+8. **Plan Gate**: A ticket whose `plan_gate_id` names a pending `plan_approval` gate is never claimed (`engine/plan_approval.zig`).
 
 ## Verification
-- `zig build test` (`runtime.sandbox`, `engine.scheduler`, `runtime.pool`)
+- `zig build test` (`runtime.sandbox`, `engine.scheduler`, `runtime.pool`, `engine.git_guard`, `runtime.git_ws`, `engine.plan_approval`)

@@ -53,6 +53,9 @@ pub const GateCategory = enum {
     strategic_decision,
     /// Put a venture's paper-proven release on its live (real money) deploy. Has no ticket.
     promote_live,
+    /// Start the tickets one planner intake created. Has no ticket: the planned tickets point at
+    /// it (`Ticket.plan_gate_id`); approving releases them, rejecting cancels them.
+    plan_approval,
 };
 
 pub const GateStatus = enum {
@@ -91,6 +94,9 @@ pub const BlueprintConfig = struct {
     implementer_runner: RunnerKind = .agy,
     reviewer_runner: RunnerKind = .codex,
     researcher_runner: RunnerKind = .agy,
+    /// Planner-created tickets start without a human `plan_approval` gate. Off by default; the
+    /// home project (Kobo itself) turns it on to keep its autonomy.
+    auto_approve_plans: bool = false,
 };
 
 pub const Project = struct {
@@ -151,6 +157,9 @@ pub const Ticket = struct {
     evidence_url: []const u8 = "",
     /// Ticket ids that must reach `.live` before the scheduler claims this ticket.
     blocked_by: []const []const u8 = &.{},
+    /// The `plan_approval` gate holding this planner-created ticket ("" = none). The scheduler
+    /// skips the ticket while that gate is pending.
+    plan_gate_id: []const u8 = "",
     /// Trusted human comments (GitHub) carried into the next implement prompt; newest last, capped.
     human_feedback: []const u8 = "",
     /// createdAt (ISO-8601) of the newest GitHub comment already applied to this ticket.
@@ -276,6 +285,13 @@ test "a project stored before agent_docs/stack existed still loads, with both em
     defer parsed.deinit();
     try std.testing.expectEqualStrings("", parsed.value.agent_docs);
     try std.testing.expectEqualStrings("", parsed.value.stack);
+}
+
+test "a project stored before auto_approve_plans existed loads with plan approval required" {
+    const old = "{\"id\":\"V\",\"name\":\"v\",\"repo_path\":\"/w/v\",\"blueprint\":{\"max_verify_retries\":2}}";
+    const parsed = try std.json.parseFromSlice(Project, std.testing.allocator, old, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expect(!parsed.value.blueprint.auto_approve_plans);
 }
 
 test "stage helpers" {

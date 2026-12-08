@@ -14,6 +14,7 @@ const github_io = @import("../runtime/github_io.zig");
 const remote_mod = @import("../runtime/remote.zig");
 const telemetry_mod = @import("../runtime/telemetry.zig");
 const driver = @import("../runtime/driver.zig");
+const intake_io = @import("../runtime/intake_io.zig");
 const lifecycle = @import("../runtime/lifecycle.zig");
 const runner = @import("../runtime/runner.zig");
 const platform_ops = @import("../runtime/platform_ops.zig");
@@ -146,8 +147,9 @@ fn cmdAsk(ctx: *Context, argv: args_mod.ArgView) !void {
     if (argv.items.len < 2) return ctx.out.writeAll("Usage: kobo ask <project_id> \"<requirement>\" [--run] [--concurrency <n>] [--sandbox <backend>]\n");
     const pid = argv.items[0];
     const flags = args_mod.ArgView.init(argv.items[2..]);
+    const hooks = parseStepHooks(ctx, flags, true);
 
-    var plan_res = try driver.intakeRequirement(ctx.store, pid, argv.items[1], null);
+    var plan_res = try intake_io.intakeRequirement(ctx.store, pid, argv.items[1], null, hooks.sandbox_policy);
     defer plan_res.deinit(ctx.gpa);
 
     try ctx.out.print("Kobo Planner ({s}) decomposed requirement into {d} ticket(s) ({d} external holdout(s) locked):\nRationale: {s}\n", .{
@@ -157,9 +159,9 @@ fn cmdAsk(ctx: *Context, argv: args_mod.ArgView) !void {
         const t = ctx.store.ledger.findTicket(tid).?;
         try ctx.out.print("  + {s} [{s}] P{d}: {s}\n", .{ t.id, @tagName(t.kind), t.priority, t.title });
     }
+    if (plan_res.plan_gate_id) |g| try ctx.out.print("Plan waits for approval: kobo gate resolve {s} approve|reject \"<note>\"\n", .{g});
     if (!flags.has("--run")) return;
 
-    const hooks = parseStepHooks(ctx, flags, true);
     const sum = try pool.runParallelPool(ctx.store, .{
         .project_filter = pid,
         .concurrency = flags.intOr(usize, "--concurrency", 3),
@@ -222,7 +224,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         // Kobo's own repo (--repo, default: this checkout) syncs into --project; ventures into their own.
         const home = argv.strOr("--project", "META");
         var ci: repo_sync_io.CiTotals = .{};
-        const ij = try platform_ops.runIntakeJobs(ctx.store);
+        const ij = try platform_ops.runIntakeJobs(ctx.store, hooks.sandbox_policy);
         if (ij.done + ij.failed + ij.waiting > 0) try ctx.out.print("  intake: done={d} failed={d} waiting_for_agent={d}\n", .{ ij.done, ij.failed, ij.waiting });
         if (argv.has("--ci-sync") or argv.has("--issue-sync")) _ = try venture_io.backfillRepoSlugs(ctx.store);
         if (argv.has("--ci-sync")) {

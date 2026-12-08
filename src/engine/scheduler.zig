@@ -4,6 +4,7 @@ const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
 const budget = @import("budget.zig");
+const plan_approval = @import("plan_approval.zig");
 
 /// 100% Sans-I/O Scheduler Queue & Verify-Slot State Machine.
 /// ZERO threads, ZERO mutexes, ZERO `std.Io`.
@@ -46,6 +47,8 @@ pub const ScheduleQueue = struct {
         if (project_filter) |pf| if (!std.mem.eql(u8, t.project_id, pf)) return false;
         // A project at its daily cap gets no new steps until the next UTC day.
         if (budget.capBlocksTicket(l, t.id)) return false;
+        // A planned ticket waits for its `plan_approval` gate.
+        if (plan_approval.blocksTicket(l, t)) return false;
         return depsSatisfied(l, t);
     }
 
@@ -196,4 +199,20 @@ test "Sans-I/O ScheduleQueue stops claiming a project at its daily cap until the
     const next_day = (try q.claimNext(&l, null)).?;
     defer gpa.free(next_day);
     try std.testing.expectEqualStrings("V-T1", next_day);
+}
+
+test "the scheduler claims no planned ticket while its plan_approval gate is pending" {
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "V", .name = "V", .repo_path = "." });
+    const tid = (try l.createTicket("V", "Planned", "P", .feature, 1, null)).id;
+    const gate_id = (try plan_approval.holdForApproval(&l, "V", &.{tid})).?;
+    var q = ScheduleQueue.init(gpa, 1);
+    defer q.deinit();
+    try std.testing.expect((try q.claimNext(&l, null)) == null);
+    _ = try l.resolveHumanGate(gate_id, true, "go", 0);
+    const claimed = (try q.claimNext(&l, null)).?;
+    defer gpa.free(claimed);
+    try std.testing.expectEqualStrings(tid, claimed);
 }

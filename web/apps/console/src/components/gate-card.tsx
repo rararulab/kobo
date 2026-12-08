@@ -21,6 +21,7 @@ export const CATEGORY_LABEL: Record<string, string> = {
   compliance_security: "需要你确认",
   research_exhausted: "智能体卡住了",
   promote_live: "上线实盘",
+  plan_approval: "确认计划",
 };
 
 interface GateCardProps {

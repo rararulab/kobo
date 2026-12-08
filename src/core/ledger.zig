@@ -463,6 +463,7 @@ pub const Ledger = struct {
             if (self.findProject(gate.project_id)) |p| p.budget_cents += extra_budget_cents;
             if (self.findTicket(gate.ticket_id)) |t| t.budget_cents += extra_budget_cents;
         }
+        if (gate.category == .plan_approval) try self.releasePlannedTickets(gate.id, approve, note);
         if (self.findTicket(gate.ticket_id)) |t| {
             t.stage = if (approve) .implementing else .cancelled;
             if (approve) {
@@ -478,6 +479,18 @@ pub const Ledger = struct {
         }
         try self.appendEvent(if (approve) "human_gate.approved" else "human_gate.rejected", "founder", gate.project_id, gate.id, note);
         return gate;
+    }
+
+    /// The tickets a `plan_approval` gate held: approved, they run (the scheduler only skips
+    /// tickets whose gate is pending); rejected, every one not yet finished is cancelled.
+    fn releasePlannedTickets(self: *Ledger, gate_id: []const u8, approve: bool, note: []const u8) !void {
+        limits.assert(gate_id.len > 0);
+        for (self.tickets.items) |*t| {
+            if (!std.mem.eql(u8, t.plan_gate_id, gate_id) or t.stage.isTerminal()) continue;
+            if (!approve) t.stage = .cancelled;
+            t.next_step = try self.fmtStr("Plan {s} {s}: {s}", .{ gate_id, if (approve) "approved" else "rejected", note });
+            t.updated_at = self.clock_unix;
+        }
     }
 
     pub fn chargeCost(self: *Ledger, project_id: []const u8, ticket_id: []const u8, cost_cents: u64) !bool {
