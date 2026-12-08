@@ -12,6 +12,8 @@ You are an autonomous engineering agent operating inside **Kobo (`工房`, `rara
 6. [.agents/skills/zig-0-16/SKILL.md](.agents/skills/zig-0-16/SKILL.md) — Community Zig 0.16.0 stdlib & migration idioms (`zigcc/skills`).
 7. [.agents/skills/zig-tiger-style/SKILL.md](.agents/skills/zig-tiger-style/SKILL.md) — Community TigerBeetle TigerStyle engineering discipline (`zigcc/skills`).
 
+Cleanup rounds: [.agents/skills/deslopify/SKILL.md](.agents/skills/deslopify/SKILL.md) — read-only survey of accumulated AI-slop debt (dead options, layer leaks, defensive glue, mirror tests), then implement only the findings a maintainer selects. Adapted from `fast/logforth`.
+
 ## Non-Negotiable Engineering Rules
 
 - Use **Zig 0.16.0** stdlib idioms (`std.Io`, `std.Io.Mutex`, `std.ArrayList` unmanaged `.empty`, `std.Io.Writer.Allocating`, `std.process.Init`).
