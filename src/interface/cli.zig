@@ -22,6 +22,7 @@ const http_server = @import("http_server.zig");
 const mcp = @import("mcp.zig");
 const args_mod = @import("args.zig");
 const cli_project = @import("cli_project.zig");
+const cli_ops = @import("cli_ops.zig");
 const cli_holdout = @import("cli_holdout.zig");
 const venture_io = @import("../runtime/venture_io.zig");
 const notify_io = @import("../runtime/notify_io.zig");
@@ -48,7 +49,7 @@ const command_table = std.StaticStringMap(CommandFn).initComptime(.{
     .{ "bootstrap", cmdBootstrap },
     .{ "spawn", cli_project.cmdSpawn },
     .{ "project", cli_project.cmdProject },
-    .{ "sandbox", cmdSandbox },
+    .{ "sandbox", cli_ops.cmdSandbox },
     .{ "ask", cmdAsk },
     .{ "ticket", cmdTicket },
     .{ "tick", cmdTick },
@@ -100,6 +101,8 @@ pub fn executeWithEnv(gpa: Allocator, io: Io, raw_args: []const []const u8, env:
         return out.print("kobo {s} ({s})\n", .{ build_info.version, build_info.git_sha });
     }
 
+    // Polled every few seconds by every pod (deploy/entrypoint.sh): opens no ledger.
+    if (std.mem.eql(u8, argv[0], "wake")) return cli_ops.cmdWake(gpa, io, state_dir, env, args_mod.ArgView.init(argv[1..]), out);
     const handler = command_table.get(argv[0]) orelse {
         try out.print("Unknown command: {s}\n", .{argv[0]});
         try printUsage(out);
@@ -132,9 +135,11 @@ fn cmdBootstrap(ctx: *Context, _: args_mod.ArgView) !void {
     try lifecycle.runSelfBootstrap(ctx.store, ctx.out);
 }
 
-fn cmdSandbox(ctx: *Context, _: args_mod.ArgView) !void {
-    const resolved = sandbox_mod.resolveBackend(ctx.gpa, ctx.io, .auto);
-    try ctx.out.print("Kobo Sandbox Status\n  Auto-resolved backend: {s}\n  Supported backends:    auto | docker | k8s | seatbelt | ssh | none\n", .{@tagName(resolved)});
+/// The API only records wake requests under Kubernetes, or with `KOBO_LOOP_MODE=wake`
+/// (`KOBO_LOOP_MODE=spawn` forces the local background cycle).
+fn loopWakeOnly(ctx: *const Context) bool {
+    if (ctx.getEnv("KOBO_LOOP_MODE")) |mode| return std.mem.eql(u8, mode, "wake");
+    return ctx.getEnv("KUBERNETES_SERVICE_HOST") != null;
 }
 
 fn cmdAsk(ctx: *Context, argv: args_mod.ArgView) !void {
@@ -211,6 +216,9 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         try ctx.out.print("=== Kobo Autonomous Loop [cycle {d}/{d}] ===\n", .{ cycle + 1, max_cycles });
         var cycle_arena: std.heap.ArenaAllocator = .init(ctx.gpa);
         defer cycle_arena.deinit();
+        ctx.store.syncClock();
+        const orphaned = try ctx.store.runs.sweepOrphans(ctx.store.ledger.clock_unix);
+        if (orphaned > 0) try ctx.out.print("  runs: closed {d} orphaned run(s)\n", .{orphaned});
         // Kobo's own repo (--repo, default: this checkout) syncs into --project; ventures into their own.
         const home = argv.strOr("--project", "META");
         var ci: repo_sync_io.CiTotals = .{};
@@ -507,6 +515,8 @@ fn cmdGateway(ctx: *Context, argv: args_mod.ArgView) !void {
 }
 
 fn cmdServe(ctx: *Context, argv: args_mod.ArgView) !void {
+    ctx.store.state.wake_only = loopWakeOnly(ctx);
+    try ctx.out.print("loop trigger mode: {s}\n", .{if (ctx.store.state.wake_only) "wake request (workers poll)" else "local background cycle"});
     try ctx.out.flush();
     try http_server.serve(ctx.store, argv.strOr("--host", "127.0.0.1"), argv.intOr(u16, "--port", 8787), ctx.getEnv("FACTORY_API_TOKEN"));
 }
@@ -546,7 +556,7 @@ fn printUsage(out: *Io.Writer) !void {
         \\Usage: kobo [--state-dir <path>] <command> [args]   (alias: factory)
         \\
         \\Commands:
-        \\  init | bootstrap | status [--json] | sandbox
+        \\  init | bootstrap | status [--json] | sandbox [gc-pods] | wake check|request
         \\  spawn <id> <name> <dir> [--stack zig|rust|go|typescript]
         \\  project register <id> <name> <repo> [...]
         \\  ask <pid> "<req>" [--run] | ticket create ... | tick | run

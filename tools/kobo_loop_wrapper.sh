@@ -19,6 +19,13 @@ fi
 
 mkdir -p "$STATE_DIR"
 LOCK_DIR="${STATE_DIR}/loop.lock"
+# A lock older than 30 minutes is treated as left behind by a killed wrapper (its EXIT trap never
+# ran; one stuck for hours blocked every later cycle). If a long cycle is in fact still running,
+# ticket leases keep the two cycles off each other's tickets.
+if [ -n "$(find "$LOCK_DIR" -maxdepth 0 -mmin +30 2>/dev/null)" ]; then
+  echo "[kobo-loop] Removing stale lock: $LOCK_DIR"
+  rmdir "$LOCK_DIR" 2>/dev/null || true
+fi
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   echo "[kobo-loop] Another cycle is already running (lock: $LOCK_DIR); skipping."
   exit 0
@@ -40,7 +47,11 @@ trap cleanup EXIT
 # Fast-forward to origin/main so self-upgrade builds merged work (it skips when HEAD is unchanged).
 git pull --ff-only -q origin main >/dev/null 2>&1 || echo "[kobo-loop] git pull --ff-only failed; continuing on local HEAD"
 
-"$BIN" --state-dir "$STATE_DIR" loop --once --ci-sync --issue-sync --audit --self-upgrade
+# KOBO_LOOP_SELF_UPGRADE=0 (set when the API kicks a cycle) skips the self-upgrade build.
+UPGRADE="--self-upgrade"
+if [ "${KOBO_LOOP_SELF_UPGRADE:-1}" = "0" ]; then UPGRADE=""; fi
+# shellcheck disable=SC2086 # UPGRADE is one flag or empty
+"$BIN" --state-dir "$STATE_DIR" loop --once --ci-sync --issue-sync --audit $UPGRADE
 
 # Restart `kobo serve` once per promoted kobo.live so the API never runs stale code. Skipped when this
 # cycle was kicked by the API itself: launchd would kill this wrapper along with the API job.

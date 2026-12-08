@@ -10,12 +10,22 @@ const missing_markers = [_][]const u8{ "No such file or directory", "command not
 /// The CLI rejected Kobo's own argv (it changed flags under us): no ticket can succeed until the
 /// adapter in `runtime/agent_cli.zig` is updated, so it must not burn ticket retries.
 const misconfigured_markers = [_][]const u8{ "unexpected argument", "unrecognized argument", "unknown option", "Unknown argument", "unknown flag" };
+/// Transient provider throttling (HTTP 429 / 529), matched case-insensitively. The account is fine:
+/// a short cooldown, never a ticket failure.
+const rate_limit_markers = [_][]const u8{ "http 429", "api error: 429", "status 429", "status: 429", "status code 429", "error 429", "too many requests", "resource_exhausted", "rate limit", "rate_limit", "rate-limit", "ratelimit", "overloaded" };
+/// Rate-limit markers are only trusted in the last bytes of a stream, where a CLI prints its fatal
+/// error; earlier they may be the task's own text (a ticket that implements a rate limiter).
+const rate_limit_tail_bytes: usize = 2048;
 
 pub const FailureKind = enum { task, quota, auth, missing, misconfigured };
 pub const AgentHealth = struct { kind: FailureKind, cooldown_secs: i64 = 0, evidence: []const u8 = "" };
 
 const default_unavailable_cooldown_secs: i64 = 60 * 60;
 const max_unavailable_cooldown_secs: i64 = 7 * 24 * 60 * 60;
+pub const rate_limit_cooldown_secs: i64 = 10 * 60;
+/// Auth/missing/misconfigured agents need a human: back off 1h, 4h, then 12h per repeated strike
+/// instead of re-trying (and re-failing) every hour.
+const escalating_cooldown_secs = [_]i64{ 60 * 60, 4 * 60 * 60, 12 * 60 * 60 };
 
 /// Pure classifier: separates "agent unusable" (needs quota reset or human login) from ordinary task failure.
 pub fn classifyFailure(exit_code: u8, stdout: []const u8, stderr: []const u8) AgentHealth {
@@ -33,10 +43,42 @@ pub fn classifyFailure(exit_code: u8, stdout: []const u8, stderr: []const u8) Ag
         limits.assert(reset > 0);
         return .{ .kind = .quota, .cooldown_secs = @min(reset, max_unavailable_cooldown_secs), .evidence = line };
     }
+    if (exit_code != 0) if (findLineIgnoreCase(tail(stderr), &rate_limit_markers) orelse findLineIgnoreCase(tail(stdout), &rate_limit_markers)) |line| {
+        return .{ .kind = .quota, .cooldown_secs = rate_limit_cooldown_secs, .evidence = line };
+    };
     if (findLine(stderr, &auth_markers) orelse findLine(stdout, &auth_markers)) |line| {
         return .{ .kind = .auth, .cooldown_secs = default_unavailable_cooldown_secs, .evidence = line };
     }
     return .{ .kind = .task };
+}
+
+/// Cooldown for the `strikes`-th consecutive unavailable failure (1-based) of an account.
+/// Quota hints are exact (the provider says when it resets); auth, missing binary and
+/// misconfigured CLIs escalate, since retrying them on a fixed short timer only re-fails.
+pub fn cooldownFor(health: AgentHealth, strikes: u32) i64 {
+    limits.assert(health.kind != .task);
+    limits.assert(strikes >= 1);
+    if (health.kind == .quota) return health.cooldown_secs;
+    const secs = escalating_cooldown_secs[@min(strikes - 1, escalating_cooldown_secs.len - 1)];
+    limits.assert(secs > 0 and secs <= max_unavailable_cooldown_secs);
+    return secs;
+}
+
+fn tail(text: []const u8) []const u8 {
+    return text[text.len - @min(text.len, rate_limit_tail_bytes) ..];
+}
+
+fn findLineIgnoreCase(text: []const u8, needles: []const []const u8) ?[]const u8 {
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |line| {
+        for (needles) |n| {
+            if (std.ascii.indexOfIgnoreCase(line, n) != null) {
+                const trimmed = std.mem.trim(u8, line, " \t\r");
+                return trimmed[0..@min(trimmed.len, 200)];
+            }
+        }
+    }
+    return null;
 }
 
 /// First line containing any needle, trimmed to 200 bytes.
@@ -90,7 +132,39 @@ test "classifyFailure separates quota/auth/missing agents from ordinary task fai
     try std.testing.expectEqual(FailureKind.missing, gemini.kind);
 
     try std.testing.expectEqual(FailureKind.task, classifyFailure(1, "", "error: zig build check failed\n").kind);
-    try std.testing.expectEqual(FailureKind.task, classifyFailure(1, "", "HTTP 429 RESOURCE_EXHAUSTED\n").kind);
+}
+
+test "rate limits and overload are a short agent cooldown, not a ticket failure" {
+    const cases = [_][]const u8{
+        "HTTP 429 RESOURCE_EXHAUSTED\n",
+        "API Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}\n",
+        "error: Rate Limit exceeded, retry later\n",
+        "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n",
+        "Status: resource_exhausted\n",
+    };
+    for (cases) |stderr| {
+        const h = classifyFailure(1, "", stderr);
+        try std.testing.expectEqual(FailureKind.quota, h.kind);
+        try std.testing.expectEqual(rate_limit_cooldown_secs, h.cooldown_secs);
+        try std.testing.expectEqual(rate_limit_cooldown_secs, cooldownFor(h, 5));
+    }
+    // Only near the end of the output: a ticket's own test log may talk about rate limits.
+    var long: [rate_limit_tail_bytes + 64]u8 = undefined;
+    @memset(&long, 'x');
+    @memcpy(long[0..11], "rate limit\n");
+    try std.testing.expectEqual(FailureKind.task, classifyFailure(1, "", &long).kind);
+    try std.testing.expectEqual(FailureKind.task, classifyFailure(0, "", "rate limit").kind);
+}
+
+test "auth and missing-binary cooldowns escalate 1h, 4h, 12h and stay capped" {
+    const auth = classifyFailure(1, "", "ERROR: Your access token could not be refreshed. Please log out and sign in again.\n");
+    try std.testing.expectEqual(@as(i64, 3600), cooldownFor(auth, 1));
+    try std.testing.expectEqual(@as(i64, 4 * 3600), cooldownFor(auth, 2));
+    try std.testing.expectEqual(@as(i64, 12 * 3600), cooldownFor(auth, 3));
+    try std.testing.expectEqual(@as(i64, 12 * 3600), cooldownFor(auth, 40));
+    try std.testing.expectEqual(@as(i64, 4 * 3600), cooldownFor(classifyFailure(127, "", ""), 2));
+    const quota = classifyFailure(3, "", "Individual quota reached. Resets in 2h\n");
+    try std.testing.expectEqual(@as(i64, 2 * 3600), cooldownFor(quota, 3));
 }
 
 test "a CLI that rejects Kobo's flags is an unusable agent, not a failed ticket" {

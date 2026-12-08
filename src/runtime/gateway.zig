@@ -221,6 +221,7 @@ pub const Gateway = struct {
                 if (last_outcome) |*prev| prev.deinit(self.gpa);
                 prof.cooldown_until = 0;
                 prof.unavailable_reason = "";
+                prof.unavailable_strikes = 0;
                 try self.save();
                 return .{ .group = grp.name, .selected_profile_id = prof.id, .attempts = attempts, .failovers = attempts - 1, .outcome = outcome };
             }
@@ -279,11 +280,14 @@ pub const Gateway = struct {
             return false;
         }
         const reason = try std.fmt.allocPrint(self.arena.allocator(), "{s}: {s}", .{ @tagName(health.kind), health.evidence });
+        const strikes = @min(prof.unavailable_strikes, 1000) + 1;
+        const cooldown = agent_health.cooldownFor(health, strikes);
         // Quota/auth/missing belong to the account+binary, so every profile on it cools down together.
         for (self.profiles.items) |*sib| {
             if (sib.kind != prof.kind or !std.mem.eql(u8, sib.account_dir, prof.account_dir) or !std.mem.eql(u8, sib.bin, prof.bin)) continue;
-            sib.cooldown_until = now + health.cooldown_secs;
+            sib.cooldown_until = now + cooldown;
             sib.unavailable_reason = reason;
+            sib.unavailable_strikes = strikes;
         }
         return true;
     }
@@ -426,8 +430,9 @@ test "gateway failover skips rate-limited primary, places cooldown, and succeeds
     const a = gw.arena.allocator();
     gw.profiles.clearRetainingCapacity();
     try gw.profiles.appendSlice(gpa, &.{
-        .{ .id = try a.dupe(u8, "primary-429"), .kind = .shell, .shell_cmd = try a.dupe(u8, "echo 'HTTP 429 RESOURCE_EXHAUSTED' >&2; exit 1"), .cooldown_secs = 300 },
-        .{ .id = try a.dupe(u8, "backup-ok"), .kind = .shell, .shell_cmd = try a.dupe(u8, "echo 'backup-agent-succeeded'"), .cooldown_secs = 300 },
+        // A rate limit cools down the whole account, so the backup is on another one.
+        .{ .id = try a.dupe(u8, "primary-429"), .kind = .shell, .account_dir = try a.dupe(u8, "/acct-a"), .shell_cmd = try a.dupe(u8, "echo 'HTTP 429 RESOURCE_EXHAUSTED' >&2; exit 1"), .cooldown_secs = 300 },
+        .{ .id = try a.dupe(u8, "backup-ok"), .kind = .shell, .account_dir = try a.dupe(u8, "/acct-b"), .shell_cmd = try a.dupe(u8, "echo 'backup-agent-succeeded'"), .cooldown_secs = 300 },
     });
     gw.groups.clearRetainingCapacity();
     try gw.addGroup("implement", &.{ "primary-429", "backup-ok" });
@@ -438,6 +443,7 @@ test "gateway failover skips rate-limited primary, places cooldown, and succeeds
     try std.testing.expect(res1.outcome.passed);
     try std.testing.expectEqualStrings("backup-ok", res1.selected_profile_id);
     try std.testing.expectEqual(@as(u32, 1), res1.failovers);
+    try std.testing.expect(std.mem.startsWith(u8, gw.findProfile("primary-429").?.unavailable_reason, "quota: "));
 
     var res2 = try gw.dispatch(store.runs, "implement", ".", "fix bug 2", "gw-test-2");
     defer res2.deinit(gpa);
@@ -541,4 +547,38 @@ test "gateway shares quota/auth health across profiles on the same account" {
     try std.testing.expectEqualStrings("acct2-impl", res.selected_profile_id);
     try std.testing.expectEqual(@as(u32, 2), res.attempts);
     try std.testing.expect(gw.findProfile("acct1-plan").?.unavailable_reason.len > 0);
+}
+
+test "gateway escalates an auth cooldown per repeated strike and clears strikes on success" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-gateway-strikes";
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    var store = try store_mod.Store.init(gpa, io, tmp_dir);
+    defer store.deinit();
+    var gw = try Gateway.init(gpa, io, tmp_dir, &store.state);
+    defer gw.deinit();
+    const a = gw.arena.allocator();
+    gw.profiles.clearRetainingCapacity();
+    try gw.profiles.append(gpa, .{ .id = try a.dupe(u8, "auth"), .kind = .shell, .shell_cmd = try a.dupe(u8, "echo 'Not logged in' >&2; exit 1") });
+    gw.groups.clearRetainingCapacity();
+    try gw.addGroup("implement", &.{"auth"});
+
+    var cooldowns: [3]i64 = undefined;
+    for (&cooldowns, 0..) |*c, i| {
+        const run_id = try std.fmt.allocPrint(gpa, "gw-strike-{d}", .{i});
+        defer gpa.free(run_id);
+        try std.testing.expectError(error.AllAgentsUnavailable, gw.dispatch(store.runs, "implement", ".", "fix", run_id));
+        const prof = gw.findProfile("auth").?;
+        c.* = prof.cooldown_until - gw.nowUnix();
+        prof.cooldown_until = 0; // the cooldown elapsed
+    }
+    try std.testing.expect(cooldowns[0] <= 3600 and cooldowns[0] > 3500);
+    try std.testing.expect(cooldowns[1] > 3 * 3600 and cooldowns[2] > 11 * 3600);
+
+    gw.findProfile("auth").?.shell_cmd = try a.dupe(u8, "true");
+    var ok = try gw.dispatch(store.runs, "implement", ".", "fix", "gw-strike-ok");
+    defer ok.deinit(gpa);
+    try std.testing.expectEqual(@as(u32, 0), gw.findProfile("auth").?.unavailable_strikes);
 }

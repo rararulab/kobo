@@ -12,10 +12,30 @@ const db_mod = @import("db.zig");
 /// transaction, on another thread.
 pub const StateDb = struct {
     side: *db_mod.SideDb,
+    /// When set (`kobo serve` under Kubernetes or `KOBO_LOOP_MODE=wake`), the API asks the
+    /// workers for a loop cycle through `requestWake` instead of spawning one in its own process.
+    wake_only: bool = false,
 
-    /// `kv` keys: the gateway's `GatewaySnapshot` and the self-upgrade `UpgradeState`.
+    /// `kv` keys: the gateway's `GatewaySnapshot`, the self-upgrade `UpgradeState`, and a pending
+    /// loop wake request (`requestWake`).
     pub const gateway_key = "gateway";
     pub const upgrade_key = "self_upgrade";
+    pub const wake_key = "loop_wake";
+
+    /// Asks the next idle loop process for a cycle now (API writes: new intake, resolved gate).
+    pub fn requestWake(self: *StateDb, reason: []const u8) !void {
+        limits.assert(reason.len > 0);
+        try self.put(wake_key, reason);
+    }
+
+    /// True once per wake request: the first poller takes it, so one cycle answers it.
+    pub fn takeWake(self: *StateDb) !bool {
+        self.lock();
+        defer self.unlock();
+        const n = try self.side.db.run("DELETE FROM kv WHERE key = ?1", .{wake_key});
+        limits.assert(n >= 0 and n <= 1);
+        return n == 1;
+    }
 
     fn lock(self: *StateDb) void {
         self.side.lock();
@@ -160,4 +180,11 @@ test "state db keeps key/value JSON, a usage tail, and audits" {
     try st.putAudit(7, 1000, "# audit");
     try st.putAudit(7, 2000, "# audit v2");
     try std.testing.expectEqual(@as(i64, 2000), try st.lastAuditAt());
+
+    // Wake requests coalesce, and exactly one poller takes each.
+    try std.testing.expect(!try st.takeWake());
+    try st.requestWake("intake");
+    try st.requestWake("gate");
+    try std.testing.expect(try st.takeWake());
+    try std.testing.expect(!try st.takeWake());
 }
