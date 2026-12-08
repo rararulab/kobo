@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/rararulab/kobo/compare/v0.3.0...v0.4.0) (2026-12-08)
+
+
+### Features
+
+* **holdouts:** keep holdout scripts in the database, not in state_dir files ([#75](https://github.com/rararulab/kobo/issues/75)) ([7a9ede7](https://github.com/rararulab/kobo/commit/7a9ede71e8ca9f60ea4cb3d4ca57d5ec952e12e6))
+* **store:** run receipts and live run snapshots live in the database ([#76](https://github.com/rararulab/kobo/issues/76)) ([810a515](https://github.com/rararulab/kobo/commit/810a51571ac1d10d6b4b0799e4bcd65a400dfa18))
+
 ## [0.3.0](https://github.com/rararulab/kobo/compare/v0.2.0...v0.3.0) (2026-12-08)
 
 
