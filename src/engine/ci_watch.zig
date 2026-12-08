@@ -33,6 +33,7 @@ pub const CiSyncSummary = struct {
     runs_checked: u32 = 0,
     failures_detected: u32 = 0,
     incidents_opened: u32 = 0,
+    incidents_resolved: u32 = 0,
     main_ci_red: bool = false,
 };
 
@@ -97,6 +98,10 @@ pub fn applyCiRunsJson(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: 
 
         const wf = if (run.workflowName.len > 0) run.workflowName else "default";
         if (try markLatestSeen(l.gpa, &seen_latest, wf, run.headBranch)) continue;
+        if (std.mem.eql(u8, run.conclusion, "success")) {
+            if (isDefaultBranch(run.headBranch)) sum.incidents_resolved += try resolveRecoveredCi(l, project_id, wf, run);
+            continue;
+        }
 
         const dec = decideCiRunEvent(run.headBranch, run.conclusion, run.event);
         if (!dec.should_alert) continue;
@@ -126,6 +131,30 @@ fn recordCiIncident(l: *ledger_mod.Ledger, project_id: []const u8, wf: []const u
     const plan = try ops.beginAlert(l, alert);
     const res = try ops.finalizeAlert(l, alert, plan, false);
     return !res.deduplicated;
+}
+
+/// The workflow's latest default-branch run is green: its CI incidents are over. Resolves them and
+/// cancels their not-yet-finished fix tickets (nothing left to fix). Returns how many it resolved.
+fn resolveRecoveredCi(l: *ledger_mod.Ledger, project_id: []const u8, wf: []const u8, run: GhRun) !u32 {
+    const fp = try std.fmt.allocPrint(l.gpa, "ci:{s}", .{wf});
+    defer l.gpa.free(fp);
+    const note = try std.fmt.allocPrint(l.gpa, "CI recovered: {s} green on {s} at {s}", .{ wf, run.headBranch, run.headSha });
+    defer l.gpa.free(note);
+    var n: u32 = 0;
+    for (l.incidents.items) |*inc| {
+        if (inc.status == .resolved or !std.mem.eql(u8, inc.fingerprint, fp) or !std.mem.eql(u8, inc.project_id, project_id)) continue;
+        inc.status = .resolved;
+        inc.updated_at = l.nowUnix();
+        try l.appendEvent("ops.incident_auto_resolved", "ci-watch", project_id, inc.id, note);
+        n += 1;
+        const t = l.findTicket(inc.ticket_id) orelse continue;
+        if (t.stage.isTerminal()) continue;
+        t.stage = .cancelled;
+        t.next_step = try l.dupeStr(note);
+        try l.appendEvent("ticket.auto_cancelled", "ci-watch", project_id, t.id, note);
+    }
+    limits.assert(n <= l.incidents.items.len);
+    return n;
 }
 
 fn markLatestSeen(
@@ -167,6 +196,16 @@ test "Sans-I/O ci_watch detects failed main CI, deduplicates polls, and blocks s
     try std.testing.expect(s1.main_ci_red and s1.failures_detected == 1 and s1.incidents_opened == 1);
     const s2 = try applyCiRunsJson(&l, "META", sample);
     try std.testing.expect(s2.main_ci_red and s2.incidents_opened == 0);
+
+    // Main goes green again: the incident resolves and its unfinished fix ticket is cancelled.
+    const green =
+        \\[{"databaseId":102,"workflowName":"Kobo CI","headSha":"c0ffee1","headBranch":"main","conclusion":"success","url":"u"}]
+    ;
+    const s3 = try applyCiRunsJson(&l, "META", green);
+    try std.testing.expect(!s3.main_ci_red and s3.incidents_resolved == 1);
+    try std.testing.expectEqual(model.IncidentStatus.resolved, l.incidents.items[0].status);
+    try std.testing.expectEqual(model.Stage.cancelled, l.findTicket(l.incidents.items[0].ticket_id).?.stage);
+    try std.testing.expectEqual(@as(u32, 0), (try applyCiRunsJson(&l, "META", green)).incidents_resolved);
 }
 
 test "regression META-T7: ci_watch ignores factory candidate branches and pull_request checks" {
