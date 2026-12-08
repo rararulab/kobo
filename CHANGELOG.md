@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/rararulab/kobo/compare/v0.4.0...v0.5.0) (2026-12-08)
+
+
+### Features
+
+* **store:** keep gateway, usage, self-upgrade and audit state in the database ([#77](https://github.com/rararulab/kobo/issues/77)) ([96bed3b](https://github.com/rararulab/kobo/commit/96bed3b6a9b591a75c292b43fea3e0fd9754eb92))
+
 ## [0.4.0](https://github.com/rararulab/kobo/compare/v0.3.0...v0.4.0) (2026-12-08)
 
 
