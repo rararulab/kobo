@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.1](https://github.com/rararulab/kobo/compare/v0.14.0...v0.14.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **sandbox:** harden worker git, sandbox the planner, gate plans on approval ([#109](https://github.com/rararulab/kobo/issues/109)) ([5b54701](https://github.com/rararulab/kobo/commit/5b54701d12866c2008aff11f8beda44cdaa98050))
+
 ## [0.14.0](https://github.com/rararulab/kobo/compare/v0.13.0...v0.14.0) (2026-12-08)
 
 
