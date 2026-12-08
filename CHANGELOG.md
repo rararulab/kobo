@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/rararulab/kobo/compare/v0.6.0...v0.7.0) (2026-12-08)
+
+
+### Features
+
+* **console:** translate the console UI into Simplified Chinese ([#83](https://github.com/rararulab/kobo/issues/83)) ([849a5cd](https://github.com/rararulab/kobo/commit/849a5cd0ed26ab7d7e09c802085abb42eb7cdc72))
+
 ## [0.6.0](https://github.com/rararulab/kobo/compare/v0.5.0...v0.6.0) (2026-12-08)
 
 
