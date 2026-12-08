@@ -7,6 +7,7 @@ const agent_context = @import("agent_context.zig");
 const review = @import("review.zig");
 const research = @import("research.zig");
 const budget = @import("budget.zig");
+const delivery = @import("delivery.zig");
 
 /// 100% Sans-I/O Blueprint Orchestration State Machine.
 /// ZERO `std.Io`, ZERO `std.fs`, ZERO `std.process`, ZERO file paths.
@@ -127,6 +128,8 @@ pub const StepOutcome = union(enum) {
         /// Nothing ran: the project has no release command, so the ticket cannot go live.
         no_command: bool = false,
         cost_cents: u64 = 0,
+        /// The release command's whole output: the PR URL in it goes on the ticket (`delivery.zig`).
+        log: []const u8 = "",
     },
 };
 
@@ -303,7 +306,7 @@ pub fn applyStepOutcome(l: *ledger_mod.Ledger, ticket_id: []const u8, outcome: S
         .verify => |o| try applyVerify(l, t, p, o.passed, o.exit_code, o.run_ref),
         .review => |o| try applyReview(l, t, p, o.passed, o.reason, o.tamper_violation, o.run_ref),
         .holdout => |o| try applyHoldout(l, t, p, o.passed, o.failure_summary, o.run_ref),
-        .release => |o| if (o.no_command) try blockNoReleaseCommand(l, t, p) else try applyRelease(l, t, p, o.passed, o.exit_code, o.failure_summary),
+        .release => |o| if (o.no_command) try blockNoReleaseCommand(l, t, p) else try applyRelease(l, t, p, o.passed, o.exit_code, o.failure_summary, o.log),
     };
     limits.assert(isLegalTransition(prev, res.new_stage));
     return res;
@@ -383,6 +386,7 @@ fn applyImplement(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, pa
         t.reviewed_sha = try l.dupeStr("");
         t.holdout_sha = try l.dupeStr("");
         t.next_step = try l.dupeStr("Run deterministic verification suite inside sandbox");
+        try delivery.recordBranch(l, t);
     }
     t.updated_at = l.nowUnix();
     try l.appendEvent(if (passed) "blueprint.implemented" else "blueprint.implement_failed", "implementer", p.id, t.id, if (passed) t.candidate_sha else t.last_error);
@@ -453,7 +457,9 @@ fn blockNoReleaseCommand(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Proj
     return .{ .ticket_id = t.id, .previous_stage = .releasing, .new_stage = .waiting_human, .note = "No release command configured; Human Gate opened" };
 }
 
-fn applyRelease(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, exit_code: i32, failure_summary: []const u8) !TickResult {
+fn applyRelease(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, passed: bool, exit_code: i32, failure_summary: []const u8, log: []const u8) !TickResult {
+    try delivery.recordPr(l, t, log);
+    try delivery.recordIssueFromTitle(l, t, p.repo_slug);
     const sha = if (t.candidate_sha.len > 0) t.candidate_sha else "HEAD";
     const dec = onRelease(passed, t.release_retries, p.blueprint.max_verify_retries);
     if (!passed) {
@@ -471,6 +477,7 @@ fn applyRelease(l: *ledger_mod.Ledger, t: *model.Ticket, p: *model.Project, pass
     const t3 = l.findTicket(t.id).?;
     t3.stage = dec.next_stage;
     t3.next_step = try l.fmtStr("Live in production ({s})", .{rel.release_id});
+    try delivery.recordLive(l, t3, rel);
     t3.updated_at = l.nowUnix();
     try l.appendEvent("blueprint.live", "gitops", p.id, t3.id, rel.release_id);
     return .{ .ticket_id = t3.id, .previous_stage = .releasing, .new_stage = dec.next_stage, .note = dec.note };
@@ -499,9 +506,12 @@ test "Sans-I/O blueprint engine drives retry breaker, SHA pinning, and live rele
     _ = try applyStepOutcome(&l, tid, .{ .review = .{ .passed = true } });
     _ = try applyStepOutcome(&l, tid, .{ .holdout = .{ .passed = true } });
     try std.testing.expect(isShaPinnedForRelease(l.findTicket(tid).?));
-    _ = try applyStepOutcome(&l, tid, .{ .release = .{ .passed = true } });
+    _ = try applyStepOutcome(&l, tid, .{ .release = .{ .passed = true, .log = "[pr-release] PR: https://github.com/o/r/pull/5" } });
     try std.testing.expectEqual(model.Stage.live, l.findTicket(tid).?.stage);
     try std.testing.expectEqualStrings("sha-3", l.findProject("P1").?.active_sha);
+    const done = l.findTicket(tid).?;
+    try std.testing.expect(done.pr_number == 5 and std.mem.eql(u8, done.deployed_version, "sha-3"));
+    try std.testing.expectEqualStrings(l.releases.items[l.releases.items.len - 1].release_id, done.release_id);
 }
 
 test "Soft budget (opt-out) notifies via advisory event without blocking autonomous progress" {

@@ -113,6 +113,7 @@ pub fn applyIssuesJson(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: 
         defer l.gpa.free(brief);
 
         const t = try l.createTicket(project_id, title, brief, kp.kind, kp.priority, null);
+        t.issue_url = try l.dupeStr(iss.url);
         try l.appendEvent("github.issue_ingested", "github-sync", project_id, t.id, iss.url);
         sum.tickets_created += 1;
     }
@@ -266,6 +267,7 @@ test "Sans-I/O github engine ingests labeled issues idempotently and builds pinn
 
     const t = l.findTicket("META-T1").?;
     try std.testing.expectEqual(model.TicketKind.bug, t.kind);
+    try std.testing.expectEqualStrings("https://github.com/rararulab/kobo/issues/42", t.issue_url);
     t.candidate_sha = try l.dupeStr("deadbeef1234");
     t.verified_sha = try l.dupeStr("deadbeef1234");
     t.reviewed_sha = try l.dupeStr("deadbeef1234");

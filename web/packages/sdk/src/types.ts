@@ -100,6 +100,16 @@ export interface Ticket {
   /** Human comments (platform or GitHub) carried into the next implement prompt. */
   human_feedback?: string;
   next_step?: string;
+  /** Delivery trail, each empty (or 0) until that step happens. */
+  issue_url?: string;
+  /** The work branch, `factory/<ticket id>`. */
+  branch?: string;
+  pr_url?: string;
+  pr_number?: number;
+  /** The ledger release receipt (`REL-N`) the ticket went live in. */
+  release_id?: string;
+  /** What that release deployed: the commit SHA. */
+  deployed_version?: string;
   created_at?: number;
   /** Unix s of the last stage change or spend. */
   updated_at?: number;

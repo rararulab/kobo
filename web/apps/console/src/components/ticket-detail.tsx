@@ -1,3 +1,4 @@
+import { DeliveryCard } from "@/components/delivery-card";
 import { GateCard } from "@/components/gate-card";
 import { LiveRunCard } from "@/components/live-run-panel";
 import { MarkdownContent } from "@/components/markdown-content";
@@ -314,6 +315,8 @@ export function TicketDetail({
                 onDone={onChanged}
               />
             </div>
+
+            <DeliveryCard ticket={ticket} slug={project?.repo_slug} />
 
             {pendingGate ? (
               <section

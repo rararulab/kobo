@@ -167,6 +167,14 @@ pub const Ticket = struct {
     /// Lifecycle label last applied to the ticket's GitHub issue (`engine/github.zig`), so a label
     /// is changed and a progress comment posted only when the stage group moves.
     issue_label: []const u8 = "",
+    /// Delivery trail (`engine/delivery.zig`): the GitHub issue, the work branch, the PR, and the
+    /// release receipt + version the ticket went live in. Empty/0 until that step happens.
+    issue_url: []const u8 = "",
+    branch: []const u8 = "",
+    pr_url: []const u8 = "",
+    pr_number: u32 = 0,
+    release_id: []const u8 = "",
+    deployed_version: []const u8 = "",
     created_at: i64 = 0,
     updated_at: i64 = 0,
 };
@@ -292,6 +300,17 @@ test "a project stored before auto_approve_plans existed loads with plan approva
     const parsed = try std.json.parseFromSlice(Project, std.testing.allocator, old, .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
     try std.testing.expect(!parsed.value.blueprint.auto_approve_plans);
+}
+
+test "a ticket stored before the delivery fields existed still loads, with an empty trail" {
+    const old = "{\"id\":\"T-1\",\"project_id\":\"P\",\"title\":\"[GH#4] x\",\"brief\":\"b\",\"stage\":\"live\",\"evidence_url\":\"/s/runs/r.log\"}";
+    const parsed = try std.json.parseFromSlice(Ticket, std.testing.allocator, old, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expectEqual(Stage.live, parsed.value.stage);
+    try std.testing.expectEqualStrings("", parsed.value.pr_url);
+    try std.testing.expectEqual(@as(u32, 0), parsed.value.pr_number);
+    try std.testing.expectEqualStrings("", parsed.value.issue_url);
+    try std.testing.expectEqualStrings("", parsed.value.release_id);
 }
 
 test "stage helpers" {
