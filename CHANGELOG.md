@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/rararulab/kobo/compare/v0.11.0...v0.12.0) (2026-12-08)
+
+
+### Features
+
+* **budget:** honest step costs, hard caps by default, daily cap, spend endpoint ([#99](https://github.com/rararulab/kobo/issues/99)) ([32bc9b6](https://github.com/rararulab/kobo/commit/32bc9b6758b67962aca45b07348c529a4a09976d))
+
 ## [0.11.0](https://github.com/rararulab/kobo/compare/v0.10.1...v0.11.0) (2026-12-08)
 
 
