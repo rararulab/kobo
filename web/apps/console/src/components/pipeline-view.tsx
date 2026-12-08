@@ -1,6 +1,14 @@
-import { AgentAvatar, KindPill, PriorityBars, StageIcon } from "@/components/status-glyphs";
+import {
+  AgentAvatar,
+  KindPill,
+  PriorityBars,
+  StageIcon,
+  TicketFlags,
+} from "@/components/status-glyphs";
+import { needsAttention } from "@/lib/console";
 import { cn } from "@/lib/utils";
 import {
+  type Project,
   type Ticket,
   type UsageRecord,
   formatUsd,
@@ -17,6 +25,7 @@ const COLLAPSED_ROWS = 6;
 
 interface PipelineViewProps {
   tickets: Ticket[];
+  projects: Project[];
   usage: UsageRecord[];
   selectedTicketId: string;
   onSelectTicket: (id: string) => void;
@@ -32,12 +41,80 @@ function findLatestAgent(ticketId: string, usage: UsageRecord[]): UsageRecord | 
 
 export function PipelineView({
   tickets,
+  projects,
   usage,
   selectedTicketId,
   onSelectTicket,
 }: PipelineViewProps) {
   const groups = groupTicketsByStage(tickets);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const nowSec = Date.now() / 1000;
+  const attention = tickets.filter((t) => needsAttention(t, nowSec));
+
+  function renderRow(t: Ticket) {
+    const over = t.budget_cents > 0 && t.spent_cents > t.budget_cents;
+    const pinned = isShaPinned(t);
+    const latestUsage = findLatestAgent(t.id, usage);
+
+    return (
+      <button
+        key={t.id}
+        type="button"
+        onClick={() => onSelectTicket(t.id)}
+        className={cn(
+          "grid w-full cursor-pointer grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 text-left transition-colors duration-150 hover:bg-surface-hover",
+          selectedTicketId === t.id && "bg-surface-selected",
+        )}
+      >
+        <StageIcon stage={t.stage} />
+        <span className="min-w-0">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-body text-foreground">{t.title}</span>
+            <TicketFlags ticket={t} project={projects.find((p) => p.id === t.project_id)} />
+          </span>
+          <span className="mt-0.5 flex items-center gap-1.5 text-caption text-muted-foreground">
+            <PriorityBars priority={t.priority} />
+            <span className="shrink-0 font-mono">{t.id}</span>
+            {t.next_step ? <span className="truncate">· {t.next_step}</span> : null}
+            {over ? (
+              <span className="shrink-0 text-[var(--state-warn)]">
+                · {formatUsd(t.spent_cents)} / {formatUsd(t.budget_cents)}
+              </span>
+            ) : null}
+          </span>
+        </span>
+
+        <div className="flex items-center gap-3">
+          <span className="hidden sm:inline-flex">
+            <KindPill kind={t.kind} />
+          </span>
+          {latestUsage ? (
+            <div className="hidden items-center gap-1.5 sm:flex">
+              <AgentAvatar name={latestUsage.profile_id} kind={latestUsage.agent_kind} size="xs" />
+              <span className="max-w-[96px] truncate text-caption text-muted-foreground">
+                {latestUsage.profile_id}
+              </span>
+            </div>
+          ) : null}
+          <span
+            className={cn(
+              "hidden w-[74px] items-center justify-end gap-1 font-mono text-caption sm:inline-flex",
+              pinned ? "text-[var(--state-live)]" : "text-faint-foreground",
+            )}
+          >
+            {t.candidate_sha ? (
+              pinned ? (
+                <Check className="h-3 w-3 shrink-0" />
+              ) : (
+                <GitCommitHorizontal className="h-3 w-3 shrink-0" />
+              )
+            ) : null}
+            {shortSha(t.candidate_sha)}
+          </span>
+        </div>
+      </button>
+    );
+  }
 
   if (groups.length === 0) {
     return (
@@ -53,6 +130,24 @@ export function PipelineView({
 
   return (
     <div className="flex flex-col gap-6">
+      {attention.length > 0 ? (
+        <section aria-label="需要关注的工单">
+          <div className="mb-2 flex items-center gap-2 px-1">
+            <span className="text-caption font-semibold uppercase tracking-[0.08em] text-[var(--state-danger)]">
+              需要关注
+            </span>
+            <span className="text-caption tabular-nums text-faint-foreground">
+              {attention.length}
+            </span>
+            <span className="ml-auto hidden text-caption text-muted-foreground sm:inline">
+              等你处理、失败、超支或 6 小时没有进展
+            </span>
+          </div>
+          <div className="divide-y divide-border overflow-hidden rounded-2xl border border-[var(--state-danger)]/30 bg-surface shadow-[var(--surface-shadow)]">
+            {attention.map(renderRow)}
+          </div>
+        </section>
+      ) : null}
       {groups.map((g) => (
         <section key={g.stage} aria-label={`${g.label}的工单`}>
           <div className="mb-2 flex items-center gap-2 px-1">
@@ -65,71 +160,7 @@ export function PipelineView({
           </div>
 
           <div className="divide-y divide-border overflow-hidden rounded-2xl border border-surface-border bg-surface shadow-[var(--surface-shadow)]">
-            {(expanded[g.stage] ? g.tickets : g.tickets.slice(0, COLLAPSED_ROWS)).map((t) => {
-              const over = t.budget_cents > 0 && t.spent_cents > t.budget_cents;
-              const pinned = isShaPinned(t);
-              const latestUsage = findLatestAgent(t.id, usage);
-
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => onSelectTicket(t.id)}
-                  className={cn(
-                    "grid w-full cursor-pointer grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 text-left transition-colors duration-150 hover:bg-surface-hover",
-                    selectedTicketId === t.id && "bg-surface-selected",
-                  )}
-                >
-                  <StageIcon stage={t.stage} />
-                  <span className="min-w-0">
-                    <span className="block truncate text-body text-foreground">{t.title}</span>
-                    <span className="mt-0.5 flex items-center gap-1.5 text-caption text-muted-foreground">
-                      <PriorityBars priority={t.priority} />
-                      <span className="font-mono">{t.id}</span>
-                      {t.next_step ? <span className="truncate">· {t.next_step}</span> : null}
-                      {over ? (
-                        <span className="shrink-0 text-[var(--state-warn)]">
-                          · {formatUsd(t.spent_cents)} / {formatUsd(t.budget_cents)}
-                        </span>
-                      ) : null}
-                    </span>
-                  </span>
-
-                  <div className="flex items-center gap-3">
-                    <span className="hidden sm:inline-flex">
-                      <KindPill kind={t.kind} />
-                    </span>
-                    {latestUsage ? (
-                      <div className="hidden items-center gap-1.5 sm:flex">
-                        <AgentAvatar
-                          name={latestUsage.profile_id}
-                          kind={latestUsage.agent_kind}
-                          size="xs"
-                        />
-                        <span className="max-w-[96px] truncate text-caption text-muted-foreground">
-                          {latestUsage.profile_id}
-                        </span>
-                      </div>
-                    ) : null}
-                    <span
-                      className={cn(
-                        "hidden w-[74px] items-center justify-end gap-1 font-mono text-caption sm:inline-flex",
-                        pinned ? "text-[var(--state-live)]" : "text-faint-foreground",
-                      )}
-                    >
-                      {t.candidate_sha ? (
-                        pinned ? (
-                          <Check className="h-3 w-3 shrink-0" />
-                        ) : (
-                          <GitCommitHorizontal className="h-3 w-3 shrink-0" />
-                        )
-                      ) : null}
-                      {shortSha(t.candidate_sha)}
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
+            {(expanded[g.stage] ? g.tickets : g.tickets.slice(0, COLLAPSED_ROWS)).map(renderRow)}
             {g.tickets.length > COLLAPSED_ROWS ? (
               <button
                 type="button"

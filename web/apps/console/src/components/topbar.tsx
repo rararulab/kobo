@@ -9,11 +9,13 @@ interface TopbarProps {
   /** One plain sentence saying what this view is for. */
   lead: string;
   showLayoutToggle: boolean;
+  /** Project chips and search; hidden on views that do not filter by them. */
+  showFilters: boolean;
   layoutMode: IssueLayoutMode;
   projects: Project[];
   selectedProject: string;
-  /** Open (not live, not cancelled) issues per project id. */
-  projectCounts?: Record<string, number>;
+  /** Per project id: open (not live, cancelled or failed) issues, and all issues. */
+  projectCounts?: Record<string, { active: number; total: number }>;
   search: string;
   searchInputRef: RefObject<HTMLInputElement | null>;
   connected: boolean;
@@ -39,7 +41,7 @@ export function Topbar(p: TopbarProps) {
     <div className="flex flex-col gap-3 px-3 pt-2 pb-5 sm:px-6">
       <p className="text-body text-muted-foreground">{p.lead}</p>
       <div className="flex flex-wrap items-center gap-2">
-        {p.projects.length > 1
+        {p.showFilters && p.projects.length > 1
           ? [{ id: "", name: "全部项目" }, ...p.projects].map((proj) => (
               <button
                 key={proj.id || "all"}
@@ -55,15 +57,21 @@ export function Topbar(p: TopbarProps) {
               >
                 {proj.name || proj.id}
                 {proj.id && p.projectCounts ? (
-                  <span className="tabular-nums text-faint-foreground">
-                    {p.projectCounts[proj.id] ?? 0}
+                  <span className="tabular-nums text-caption">
+                    <span className="text-muted-foreground">
+                      进行中 {p.projectCounts[proj.id]?.active ?? 0}
+                    </span>
+                    <span className="text-faint-foreground">
+                      {" "}
+                      / 共 {p.projectCounts[proj.id]?.total ?? 0}
+                    </span>
                   </span>
                 ) : null}
               </button>
             ))
           : null}
 
-        <div className="relative flex items-center">
+        <div className={cn("relative flex items-center", !p.showFilters && "hidden")}>
           <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-faint-foreground" />
           <input
             ref={p.searchInputRef}

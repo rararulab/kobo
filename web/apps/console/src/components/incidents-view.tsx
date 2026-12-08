@@ -1,4 +1,5 @@
 import { Section } from "@/components/ui/section";
+import { collapseEvents, eventKindLabel, formatEventTime } from "@/lib/console";
 import { cn } from "@/lib/utils";
 import {
   type Incident,
@@ -27,16 +28,6 @@ interface IncidentsViewProps {
   onSelectTicket: (ticketId: string) => void;
 }
 
-function hhmm(ts?: number): string {
-  return ts
-    ? new Date(ts * 1000).toLocaleTimeString([], {
-        hour12: false,
-        hour: "2-digit",
-        minute: "2-digit",
-      })
-    : "";
-}
-
 /** Canary headline, open-then-resolved incidents, and the newest ledger events. */
 export function IncidentsView({
   incidents,
@@ -44,7 +35,7 @@ export function IncidentsView({
   selfUpgrade,
   onSelectTicket,
 }: IncidentsViewProps) {
-  const recentEvents = events.slice(-40).reverse();
+  const recentEvents = collapseEvents(events.slice(-40).reverse(), getEventMessage);
   const sorted = [...incidents].sort(
     (a, b) => Number(a.status === "resolved") - Number(b.status === "resolved"),
   );
@@ -54,7 +45,7 @@ export function IncidentsView({
     <div className="flex flex-col gap-8">
       {selfUpgrade ? (
         <div className="flex flex-wrap items-end gap-x-10 gap-y-3 rounded-2xl border border-surface-border bg-surface px-5 py-4 shadow-[var(--surface-shadow)]">
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 basis-56">
             <div className="flex items-center gap-2 text-body text-foreground">
               <span
                 className={cn(
@@ -157,14 +148,22 @@ export function IncidentsView({
             还没有账本事件。
           </div>
         ) : (
-          recentEvents.map((ev) => (
-            <div key={ev.seq} className="flex items-baseline gap-3 px-4 py-2.5 text-label">
-              <span className="w-12 shrink-0 tabular-nums text-faint-foreground">
-                {hhmm(ev.timestamp)}
+          recentEvents.map(({ ev, count }, idx) => (
+            <div
+              key={`${idx}-${ev.seq}`}
+              className="flex items-baseline gap-3 px-4 py-2.5 text-label"
+            >
+              <span className="shrink-0 whitespace-nowrap tabular-nums text-faint-foreground sm:w-20">
+                {formatEventTime(ev.timestamp)}
               </span>
-              <span className="min-w-0 flex-1 text-foreground">
-                {getEventMessage(ev) || ev.kind}
-                <span className="ml-2 text-caption text-faint-foreground">{ev.kind}</span>
+              <span className="min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]">
+                {getEventMessage(ev) || eventKindLabel(ev.kind)}
+                {count > 1 ? (
+                  <span className="ml-1.5 tabular-nums text-muted-foreground">×{count}</span>
+                ) : null}
+                <span className="ml-2 text-caption text-faint-foreground" title={ev.kind}>
+                  {eventKindLabel(ev.kind)}
+                </span>
               </span>
               {ev.entity_id.includes("-T") ? (
                 <button

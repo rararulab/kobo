@@ -1,5 +1,7 @@
+import { Badge } from "@/components/ui/badge";
+import { isOverBudget, isSpinning } from "@/lib/console";
 import { cn } from "@/lib/utils";
-import type { TicketKind, TicketStage } from "@kobo/sdk";
+import type { Project, Ticket, TicketKind, TicketStage } from "@kobo/sdk";
 import {
   AlertCircle,
   CheckCircle2,
@@ -157,5 +159,26 @@ export function AgentAvatar({
     >
       {label}
     </span>
+  );
+}
+
+/** Red "超支" when spend passed the budget; "空转" when research rounds passed the project cap. */
+export function TicketFlags({ ticket, project }: { ticket: Ticket; project?: Project }) {
+  const over = isOverBudget(ticket);
+  const spinning = isSpinning(ticket, project);
+  if (!over && !spinning) return null;
+  return (
+    <>
+      {over ? (
+        <Badge variant="danger" className="shrink-0" title="花费已超过预算">
+          超支
+        </Badge>
+      ) : null}
+      {spinning ? (
+        <Badge variant="warn" className="shrink-0" title={`已调研 ${ticket.research_rounds} 轮`}>
+          空转
+        </Badge>
+      ) : null}
+    </>
   );
 }
