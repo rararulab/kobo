@@ -11,10 +11,16 @@ on:
       - "deploy/**"
       - ".github/workflows/image.yml"
   workflow_dispatch:
+  # release.yml: the same build, also tagged with the release version (e.g. 0.3.1).
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
 
 concurrency:
-  group: image
-  cancel-in-progress: true
+  group: image-${{ inputs.version || 'main' }}
+  cancel-in-progress: ${{ !inputs.version }}
 
 permissions:
   contents: read
@@ -48,7 +54,7 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
       - name: Smoke the image
-        run: docker run --rm --entrypoint kobo ghcr.io/rararulab/kobo:${{ github.sha }}-${{ matrix.arch }} --help | head -3
+        run: docker run --rm --entrypoint kobo ghcr.io/rararulab/kobo:${{ github.sha }}-${{ matrix.arch }} version
 
   manifest:
     needs: build
@@ -61,7 +67,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish multi-arch tags
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           docker buildx imagetools create \
             -t ghcr.io/rararulab/kobo:${{ github.sha }} -t ghcr.io/rararulab/kobo:latest \
+            ${VERSION:+-t ghcr.io/rararulab/kobo:$VERSION} \
             ghcr.io/rararulab/kobo:${{ github.sha }}-amd64 ghcr.io/rararulab/kobo:${{ github.sha }}-arm64

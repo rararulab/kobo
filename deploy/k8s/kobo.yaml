@@ -129,6 +129,7 @@ spec:
           envFrom: [{ secretRef: { name: kobo-env } }]
           env:
             - { name: KOBO_INTERVAL, value: "120" }
+            - { name: KOBO_SELF_ROLLOUT, value: "1" } # until Flux (rararulab/gitops) manages this cluster
             - { name: KOBO_SANDBOX, value: k8s }
             - { name: KOBO_DATABASE_URL, valueFrom: { secretKeyRef: { name: kobo-pg-app, key: uri } } } # CNPG (postgres.yaml)
           resources: { requests: { cpu: 200m, memory: 512Mi }, limits: { memory: 4Gi } }

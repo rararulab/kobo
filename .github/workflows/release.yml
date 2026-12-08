@@ -1,0 +1,72 @@
+name: Release
+
+# Conventional commits on main accumulate in a release PR (release-please). Merging it tags
+# vX.Y.Z, writes CHANGELOG.md, and publishes a GitHub Release. Then the gates run again on the
+# tagged commit, binaries are attached, and the image gets its version tag. Flux deploys only
+# version tags (rararulab/gitops, clusters/local-rara).
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+  packages: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    outputs:
+      created: ${{ steps.rp.outputs.release_created }}
+      tag: ${{ steps.rp.outputs.tag_name }}
+      version: ${{ steps.rp.outputs.version }}
+    steps:
+      - id: rp
+        uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  verify:
+    needs: release-please
+    if: needs.release-please.outputs.created == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.16.0
+      - run: zig build && zig build check && ./holdout/verify.sh
+
+  binaries:
+    needs: [release-please, verify]
+    strategy:
+      matrix:
+        include:
+          - { target: x86_64-linux, runner: ubuntu-latest }
+          - { target: aarch64-linux, runner: ubuntu-latest }
+          - { target: aarch64-macos, runner: macos-14 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.16.0
+      - name: Build
+        run: zig build -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }} -Dcpu=baseline -Dgit-sha=${{ github.sha }}
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NAME: kobo-${{ needs.release-please.outputs.tag }}-${{ matrix.target }}
+        run: |
+          mkdir "$NAME" && cp zig-out/bin/kobo README.md "$NAME"/
+          tar -czf "$NAME.tar.gz" "$NAME"
+          shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+          gh release upload "${{ needs.release-please.outputs.tag }}" "$NAME.tar.gz" "$NAME.tar.gz.sha256" --clobber
+
+  image:
+    needs: [release-please, verify]
+    uses: ./.github/workflows/image.yml
+    with:
+      version: ${{ needs.release-please.outputs.version }}
+    secrets: inherit
