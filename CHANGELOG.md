@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/rararulab/kobo/compare/v0.1.0...v0.2.0) (2026-12-08)
+
+
+### Features
+
+* **ventures:** kobo project adopt: a rararulab repo joins Kobo's release and deploy path ([#70](https://github.com/rararulab/kobo/issues/70)) ([c949594](https://github.com/rararulab/kobo/commit/c949594c3f466619965f1e3073ed1fbadf5ff319))
+
 ## 0.1.0 (2026-12-08)
 
 
