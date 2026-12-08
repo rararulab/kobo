@@ -80,6 +80,11 @@ fn schemaSql(comptime d: Dialect) [:0]const u8 {
         sql = sql ++ "CREATE TABLE IF NOT EXISTS intake_jobs(id " ++ d.serial ++ ", project_id TEXT NOT NULL, " ++
             "requirement TEXT NOT NULL, actor TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', " ++
             "result TEXT NOT NULL DEFAULT '', created_at " ++ d.int ++ " NOT NULL, updated_at " ++ d.int ++ " NOT NULL);\n";
+        // Subprocess runs (`run_log.zig`): finished_at = 0 while running; stdout/stderr are bounded tails.
+        sql = sql ++ "CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, command TEXT NOT NULL DEFAULT '', " ++
+            "started_at " ++ d.int ++ " NOT NULL, finished_at " ++ d.int ++ " NOT NULL DEFAULT 0, exit_code " ++ d.int ++ " NOT NULL DEFAULT 0, " ++
+            "duration_ms " ++ d.int ++ " NOT NULL DEFAULT 0, stdout TEXT NOT NULL DEFAULT '', stderr TEXT NOT NULL DEFAULT '', node TEXT NOT NULL DEFAULT '');\n";
+        sql = sql ++ "CREATE INDEX IF NOT EXISTS runs_by_started ON runs(started_at);\n";
         return std.fmt.comptimePrint("{s}", .{sql});
     }
 }
@@ -118,8 +123,8 @@ test "both dialects come from one declaration" {
     try std.testing.expect(std.mem.indexOf(u8, pg_schema_sql, "CREATE TABLE IF NOT EXISTS releases(rowid BIGSERIAL, id TEXT PRIMARY KEY") != null);
     try std.testing.expect(std.mem.indexOf(u8, sqlite_schema_sql, "events(id INTEGER PRIMARY KEY AUTOINCREMENT, doc TEXT NOT NULL") != null);
     inline for (.{ sqlite_schema_sql, pg_schema_sql }) |sql| {
-        try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, sql, "CREATE INDEX"));
-        try std.testing.expectEqual(@as(usize, entity_tables.len + 4), std.mem.count(u8, sql, "CREATE TABLE"));
+        try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, sql, "CREATE INDEX"));
+        try std.testing.expectEqual(@as(usize, entity_tables.len + 5), std.mem.count(u8, sql, "CREATE TABLE"));
     }
 }
 

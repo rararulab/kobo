@@ -16,9 +16,9 @@ pub const max_mcp_line_bytes: u32 = 64 * 1024;
 pub const max_subprocess_output_bytes: u32 = 2 * 1024 * 1024;
 pub const max_subprocess_seconds: i64 = 45 * 60; // agent/verify/release wall-clock ceiling
 pub const max_telemetry_runs: u32 = 25;
-pub const max_telemetry_run_scan: u32 = 512;
+pub const max_telemetry_active_runs: u32 = 16;
 pub const max_telemetry_run_output_bytes: u32 = 4096;
-pub const max_telemetry_run_file_bytes: u32 = 4 * 1024 * 1024;
+pub const max_run_log_tail_bytes: u32 = 16 * 1024; // per stream, stored in the `runs` table
 pub const max_budget_cents: u64 = 100_000_000; // $1,000,000 hard sanity ceiling
 
 /// Always-on assertion (never stripped in ReleaseSafe / ReleaseFast).
@@ -43,10 +43,8 @@ comptime {
     if (max_workers == 0 or max_workers > 64) @compileError("max_workers out of safe range");
     if (max_steps_per_ticket == 0) @compileError("max_steps_per_ticket must be positive");
     if (max_http_body_bytes < 1024) @compileError("max_http_body_bytes too small");
-    if (max_telemetry_runs == 0 or max_telemetry_runs > max_telemetry_run_scan) {
-        @compileError("max_telemetry_runs out of safe range");
-    }
-    if (max_telemetry_run_output_bytes == 0 or max_telemetry_run_output_bytes > max_telemetry_run_file_bytes) {
+    if (max_telemetry_runs == 0 or max_telemetry_active_runs == 0) @compileError("telemetry run limits must be positive");
+    if (max_telemetry_run_output_bytes == 0 or max_telemetry_run_output_bytes > max_run_log_tail_bytes) {
         @compileError("max_telemetry_run_output_bytes out of safe range");
     }
 }

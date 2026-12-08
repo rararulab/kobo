@@ -59,4 +59,17 @@ test "postgres store: stale writer merges, leases exclude, intake is claimed onc
     const events = try check.entityEventsJsonAlloc(gpa, "P-T1", 10);
     defer gpa.free(events);
     try std.testing.expect(events[0] == '[' and events.len > 2);
+
+    // Runs go through the run log's own connection and are read back from another store.
+    loop.runs.start("verify-P-T1-1", "zig build", 1_000);
+    loop.runs.progress("verify-P-T1-1", "compiling", "");
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const live = try api.runs.active(arena.allocator(), 1_010, 16);
+    try std.testing.expectEqualStrings("compiling", live[0].stdout);
+    try loop.runs.finish(.{ .run_id = "verify-P-T1-1", .finished_at = 1_020, .exit_code = 0, .duration_ms = 20_000, .stdout = "ok", .stderr = "" });
+    const done = try api.runs.recentFinished(arena.allocator(), 5);
+    try std.testing.expectEqual(@as(usize, 1), done.len);
+    try std.testing.expectEqualStrings("ok", done[0].stdout);
+    try std.testing.expectEqual(@as(usize, 0), (try api.runs.active(arena.allocator(), 1_030, 16)).len);
 }

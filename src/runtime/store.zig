@@ -7,6 +7,7 @@ const db_mod = @import("db.zig");
 const row_merge = @import("../engine/row_merge.zig");
 const schema = @import("store_schema.zig");
 const queues = @import("store_queues.zig");
+const run_log = @import("run_log.zig");
 pub const IntakeJob = queues.IntakeJob;
 const entity_tables = schema.entity_tables;
 const counter_fields = schema.counter_fields;
@@ -14,7 +15,8 @@ const counter_fields = schema.counter_fields;
 /// Imperative persistence shell for the pure Sans-I/O `core/ledger.Ledger`: SQLite by default, or
 /// Postgres when `KOBO_DATABASE_URL` is set (`db.zig`; same SQL, a few dialect `pick`s).
 /// `<state_dir>/kobo.db` (WAL) holds one table per entity (`id`, JSON `doc`, `version`, generated
-/// query columns), `meta` counters, an append-only `events` table, `leases`, and `intake_jobs`.
+/// query columns), `meta` counters, an append-only `events` table, `leases`, `intake_jobs`, and
+/// `runs` (written by worker threads through `runs`, a `RunLog` with its own connection).
 /// `save` writes, in one transaction, only rows this process changed. Each write is guarded by the
 /// row version it loaded; if another process (the API, another worker) changed the row meanwhile,
 /// the two edits are merged per field (`row_merge.merge3`, theirs wins a true conflict) and the
@@ -25,6 +27,8 @@ pub const Store = struct {
     state_dir: []u8,
     ledger: ledger_mod.Ledger,
     db: db_mod.Db,
+    /// Subprocess runs; pass it to the runner. Safe to use from worker threads.
+    runs: *run_log.RunLog,
     /// "<table>\x00<id>" -> the row as this process last loaded or wrote it.
     saved: std.StringHashMapUnmanaged(SavedRow) = .empty,
     merge_conflicts: u32 = 0,
@@ -41,9 +45,6 @@ pub const Store = struct {
     /// `database_url` (postgres://...) selects Postgres; null keeps `<state_dir>/kobo.db`.
     pub fn initWith(gpa: Allocator, io: Io, state_dir: []const u8, database_url: ?[]const u8) !Store {
         try Io.Dir.cwd().createDirPath(io, state_dir);
-        const runs_dir = try std.fmt.allocPrint(gpa, "{s}/runs", .{state_dir});
-        defer gpa.free(runs_dir);
-        try Io.Dir.cwd().createDirPath(io, runs_dir);
         const db_path = try std.fmt.allocPrintSentinel(gpa, "{s}/kobo.db", .{state_dir}, 0);
         defer gpa.free(db_path);
 
@@ -53,6 +54,7 @@ pub const Store = struct {
             .state_dir = try gpa.dupe(u8, state_dir),
             .ledger = ledger_mod.Ledger.init(gpa),
             .db = if (database_url) |u| try db_mod.Db.openPg(io, gpa, u) else try db_mod.Db.open(db_path),
+            .runs = try run_log.RunLog.open(gpa, io, db_path, database_url),
         };
         errdefer self.deinit();
         try schema.ensure(&self.db);
@@ -65,6 +67,7 @@ pub const Store = struct {
     pub fn deinit(self: *Store) void {
         self.clearSaved();
         self.saved.deinit(self.gpa);
+        self.runs.close();
         self.db.close();
         self.ledger.deinit();
         self.gpa.free(self.state_dir);

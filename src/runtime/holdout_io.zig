@@ -5,6 +5,7 @@ const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const acceptance = @import("../engine/acceptance.zig");
 const runner = @import("runner.zig");
+const RunLog = @import("run_log.zig").RunLog;
 
 /// Imperative I/O Shell for External Isolated Holdouts, Git Tamper Diff Audit, and Red-Green Base Replay.
 /// All policy decisions live in pure Sans-I/O `src/engine/acceptance.zig`.
@@ -12,11 +13,12 @@ pub const ExternalHoldoutRun = struct {
     executed_count: u32,
     passed: bool,
     summary: []u8,
-    receipt_path: []u8,
+    /// The last scenario's run ("run:<id>"), empty when none ran.
+    run_ref: []u8,
 
     pub fn deinit(self: *ExternalHoldoutRun, gpa: Allocator) void {
         gpa.free(self.summary);
-        gpa.free(self.receipt_path);
+        gpa.free(self.run_ref);
     }
 };
 
@@ -101,6 +103,7 @@ pub fn auditWorkspaceDiff(gpa: Allocator, io: Io, workspace_dir: []const u8, kin
 pub fn runExternalHoldouts(
     gpa: Allocator,
     io: Io,
+    log: *RunLog,
     state_dir: []const u8,
     project_id: []const u8,
     ticket_id: []const u8,
@@ -121,8 +124,8 @@ pub fn runExternalHoldouts(
     defer gpa.free(proj_dir_abs);
 
     var executed: u32 = 0;
-    var last_receipt: []u8 = try gpa.dupe(u8, "");
-    errdefer gpa.free(last_receipt);
+    var last_ref: []u8 = try gpa.dupe(u8, "");
+    errdefer gpa.free(last_ref);
 
     for (all_scripts.items) |fname| {
         if (!acceptance.shouldRunScenario(fname, ticket_file)) continue;
@@ -138,23 +141,24 @@ pub fn runExternalHoldouts(
             .{ .key = "FACTORY_PROJECT_ID", .value = project_id },
             .{ .key = "FACTORY_TICKET_ID", .value = ticket_id },
         };
-        var out = try runner.runArgv(gpa, io, &.{ "/bin/sh", script_abs }, workspace_dir, state_dir, sub_run_id, fname, &env);
+        var out = try runner.runArgv(gpa, io, &.{ "/bin/sh", script_abs }, workspace_dir, log, sub_run_id, fname, &env);
         defer out.deinit(gpa);
 
-        gpa.free(last_receipt);
-        last_receipt = try gpa.dupe(u8, out.receipt_path);
+        gpa.free(last_ref);
+        last_ref = try gpa.dupe(u8, out.run_ref);
         if (!out.passed) {
             const msg = try std.fmt.allocPrint(gpa, "External holdout '{s}' failed (exit={d})", .{ fname, out.exit_code });
-            return .{ .executed_count = executed, .passed = false, .summary = msg, .receipt_path = last_receipt };
+            return .{ .executed_count = executed, .passed = false, .summary = msg, .run_ref = last_ref };
         }
     }
     const ok_msg = try std.fmt.allocPrint(gpa, "External isolated holdouts passed ({d} scenario(s))", .{executed});
-    return .{ .executed_count = executed, .passed = true, .summary = ok_msg, .receipt_path = last_receipt };
+    return .{ .executed_count = executed, .passed = true, .summary = ok_msg, .run_ref = last_ref };
 }
 
 pub fn verifyRedGreenOnBase(
     gpa: Allocator,
     io: Io,
+    log: *RunLog,
     state_dir: []const u8,
     project_id: []const u8,
     ticket_id: []const u8,
@@ -200,7 +204,7 @@ pub fn verifyRedGreenOnBase(
 
     const rg_run_id = try std.fmt.allocPrint(gpa, "{s}-base-red", .{run_id});
     defer gpa.free(rg_run_id);
-    var base_out = try runner.runArgv(gpa, io, &.{ "/bin/sh", ticket_script }, base_dir, state_dir, rg_run_id, "red-green-base", &.{});
+    var base_out = try runner.runArgv(gpa, io, &.{ "/bin/sh", ticket_script }, base_dir, log, rg_run_id, "red-green-base", &.{});
     defer base_out.deinit(gpa);
     return acceptance.evaluateRedGreen(gpa, ticket_id, base_out.passed);
 }
@@ -230,19 +234,21 @@ test "runtime holdout_io detects git tamper and verifies Red-Green falsification
     defer gpa.free(s3.stdout);
     defer gpa.free(s3.stderr);
 
+    var store = try @import("store.zig").Store.init(gpa, io, state_dir);
+    defer store.deinit();
     var tamper = try auditWorkspaceDiff(gpa, io, clone_dir, .feature);
     defer tamper.deinit(gpa);
     try std.testing.expect(!tamper.passed);
 
     const p_fake = try writeHoldoutScript(gpa, io, state_dir, "P1", "P1-T1", "test -f app.txt");
     defer gpa.free(p_fake);
-    var rg_fake = try verifyRedGreenOnBase(gpa, io, state_dir, "P1", "P1-T1", clone_dir, "rg-1");
+    var rg_fake = try verifyRedGreenOnBase(gpa, io, store.runs, state_dir, "P1", "P1-T1", clone_dir, "rg-1");
     defer rg_fake.deinit(gpa);
     try std.testing.expect(!rg_fake.passed);
 
     const p_real = try writeHoldoutScript(gpa, io, state_dir, "P1", "P1-T2", "grep -q fixed app.txt");
     defer gpa.free(p_real);
-    var rg_real = try verifyRedGreenOnBase(gpa, io, state_dir, "P1", "P1-T2", clone_dir, "rg-2");
+    var rg_real = try verifyRedGreenOnBase(gpa, io, store.runs, state_dir, "P1", "P1-T2", clone_dir, "rg-2");
     defer rg_real.deinit(gpa);
     try std.testing.expect(rg_real.passed);
 }

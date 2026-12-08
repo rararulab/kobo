@@ -2,6 +2,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const runner = @import("runner.zig");
+const RunLog = @import("run_log.zig").RunLog;
 
 /// Imperative SSH Remote Machine Control Plane (`kobo remote status|bootstrap|exec`).
 /// Allows a local Kobo controller to inspect, bootstrap, and dispatch work onto remote
@@ -118,7 +119,7 @@ pub fn execRemote(
     host: []const u8,
     remote_dir: ?[]const u8,
     cmd: []const u8,
-    state_dir: []const u8,
+    log: *RunLog,
     run_id: []const u8,
 ) !runner.RunOutcome {
     const remote_cmd = try buildLoginShellCmd(gpa, remote_dir, cmd);
@@ -128,7 +129,7 @@ pub fn execRemote(
         io,
         &.{ "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, remote_cmd },
         ".",
-        state_dir,
+        log,
         run_id,
         cmd,
         &.{},
@@ -141,7 +142,7 @@ pub fn bootstrapRemote(
     host: []const u8,
     repo_url: []const u8,
     remote_dir: []const u8,
-    state_dir: []const u8,
+    log: *RunLog,
 ) !runner.RunOutcome {
     const script = try std.fmt.allocPrint(
         gpa,
@@ -149,7 +150,7 @@ pub fn bootstrapRemote(
         .{ remote_dir, remote_dir, remote_dir, repo_url, remote_dir, remote_dir },
     );
     defer gpa.free(script);
-    return execRemote(gpa, io, host, null, script, state_dir, "remote-bootstrap");
+    return execRemote(gpa, io, host, null, script, log, "remote-bootstrap");
 }
 
 test "remote probe parser and single-quote builder work deterministically offline" {

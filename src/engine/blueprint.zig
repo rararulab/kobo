@@ -88,25 +88,25 @@ pub const StepOutcome = union(enum) {
         passed: bool,
         candidate_sha: []const u8 = "",
         exit_code: i32 = 0,
-        receipt_path: []const u8 = "",
+        run_ref: []const u8 = "",
         cost_cents: u64 = 10,
     },
     verify: struct {
         passed: bool,
         exit_code: i32 = 0,
-        receipt_path: []const u8 = "",
+        run_ref: []const u8 = "",
     },
     review: struct {
         passed: bool,
         tamper_violation: ?[]const u8 = null,
         exit_code: i32 = 0,
-        receipt_path: []const u8 = "",
+        run_ref: []const u8 = "",
         cost_cents: u64 = 10,
     },
     holdout: struct {
         passed: bool,
         failure_summary: []const u8 = "",
-        receipt_path: []const u8 = "",
+        run_ref: []const u8 = "",
     },
     release: struct {
         passed: bool,
@@ -275,10 +275,10 @@ pub fn applyStepOutcome(l: *ledger_mod.Ledger, ticket_id: []const u8, outcome: S
 
     const res = switch (outcome) {
         .research => |o| try applyResearch(l, t, p, o.record_id, o.poc_passed, o.adr_path, o.decision),
-        .implement => |o| try applyImplement(l, t, p, o.passed, o.candidate_sha, o.exit_code, o.receipt_path, o.cost_cents),
-        .verify => |o| try applyVerify(l, t, p, o.passed, o.exit_code, o.receipt_path),
-        .review => |o| try applyReview(l, t, p, o.passed, o.tamper_violation, o.exit_code, o.receipt_path, o.cost_cents),
-        .holdout => |o| try applyHoldout(l, t, p, o.passed, o.failure_summary, o.receipt_path),
+        .implement => |o| try applyImplement(l, t, p, o.passed, o.candidate_sha, o.exit_code, o.run_ref, o.cost_cents),
+        .verify => |o| try applyVerify(l, t, p, o.passed, o.exit_code, o.run_ref),
+        .review => |o| try applyReview(l, t, p, o.passed, o.tamper_violation, o.exit_code, o.run_ref, o.cost_cents),
+        .holdout => |o| try applyHoldout(l, t, p, o.passed, o.failure_summary, o.run_ref),
         .release => |o| try applyRelease(l, t, p, o.passed, o.exit_code, o.failure_summary),
     };
     limits.assert(isLegalTransition(prev, res.new_stage));

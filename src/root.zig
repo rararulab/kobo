@@ -32,6 +32,7 @@ pub const runtime = struct {
     pub const store = @import("runtime/store.zig");
     pub const store_schema = @import("runtime/store_schema.zig");
     pub const store_queues = @import("runtime/store_queues.zig");
+    pub const run_log = @import("runtime/run_log.zig");
     pub const store_copy = @import("runtime/store_copy.zig");
     pub const pg_db = @import("runtime/pg_db.zig");
     pub const runner = @import("runtime/runner.zig");
@@ -84,6 +85,7 @@ test {
     _ = runtime.store;
     _ = runtime.store_schema;
     _ = runtime.store_queues;
+    _ = runtime.run_log;
     _ = runtime.store_copy;
     _ = runtime.pg_db;
     _ = @import("runtime/pg_store_test.zig");
