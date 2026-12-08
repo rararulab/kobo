@@ -40,7 +40,7 @@ export function Topbar(p: TopbarProps) {
       <p className="text-body text-muted-foreground">{p.lead}</p>
       <div className="flex flex-wrap items-center gap-2">
         {p.projects.length > 1
-          ? [{ id: "", name: "All projects" }, ...p.projects].map((proj) => (
+          ? [{ id: "", name: "全部项目" }, ...p.projects].map((proj) => (
               <button
                 key={proj.id || "all"}
                 type="button"
@@ -70,8 +70,8 @@ export function Topbar(p: TopbarProps) {
             type="search"
             value={p.search}
             onChange={(e) => p.onSearchChange(e.target.value)}
-            placeholder="Filter  /"
-            aria-label="Filter issues and runs"
+            placeholder="筛选  /"
+            aria-label="筛选工单和运行记录"
             className="h-7 w-40 rounded-lg border border-surface-border bg-surface pl-8 pr-2.5 text-label text-foreground placeholder:text-faint-foreground focus:w-56 focus:outline-none focus:ring-2 focus:ring-ring/40 transition-[width] duration-150"
           />
         </div>
@@ -79,7 +79,7 @@ export function Topbar(p: TopbarProps) {
         {p.showLayoutToggle ? (
           <div
             role="tablist"
-            aria-label="Issue layout"
+            aria-label="工单布局"
             className="inline-flex items-center rounded-lg bg-[var(--seg-track)] p-0.5"
           >
             <button
@@ -90,7 +90,7 @@ export function Topbar(p: TopbarProps) {
               className={segBtn(p.layoutMode === "list")}
             >
               <List className="h-3.5 w-3.5" />
-              List
+              列表
             </button>
             <button
               type="button"
@@ -100,7 +100,7 @@ export function Topbar(p: TopbarProps) {
               className={segBtn(p.layoutMode === "board")}
             >
               <Columns3 className="h-3.5 w-3.5" />
-              Board
+              看板
             </button>
           </div>
         ) : null}
@@ -108,7 +108,7 @@ export function Topbar(p: TopbarProps) {
         <button
           type="button"
           onClick={p.onToggleAutoRefresh}
-          title={p.autoRefresh ? "Live updates on — click to pause" : "Paused — click to resume"}
+          title={p.autoRefresh ? "实时更新已开启，点击暂停" : "已暂停，点击恢复"}
           className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-caption text-muted-foreground hover:text-foreground"
         >
           <span
@@ -121,7 +121,7 @@ export function Topbar(p: TopbarProps) {
                   : "bg-faint-foreground",
             )}
           />
-          {p.autoRefresh ? "live" : "paused"} · <span className="tabular-nums">{p.connLabel}</span>
+          {p.autoRefresh ? "在线" : "已暂停"} · <span className="tabular-nums">{p.connLabel}</span>
         </button>
       </div>
     </div>

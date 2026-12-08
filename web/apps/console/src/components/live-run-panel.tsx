@@ -57,9 +57,7 @@ export function LiveActivityStrip({
           <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--state-active)] opacity-75" />
           <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--state-active)]" />
         </span>
-        <span>
-          {activeRuns.length} live {activeRuns.length === 1 ? "agent" : "agents"} running
-        </span>
+        <span>{activeRuns.length} 个智能体正在运行</span>
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
@@ -135,7 +133,7 @@ export function LiveRunCard({
           </span>
           <Badge variant="active">
             <Radio className="h-3 w-3" />
-            LIVE · {inferRunStage(run.run_id)}
+            运行中 · {inferRunStage(run.run_id)}
           </Badge>
           <span className="truncate font-mono text-caption text-foreground">{run.run_id}</span>
         </div>
@@ -148,7 +146,7 @@ export function LiveRunCard({
           />
           <Button variant="ghost" size="sm" onClick={() => void copyLive()}>
             <Copy className="h-3 w-3" />
-            Copy
+            复制
           </Button>
         </div>
       </div>
@@ -182,8 +180,7 @@ export function LiveRunCard({
             </button>
           </div>
           <span className="inline-flex items-center gap-1 font-mono text-micro text-faint-foreground">
-            <Terminal className="h-3 w-3" />
-            Streaming every 2s
+            <Terminal className="h-3 w-3" />每 2 秒刷新
           </span>
         </div>
 
@@ -197,7 +194,7 @@ export function LiveRunCard({
           ref={preRef}
           className="scrollbar-slim m-0 max-h-80 overflow-auto whitespace-pre-wrap break-words px-3.5 py-3 font-mono text-caption leading-relaxed text-foreground/90"
         >
-          {activeOutput || "Agent process started — waiting for stdout/stderr output…"}
+          {activeOutput || "智能体进程已启动，等待 stdout/stderr 输出…"}
         </pre>
       </div>
     </div>

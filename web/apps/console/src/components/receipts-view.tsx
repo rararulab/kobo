@@ -52,13 +52,13 @@ export function ReceiptsView({
       <div className="overflow-y-auto border-b border-surface-border lg:border-b-0 lg:border-r">
         <div className="sticky top-0 z-10 flex items-center justify-between border-b border-surface-border bg-surface/80 px-3.5 py-2 backdrop-blur-xs">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-faint-foreground">
-            Execution Runs ({filtered.length})
+            运行记录（{filtered.length}）
           </span>
         </div>
 
         {filtered.length === 0 ? (
           <div className="px-4 py-12 text-center text-xs text-muted-foreground">
-            No matching execution runs.
+            没有匹配的运行记录。
           </div>
         ) : (
           <div className="divide-y divide-surface-border/50">
@@ -132,7 +132,7 @@ export function ReceiptsView({
                         : "default"
                   }
                 >
-                  {active.exit_code === null ? "RAW" : `EXIT ${active.exit_code}`}
+                  {active.exit_code === null ? "原始" : `退出码 ${active.exit_code}`}
                 </Badge>
                 <span className="inline-flex items-center gap-1 font-mono text-[11px] text-faint-foreground">
                   <Clock className="h-3 w-3" />
@@ -147,13 +147,13 @@ export function ReceiptsView({
                     size="sm"
                     onClick={() => onSelectTicket(active.ticket_id)}
                   >
-                    Open {active.ticket_id}
+                    打开 {active.ticket_id}
                     <ArrowUpRight className="h-3 w-3" />
                   </Button>
                 ) : null}
                 <Button variant="secondary" size="sm" onClick={() => void copyOutput()}>
                   <Copy className="h-3 w-3" />
-                  Copy
+                  复制
                 </Button>
               </div>
             </div>
@@ -175,7 +175,7 @@ export function ReceiptsView({
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                STDOUT ({active.stdout.length} chars)
+                STDOUT（{active.stdout.length} 字符）
               </button>
               <button
                 type="button"
@@ -187,19 +187,19 @@ export function ReceiptsView({
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                STDERR ({active.stderr.length} chars)
+                STDERR（{active.stderr.length} 字符）
               </button>
             </div>
 
             <pre className="m-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-4 font-mono text-[12px] leading-relaxed text-foreground/90">
               {streamTab === "stdout"
-                ? active.stdout || "(no stdout output)"
-                : active.stderr || "(no stderr output)"}
+                ? active.stdout || "（无 stdout 输出）"
+                : active.stderr || "（无 stderr 输出）"}
             </pre>
           </>
         ) : (
           <div className="grid flex-1 place-items-center p-8 text-xs text-muted-foreground">
-            Select an execution run to inspect parsed stdout/stderr output.
+            选择一条运行记录，查看解析后的 stdout/stderr 输出。
           </div>
         )}
       </div>

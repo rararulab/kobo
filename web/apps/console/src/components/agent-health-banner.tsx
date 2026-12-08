@@ -29,8 +29,8 @@ export function AgentHealthBanner({ alerts, enabledCount, nodeName }: AgentHealt
         <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: tone }} />
         <span className="shrink-0 font-medium text-foreground">
           {allDown
-            ? `No agent can run on ${nodeName}`
-            : `${alerts.length}/${enabledCount} agents unavailable on ${nodeName}`}
+            ? `${nodeName} 上没有能运行的智能体`
+            : `${nodeName} 上有 ${alerts.length}/${enabledCount} 个智能体不可用`}
         </span>
         <span className="hidden truncate text-muted-foreground sm:inline">
           {alerts.map((a) => `${a.profile_id}: ${AGENT_ALERT_LABEL[a.category]}`).join(" · ")}
@@ -45,8 +45,8 @@ export function AgentHealthBanner({ alerts, enabledCount, nodeName }: AgentHealt
             <li key={a.profile_id}>
               <span className="font-mono text-foreground">{a.profile_id}</span> ·{" "}
               {AGENT_ALERT_LABEL[a.category]}
-              {a.fix ? ` · fix: ${a.fix}` : ""}
-              {a.retry_at ? ` · retries ${new Date(a.retry_at * 1000).toLocaleString()}` : ""}
+              {a.fix ? ` · 处理方法：${a.fix}` : ""}
+              {a.retry_at ? ` · 重试时间 ${new Date(a.retry_at * 1000).toLocaleString()}` : ""}
               <span className="block truncate opacity-70">{a.detail}</span>
             </li>
           ))}

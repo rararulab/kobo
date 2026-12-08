@@ -48,7 +48,7 @@ export function Composer({
     try {
       if (mode === "plan") {
         const job = await client.submitIntake({ project_id: projectId, requirement: text.trim() });
-        onSuccess(`Kobo is planning it (request #${job.job_id})`);
+        onSuccess(`Kobo 正在规划（需求 #${job.job_id}）`);
       } else {
         const res = await client.createTicket({
           project_id: projectId,
@@ -58,13 +58,13 @@ export function Composer({
           priority,
           blocked_by: parseTicketIds(deps),
         });
-        onSuccess(`Created ${res.id}`);
+        onSuccess(`已创建 ${res.id}`);
       }
       setText("");
       setDeps("");
       onOpenChange(false);
     } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : "Submission failed");
+      setErrMsg(err instanceof Error ? err.message : "提交失败");
     } finally {
       setSubmitting(false);
     }
@@ -76,9 +76,9 @@ export function Composer({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="top-[14%] w-[min(680px,94vw)] rounded-2xl p-0">
         <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
-          <DialogTitle className="text-body font-semibold">New request</DialogTitle>
+          <DialogTitle className="text-body font-semibold">新需求</DialogTitle>
           <select
-            aria-label="Project"
+            aria-label="项目"
             value={projectId}
             onChange={(e) => setProjectId(e.target.value)}
             className={select}
@@ -90,22 +90,20 @@ export function Composer({
             ))}
           </select>
         </div>
-        <DialogDescription className="sr-only">
-          Describe what Kobo should build or fix.
-        </DialogDescription>
+        <DialogDescription className="sr-only">描述 Kobo 要开发或修复的内容。</DialogDescription>
 
         <div className="flex flex-col gap-3 px-5 py-4">
           <textarea
             // biome-ignore lint/a11y/noAutofocus: the dialog exists to type into this field
             autoFocus
-            aria-label="What should Kobo do?"
+            aria-label="要 Kobo 做什么？"
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void submit();
             }}
             placeholder={
-              "What should Kobo do? The first line is the title.\n\nAdd context, acceptance criteria and links below (Markdown)."
+              "要 Kobo 做什么？第一行是标题。\n\n在下面补充背景、验收标准和链接（支持 Markdown）。"
             }
             rows={8}
             className="w-full resize-y rounded-lg border border-input bg-background px-3 py-2.5 text-body leading-relaxed placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
@@ -115,8 +113,8 @@ export function Composer({
             <div className="flex rounded-lg bg-[var(--seg-track)] p-0.5">
               {(
                 [
-                  ["plan", "Let Kobo plan it"],
-                  ["issue", "One issue"],
+                  ["plan", "让 Kobo 规划"],
+                  ["issue", "单个工单"],
                 ] as const
               ).map(([m, label]) => (
                 <button
@@ -137,38 +135,38 @@ export function Composer({
             {mode === "issue" ? (
               <>
                 <select
-                  aria-label="Kind"
+                  aria-label="类型"
                   value={kind}
                   onChange={(e) => setKind(e.target.value as TicketKind)}
                   className={select}
                 >
-                  <option value="feature">Feature</option>
-                  <option value="bug">Bug</option>
-                  <option value="research">Research</option>
-                  <option value="incident">Incident</option>
+                  <option value="feature">功能</option>
+                  <option value="bug">缺陷</option>
+                  <option value="research">调研</option>
+                  <option value="incident">事故</option>
                 </select>
                 <select
-                  aria-label="Priority"
+                  aria-label="优先级"
                   value={priority}
                   onChange={(e) => setPriority(Number(e.target.value))}
                   className={select}
                 >
-                  <option value={0}>Urgent</option>
-                  <option value={1}>High</option>
-                  <option value={2}>Normal</option>
-                  <option value={3}>Low</option>
+                  <option value={0}>紧急</option>
+                  <option value={1}>高</option>
+                  <option value={2}>普通</option>
+                  <option value={3}>低</option>
                 </select>
                 <Input
-                  aria-label="Depends on"
+                  aria-label="依赖"
                   value={deps}
                   onChange={(e) => setDeps(e.target.value)}
-                  placeholder="After: META-T12"
+                  placeholder="依赖：META-T12"
                   className="h-8 w-36 bg-background text-label"
                 />
               </>
             ) : (
               <span className="text-caption text-muted-foreground">
-                The planner splits it into issues and queues them.
+                Kobo 会把它拆成工单并排队执行。
               </span>
             )}
           </div>
@@ -176,20 +174,20 @@ export function Composer({
         </div>
 
         <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3">
-          <span className="text-caption text-muted-foreground">⌘↵ to submit · Esc to close</span>
+          <span className="text-caption text-muted-foreground">⌘↵ 提交 · Esc 关闭</span>
           <div className="flex gap-2">
             <Button variant="ghost" onClick={() => onOpenChange(false)}>
-              Cancel
+              取消
             </Button>
             <Button onClick={() => void submit()} disabled={submitting || !title}>
-              {submitting ? "Sending…" : mode === "plan" ? "Send to Kobo" : "Create issue"}
+              {submitting ? "发送中…" : mode === "plan" ? "交给 Kobo" : "创建工单"}
             </Button>
           </div>
         </div>
 
         {mode === "plan" && recent.length > 0 ? (
           <ul
-            aria-label="Recent requests"
+            aria-label="最近的需求"
             className="flex flex-col gap-1 border-t border-border px-5 py-3 text-caption text-muted-foreground"
           >
             {recent.map((j) => (

@@ -70,7 +70,7 @@ export function BoardView({
           return (
             <section
               key={col.id}
-              aria-label={`${col.label} column`}
+              aria-label={`${col.label}列`}
               style={{ animationDelay: `${colIdx * 30}ms` }}
               // Empty columns are hidden; phones show one column per screen.
               className={cn(
@@ -91,7 +91,7 @@ export function BoardView({
               <div className="scrollbar-slim flex flex-1 flex-col gap-2 overflow-y-auto">
                 {colTickets.length === 0 ? (
                   <div className="px-2 py-8 text-center text-caption text-faint-foreground">
-                    No issues
+                    暂无工单
                   </div>
                 ) : (
                   colTickets.map((t) => {
@@ -149,7 +149,7 @@ export function BoardView({
                                   className="text-micro"
                                 />
                               ) : (
-                                <span>{STAGE_LABELS[t.stage].split(" ")[0]}</span>
+                                <span>{STAGE_LABELS[t.stage]}</span>
                               )}
                             </span>
                           ) : showSubStage ? (
@@ -176,7 +176,7 @@ export function BoardView({
                           <KindPill kind={t.kind} />
                           {t.verify_retries > 0 ? (
                             <span
-                              title={`${t.verify_retries} verify retries`}
+                              title={`验证重试 ${t.verify_retries} 次`}
                               className="inline-flex items-center gap-1 rounded-full bg-[var(--state-warn-soft)] px-1.5 py-0.5 font-mono text-micro tabular-nums text-[var(--state-warn)]"
                             >
                               <RotateCw className="h-2.5 w-2.5" />
@@ -221,7 +221,7 @@ export function BoardView({
                             )}
                             {runCount > 0 ? (
                               <span className="shrink-0 font-mono text-micro tabular-nums text-faint-foreground">
-                                {runCount} {runCount === 1 ? "run" : "runs"}
+                                {runCount} 次运行
                               </span>
                             ) : null}
                           </div>

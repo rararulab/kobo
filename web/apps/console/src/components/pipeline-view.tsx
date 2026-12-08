@@ -42,10 +42,10 @@ export function PipelineView({
   if (groups.length === 0) {
     return (
       <div className="px-6 py-20 text-center">
-        <h2 className="mb-1.5 text-body font-semibold text-foreground">No matching issues</h2>
+        <h2 className="mb-1.5 text-body font-semibold text-foreground">没有匹配的工单</h2>
         <p className="mx-auto max-w-[46ch] text-caption text-muted-foreground">
-          Press <kbd className="rounded bg-muted px-1.5 py-0.5 font-mono text-micro">C</kbd> to
-          create an issue or decompose a requirement.
+          按 <kbd className="rounded bg-muted px-1.5 py-0.5 font-mono text-micro">C</kbd>{" "}
+          新建工单，或让 Kobo 拆解需求。
         </p>
       </div>
     );
@@ -54,7 +54,7 @@ export function PipelineView({
   return (
     <div className="flex flex-col gap-6">
       {groups.map((g) => (
-        <section key={g.stage} aria-label={`${g.label} issues`}>
+        <section key={g.stage} aria-label={`${g.label}的工单`}>
           <div className="mb-2 flex items-center gap-2 px-1">
             <span className="text-caption font-semibold uppercase tracking-[0.08em] text-muted-foreground">
               {g.label}
@@ -89,7 +89,7 @@ export function PipelineView({
                       {t.next_step ? <span className="truncate">· {t.next_step}</span> : null}
                       {over ? (
                         <span className="shrink-0 text-[var(--state-warn)]">
-                          · {formatUsd(t.spent_cents)} of {formatUsd(t.budget_cents)}
+                          · {formatUsd(t.spent_cents)} / {formatUsd(t.budget_cents)}
                         </span>
                       ) : null}
                     </span>
@@ -136,7 +136,7 @@ export function PipelineView({
                 onClick={() => setExpanded((e) => ({ ...e, [g.stage]: !e[g.stage] }))}
                 className="flex w-full cursor-pointer items-center justify-center gap-1 py-2.5 text-label text-muted-foreground hover:text-foreground"
               >
-                {expanded[g.stage] ? "Show less" : `Show ${g.tickets.length - COLLAPSED_ROWS} more`}
+                {expanded[g.stage] ? "收起" : `再显示 ${g.tickets.length - COLLAPSED_ROWS} 个`}
                 <ChevronDown
                   className={cn(
                     "h-3.5 w-3.5 transition-transform",
