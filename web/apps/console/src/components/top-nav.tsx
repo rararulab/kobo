@@ -93,7 +93,7 @@ export function TopNav(p: TopNavProps) {
           className="hidden h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-label font-medium text-foreground transition-colors duration-150 hover:bg-surface-hover md:inline-flex"
         >
           <Plus className="h-4 w-4" />
-          New issue
+          New request
         </button>
         <button
           type="button"

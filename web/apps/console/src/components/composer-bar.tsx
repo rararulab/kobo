@@ -1,63 +1,68 @@
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
 import type { IntakeJob, KoboClient, Project, TicketKind } from "@kobo/sdk";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
-interface ComposerBarProps {
+interface ComposerProps {
+  open: boolean;
   client: KoboClient;
   projects: Project[];
   intakeJobs: IntakeJob[];
-  onClose: () => void;
+  defaultProject: string;
+  onOpenChange: (open: boolean) => void;
   onSuccess: (message: string) => void;
 }
 
-export function ComposerBar({
+const select = "h-8 rounded-md border border-input bg-background px-2 text-label text-foreground";
+
+/** "New request": say what you want in plain words. By default the planner turns it into issues;
+ *  "One issue" files exactly what you wrote. The first line is the title. */
+export function Composer({
+  open,
   client,
   projects,
   intakeJobs,
-  onClose,
+  defaultProject,
+  onOpenChange,
   onSuccess,
-}: ComposerBarProps) {
-  const [mode, setMode] = useState<"ticket" | "intake">("ticket");
-  const [projectId, setProjectId] = useState(projects[0]?.id ?? "META");
+}: ComposerProps) {
+  const [mode, setMode] = useState<"plan" | "issue">("plan");
+  const [projectId, setProjectId] = useState(defaultProject || projects[0]?.id || "META");
+  const [text, setText] = useState("");
   const [kind, setKind] = useState<TicketKind>("feature");
   const [priority, setPriority] = useState(2);
-  const [title, setTitle] = useState("");
-  const [brief, setBrief] = useState("");
   const [deps, setDeps] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errMsg, setErrMsg] = useState("");
-  const titleRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    titleRef.current?.focus();
-  }, []);
+  const [firstLine = "", ...rest] = text.trim().split("\n");
+  const title = firstLine.trim();
+  const body = rest.join("\n").trim();
 
-  async function handleSubmit() {
-    const trimmed = title.trim();
-    if (!trimmed) return;
+  async function submit() {
+    if (!title || submitting) return;
     setSubmitting(true);
     setErrMsg("");
     try {
-      if (mode === "intake") {
-        const requirement = brief.trim() ? `${trimmed}\n\n${brief.trim()}` : trimmed;
-        const job = await client.submitIntake({ project_id: projectId, requirement });
-        onSuccess(`Planner job #${job.job_id} queued; it runs as soon as an agent is free`);
+      if (mode === "plan") {
+        const job = await client.submitIntake({ project_id: projectId, requirement: text.trim() });
+        onSuccess(`Kobo is planning it (request #${job.job_id})`);
       } else {
         const res = await client.createTicket({
           project_id: projectId,
-          title: trimmed,
-          brief: brief.trim() || trimmed,
+          title,
+          brief: body || title,
           kind,
           priority,
           blocked_by: parseTicketIds(deps),
         });
         onSuccess(`Created ${res.id}`);
       }
-      setTitle("");
-      setBrief("");
+      setText("");
       setDeps("");
-      onClose();
+      onOpenChange(false);
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : "Submission failed");
     } finally {
@@ -65,119 +70,141 @@ export function ComposerBar({
     }
   }
 
+  const recent = intakeJobs.filter((j) => j.project_id === projectId).slice(0, 3);
+
   return (
-    <section
-      aria-label="Create ticket or ask planner"
-      className="flex flex-col gap-2 border-b border-border bg-card px-4 py-2.5"
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <select
-          aria-label="Submission mode"
-          value={mode}
-          onChange={(e) => setMode(e.target.value as "ticket" | "intake")}
-          className="h-7 rounded-md border border-input bg-background px-2 text-xs"
-        >
-          <option value="ticket">Create Ticket</option>
-          <option value="intake">Ask Planner (AI Decompose)</option>
-        </select>
-
-        <select
-          aria-label="Project"
-          value={projectId}
-          onChange={(e) => setProjectId(e.target.value)}
-          className="h-7 rounded-md border border-input bg-background px-2 text-xs"
-        >
-          {projects.length === 0 ? (
-            <option value="META">META</option>
-          ) : (
-            projects.map((p) => (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="top-[14%] w-[min(680px,94vw)] rounded-2xl p-0">
+        <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
+          <DialogTitle className="text-body font-semibold">New request</DialogTitle>
+          <select
+            aria-label="Project"
+            value={projectId}
+            onChange={(e) => setProjectId(e.target.value)}
+            className={select}
+          >
+            {projects.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.id} — {p.name}
+                {p.name}
               </option>
-            ))
-          )}
-        </select>
+            ))}
+          </select>
+        </div>
+        <DialogDescription className="sr-only">
+          Describe what Kobo should build or fix.
+        </DialogDescription>
 
-        {mode === "ticket" ? (
-          <>
-            <select
-              aria-label="Ticket kind"
-              value={kind}
-              onChange={(e) => setKind(e.target.value as TicketKind)}
-              className="h-7 rounded-md border border-input bg-background px-2 text-xs"
-            >
-              <option value="feature">feature</option>
-              <option value="bug">bug</option>
-              <option value="research">research</option>
-              <option value="incident">incident</option>
-            </select>
-            <select
-              aria-label="Priority"
-              value={priority}
-              onChange={(e) => setPriority(Number(e.target.value))}
-              className="h-7 rounded-md border border-input bg-background px-2 text-xs"
-            >
-              <option value={0}>P0 Urgent</option>
-              <option value={1}>P1 High</option>
-              <option value={2}>P2 Normal</option>
-              <option value={3}>P3 Low</option>
-            </select>
-          </>
+        <div className="flex flex-col gap-3 px-5 py-4">
+          <textarea
+            // biome-ignore lint/a11y/noAutofocus: the dialog exists to type into this field
+            autoFocus
+            aria-label="What should Kobo do?"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void submit();
+            }}
+            placeholder={
+              "What should Kobo do? The first line is the title.\n\nAdd context, acceptance criteria and links below (Markdown)."
+            }
+            rows={8}
+            className="w-full resize-y rounded-lg border border-input bg-background px-3 py-2.5 text-body leading-relaxed placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+          />
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex rounded-lg bg-[var(--seg-track)] p-0.5">
+              {(
+                [
+                  ["plan", "Let Kobo plan it"],
+                  ["issue", "One issue"],
+                ] as const
+              ).map(([m, label]) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setMode(m)}
+                  className={cn(
+                    "rounded-md px-3 py-1 text-label",
+                    mode === m
+                      ? "bg-surface text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {mode === "issue" ? (
+              <>
+                <select
+                  aria-label="Kind"
+                  value={kind}
+                  onChange={(e) => setKind(e.target.value as TicketKind)}
+                  className={select}
+                >
+                  <option value="feature">Feature</option>
+                  <option value="bug">Bug</option>
+                  <option value="research">Research</option>
+                  <option value="incident">Incident</option>
+                </select>
+                <select
+                  aria-label="Priority"
+                  value={priority}
+                  onChange={(e) => setPriority(Number(e.target.value))}
+                  className={select}
+                >
+                  <option value={0}>Urgent</option>
+                  <option value={1}>High</option>
+                  <option value={2}>Normal</option>
+                  <option value={3}>Low</option>
+                </select>
+                <Input
+                  aria-label="Depends on"
+                  value={deps}
+                  onChange={(e) => setDeps(e.target.value)}
+                  placeholder="After: META-T12"
+                  className="h-8 w-36 bg-background text-label"
+                />
+              </>
+            ) : (
+              <span className="text-caption text-muted-foreground">
+                The planner splits it into issues and queues them.
+              </span>
+            )}
+          </div>
+          {errMsg ? <p className="text-label text-[var(--state-danger)]">{errMsg}</p> : null}
+        </div>
+
+        <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3">
+          <span className="text-caption text-muted-foreground">⌘↵ to submit · Esc to close</span>
+          <div className="flex gap-2">
+            <Button variant="ghost" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button onClick={() => void submit()} disabled={submitting || !title}>
+              {submitting ? "Sending…" : mode === "plan" ? "Send to Kobo" : "Create issue"}
+            </Button>
+          </div>
+        </div>
+
+        {mode === "plan" && recent.length > 0 ? (
+          <ul
+            aria-label="Recent requests"
+            className="flex flex-col gap-1 border-t border-border px-5 py-3 text-caption text-muted-foreground"
+          >
+            {recent.map((j) => (
+              <li key={j.id} className="flex gap-2 truncate">
+                <span className="shrink-0 font-mono">{j.status}</span>
+                <span className="truncate">
+                  {j.requirement.split("\n")[0]}
+                  {j.result ? ` → ${j.result}` : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
         ) : null}
-      </div>
-
-      <textarea
-        aria-label="Details"
-        value={brief}
-        onChange={(e) => setBrief(e.target.value)}
-        placeholder="Details, acceptance criteria, links (optional, Markdown)"
-        rows={3}
-        className="w-full resize-y rounded-md border border-input bg-background px-2 py-1.5 text-xs"
-      />
-      {mode === "ticket" ? (
-        <Input
-          aria-label="Depends on"
-          value={deps}
-          onChange={(e) => setDeps(e.target.value)}
-          placeholder="Depends on (optional): META-T12, META-T13"
-          className="h-7 bg-background text-xs"
-        />
-      ) : null}
-
-      <div className="flex items-center gap-2">
-        <Input
-          ref={titleRef}
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void handleSubmit();
-            if (e.key === "Escape") onClose();
-          }}
-          placeholder="Ticket title, or the requirement for the planner…"
-          className="flex-1 bg-background"
-        />
-        <Button onClick={() => void handleSubmit()} disabled={submitting || !title.trim()}>
-          {submitting ? "Submitting…" : mode === "intake" ? "Ask Kobo" : "Create ticket"}
-        </Button>
-        <Button variant="ghost" onClick={onClose}>
-          Cancel
-        </Button>
-      </div>
-      {errMsg ? <p className="text-xs text-[var(--state-danger)]">{errMsg}</p> : null}
-      {mode === "intake" && intakeJobs.length > 0 ? (
-        <ul
-          aria-label="Recent planner requests"
-          className="flex flex-col gap-0.5 text-xs text-muted-foreground"
-        >
-          {intakeJobs.slice(0, 3).map((j) => (
-            <li key={j.id} className="truncate">
-              #{j.id} <span className="font-mono">{j.status}</span>
-              {j.result ? ` → ${j.result}` : ""} · {j.requirement.split("\n")[0]}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </section>
+      </DialogContent>
+    </Dialog>
   );
 }
 
