@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/rararulab/kobo/compare/v0.15.0...v0.16.0) (2026-12-08)
+
+
+### Features
+
+* postgres tests in ci, gateway simulation, metrics, retention ([#113](https://github.com/rararulab/kobo/issues/113)) ([3386b81](https://github.com/rararulab/kobo/commit/3386b8196df47e4baf5e185a94ca3f22e3d0c37a))
+
 ## [0.15.0](https://github.com/rararulab/kobo/compare/v0.14.1...v0.15.0) (2026-12-08)
 
 
