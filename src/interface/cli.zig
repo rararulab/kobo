@@ -554,7 +554,7 @@ const step_value_flags = [_][]const u8{ "--project", "--max-steps", "--concurren
 fn parseStepHooks(ctx: *const Context, flags: args_mod.ArgView, default_sandbox_auto: bool) driver.StepHooks {
     var backend: sandbox_mod.SandboxBackend = if (default_sandbox_auto) .auto else .none;
     if (flags.has("--worktree")) backend = .none;
-    if (flags.str("--sandbox")) |sb| backend = sandbox_mod.backendFromString(sb) orelse backend;
+    if (flags.str("--sandbox") orelse ctx.getEnv("KOBO_SANDBOX")) |sb| backend = sandbox_mod.backendFromString(sb) orelse backend;
     return .{
         .implement_cmd = flags.str("--impl-cmd"),
         .verify_cmd = flags.str("--verify-cmd"),
@@ -563,12 +563,12 @@ fn parseStepHooks(ctx: *const Context, flags: args_mod.ArgView, default_sandbox_
         .research_poc_cmd = flags.str("--research-cmd"),
         .release_cmd = flags.str("--release-cmd"),
         .use_worktree = flags.has("--worktree"),
-        .sandbox_policy = .{
+        .sandbox_policy = (sandbox_mod.SandboxPolicy{
             .backend = backend,
             .ssh_host = flags.strOr("--ssh-host", ""),
             .ssh_remote_dir = flags.strOr("--ssh-dir", "~/code/rararulab/kobo"),
             .home_dir = ctx.getEnv("HOME") orelse "/tmp",
-        },
+        }).withK8sEnv(ctx.env),
     };
 }
 

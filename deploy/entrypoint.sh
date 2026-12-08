@@ -30,6 +30,11 @@ if kobo --state-dir "$STATE" db stats 2>/dev/null | grep -q 'projects=0'; then
     --budget "${KOBO_PROJECT_BUDGET_CENTS:-30000}" || true # a racing container may have registered it first
 fi
 
+# KOBO_SANDBOX=k8s runs every agent/verify step in its own pod, on this container's own image.
+if [ -n "${KUBERNETES_SERVICE_HOST:-}" ] && [ -n "${KOBO_IMAGE_SHA:-}" ]; then
+  export KOBO_SANDBOX_IMAGE="${KOBO_SANDBOX_IMAGE:-ghcr.io/rararulab/kobo:$KOBO_IMAGE_SHA}"
+fi
+
 role="${1:-worker}"
 case "$role" in
   api)
@@ -40,7 +45,12 @@ case "$role" in
       git pull --ff-only -q origin main || echo "[kobo] git pull failed; continuing on local HEAD"
       kobo --state-dir "$STATE" loop --once --ci-sync --issue-sync --audit --concurrency "${KOBO_CONCURRENCY:-2}" || true
       # In k8s the coordinator also rolls the deployment forward to newer green images.
-      if [ -n "${KUBERNETES_SERVICE_HOST:-}" ]; then kobo-rollout || true; fi
+      if [ -n "${KUBERNETES_SERVICE_HOST:-}" ]; then
+        kobo-rollout || true
+        # Sandbox pods outlive their run only if a worker died mid-run (or hit activeDeadline).
+        kubectl delete pod -l app.kubernetes.io/component=sandbox \
+          --field-selector=status.phase!=Running,status.phase!=Pending --ignore-not-found >/dev/null 2>&1 || true
+      fi
       if [ -n "${KOBO_TELEMETRY_URL:-}" ]; then
         kobo --state-dir "$STATE" telemetry push --node "${KOBO_NODE_NAME:-cloud}" || true
       fi

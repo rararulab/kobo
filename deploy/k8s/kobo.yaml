@@ -24,7 +24,8 @@ metadata:
 imagePullSecrets:
   - name: ghcr
 ---
-# The coordinator rolls Kobo's own deployments forward (deploy/k8s/rollout.sh), nothing else.
+# The coordinator rolls Kobo's own deployments forward (deploy/k8s/rollout.sh); workers start
+# one sandbox pod per run (KOBO_SANDBOX=k8s) and attach to it; the coordinator GCs stray ones.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -35,6 +36,12 @@ rules:
     resources: [deployments]
     resourceNames: [kobo-api, kobo-coordinator, kobo-worker]
     verbs: [get, patch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list, watch, delete]
+  - apiGroups: [""]
+    resources: [pods/attach, pods/log]
+    verbs: [create, get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -122,9 +129,12 @@ spec:
           envFrom: [{ secretRef: { name: kobo-env } }]
           env:
             - { name: KOBO_INTERVAL, value: "120" }
+            - { name: KOBO_SANDBOX, value: k8s }
             - { name: KOBO_DATABASE_URL, valueFrom: { secretKeyRef: { name: kobo-pg-app, key: uri } } } # CNPG (postgres.yaml)
           resources: { requests: { cpu: 200m, memory: 512Mi }, limits: { memory: 4Gi } }
-          volumeMounts: [{ name: work, mountPath: /work }]
+          volumeMounts:
+            - { name: work, mountPath: /work }
+            - { name: work, mountPath: /home/kobo, subPath: agent-home } # agent CLI logins, shared with sandbox pods
       volumes: [{ name: work, persistentVolumeClaim: { claimName: kobo-work } }]
 ---
 apiVersion: apps/v1
@@ -149,7 +159,10 @@ spec:
           envFrom: [{ secretRef: { name: kobo-env } }]
           env:
             - { name: KOBO_INTERVAL, value: "60" }
+            - { name: KOBO_SANDBOX, value: k8s }
             - { name: KOBO_DATABASE_URL, valueFrom: { secretKeyRef: { name: kobo-pg-app, key: uri } } } # CNPG (postgres.yaml)
           resources: { requests: { cpu: 500m, memory: 1Gi }, limits: { memory: 6Gi } }
-          volumeMounts: [{ name: work, mountPath: /work }]
+          volumeMounts:
+            - { name: work, mountPath: /work }
+            - { name: work, mountPath: /home/kobo, subPath: agent-home }
       volumes: [{ name: work, persistentVolumeClaim: { claimName: kobo-work } }]
