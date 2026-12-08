@@ -10,3 +10,4 @@ web/apps/console/dist/
 web/**/.wrangler/
 artifacts/
 deploy/kobo.env
+.playwright-mcp

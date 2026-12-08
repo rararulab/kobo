@@ -111,7 +111,8 @@ fn propose(gpa: Allocator, io: Io, dir: []const u8, branch: []const u8, title: [
     }
     if (!run(gpa, io, dir, &.{ "git", "add", "-A" })) return error.GitAddFailed;
     if (run(gpa, io, dir, &.{ "git", "diff", "--cached", "--quiet" })) return false;
-    if (!run(gpa, io, dir, &.{ "git", "commit", "-q", "-m", title })) return error.GitCommitFailed;
+    // Same identity as ticket commits (worktree.zig): containers have no global git config.
+    if (!run(gpa, io, dir, &.{ "git", "-c", "user.name=Meta-Factory Agent", "-c", "user.email=agent@meta-factory.local", "commit", "-q", "-m", title })) return error.GitCommitFailed;
     if (!run(gpa, io, dir, &.{ "git", "push", "-q", "-f", "-u", "origin", branch })) return error.GitPushFailed;
     _ = run(gpa, io, dir, &.{ "gh", "pr", "create", "--head", branch, "--title", title, "--body", "Opened by `kobo project adopt`; merging it is the review gate." });
     return true;
