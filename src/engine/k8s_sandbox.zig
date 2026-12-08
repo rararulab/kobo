@@ -20,8 +20,9 @@ pub const PodSpec = struct {
     pvc_root: []const u8,
     /// Absolute path of the ticket workspace in the worker; must be under `pvc_root`.
     workspace: []const u8,
-    /// Volume subPath mounted as the agent's $HOME (CLI logins, caches).
-    home_sub_path: []const u8 = "agent-home",
+    /// Volume subPath mounted as the agent's $HOME (CLI logins, caches): `profileHomeSubPath` for
+    /// an agent whose own home exists, else the shared one.
+    home_sub_path: []const u8 = shared_home_sub_path,
     home: []const u8 = "/home/kobo",
     argv: []const []const u8,
     env: []const EnvVar = &.{},
@@ -31,6 +32,25 @@ pub const PodSpec = struct {
 };
 
 pub const EnvVar = struct { name: []const u8, value: []const u8 };
+
+/// The home every sandbox pod mounted before per-profile homes: all agent logins together.
+pub const shared_home_sub_path = "agent-home";
+const profile_homes_dir = "agent-homes";
+const max_profile_id_len = 64;
+pub const max_home_sub_path_len = profile_homes_dir.len + 1 + max_profile_id_len;
+
+/// "agent-homes/<profile id>": one agent's own home. A sibling of the shared home, not inside
+/// it, so a pod mounting the shared home does not see the per-profile logins. Null for an empty
+/// or path-unsafe id (the caller falls back to the shared home).
+pub fn profileHomeSubPath(buf: *[max_home_sub_path_len]u8, profile_id: []const u8) ?[]const u8 {
+    if (profile_id.len == 0 or profile_id.len > max_profile_id_len or profile_id[0] == '.') return null;
+    for (profile_id) |ch| {
+        if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.')) return null;
+    }
+    const out = std.fmt.bufPrint(buf, profile_homes_dir ++ "/{s}", .{profile_id}) catch unreachable;
+    limits.assert(out.len <= max_home_sub_path_len);
+    return out;
+}
 
 /// DNS-1123 pod name: "sbx-<ticket>-<hash of run id and nonce>", at most 63 chars. The caller's
 /// random `nonce` keeps a retried run id from colliding with a pod that is still terminating.
@@ -139,4 +159,25 @@ test "sandbox pod: only the ticket workspace and agent home, hardened, exit code
     try std.testing.expectError(error.WorkspaceOutsideVolume, overridesJsonAlloc(gpa, .{ .name = name, .namespace = "kobo", .image = "i", .pvc = "p", .pvc_root = "/work", .workspace = "/etc/passwd", .argv = &.{"true"} }));
     try std.testing.expect(workspaceSubPath("/work", "/work/../etc") == null);
     try std.testing.expect(workspaceSubPath("/work", "/workspace/x") == null);
+}
+
+test "sandbox pod: per-profile home is a safe sibling of the shared one" {
+    const gpa = std.testing.allocator;
+    var buf: [max_home_sub_path_len]u8 = undefined;
+    try std.testing.expectEqualStrings("agent-homes/claude-a", profileHomeSubPath(&buf, "claude-a").?);
+    try std.testing.expect(profileHomeSubPath(&buf, "") == null);
+    try std.testing.expect(profileHomeSubPath(&buf, "..") == null);
+    try std.testing.expect(profileHomeSubPath(&buf, "a/../../x") == null);
+    try std.testing.expect(profileHomeSubPath(&buf, "x" ** (max_profile_id_len + 1)) == null);
+
+    const base: PodSpec = .{ .name = "sbx-t", .namespace = "kobo", .image = "i", .pvc = "p", .pvc_root = "/work", .workspace = "/work/repo/ws", .argv = &.{"true"} };
+    var spec = base;
+    spec.home_sub_path = profileHomeSubPath(&buf, "codex-b").?;
+    const j = try overridesJsonAlloc(gpa, spec);
+    defer gpa.free(j);
+    try std.testing.expect(std.mem.indexOf(u8, j, "\"subPath\":\"agent-homes/codex-b\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, j, "\"subPath\":\"agent-home\"") == null);
+    const shared = try overridesJsonAlloc(gpa, base);
+    defer gpa.free(shared);
+    try std.testing.expect(std.mem.indexOf(u8, shared, "\"subPath\":\"agent-home\"") != null);
 }

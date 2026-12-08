@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const k8s_sandbox = @import("../engine/k8s_sandbox.zig");
+const workspace_refresh = @import("../engine/workspace_refresh.zig");
 const runner = @import("runner.zig");
 const RunLog = @import("run_log.zig").RunLog;
 const model = @import("../core/model.zig");
@@ -41,6 +42,9 @@ pub const SandboxPolicy = struct {
     hidden_read_paths: []const []const u8 = &.{},
     /// Explicit caller-injected home directory (avoids libc `getenv` for static zero-libc Linux builds).
     home_dir: []const u8 = "/tmp",
+    /// The agent profile this run is for ("" for verify/holdout runs). k8s mounts that profile's own
+    /// home (`agent-homes/<id>`) when the volume has one, so a pod sees only its own agent login.
+    agent_profile: []const u8 = "",
 
     /// k8s sandbox settings from KOBO_NAMESPACE / KOBO_SANDBOX_{IMAGE,PVC,PVC_ROOT,RUNTIME_CLASS}.
     pub fn withK8sEnv(self: SandboxPolicy, env: ?*const std.process.Environ.Map) SandboxPolicy {
@@ -61,6 +65,8 @@ pub const SandboxHandle = struct {
     workspace_dir: []u8,
     effective_backend: SandboxBackend,
     isolated_clone: bool,
+    /// The workspace existed before this provision (a retry or a later step), so it may be stale.
+    reused: bool = false,
 
     pub fn deinit(self: *SandboxHandle, gpa: Allocator) void {
         gpa.free(self.ticket_id);
@@ -146,7 +152,7 @@ pub fn provision(
     const effective = resolveBackendForPolicy(gpa, io, policy);
 
     if (Io.Dir.cwd().access(io, workspace_dir, .{})) |_| {
-        return .{ .ticket_id = try gpa.dupe(u8, ticket_id), .root_dir = root_dir, .workspace_dir = workspace_dir, .effective_backend = effective, .isolated_clone = true };
+        return .{ .ticket_id = try gpa.dupe(u8, ticket_id), .root_dir = root_dir, .workspace_dir = workspace_dir, .effective_backend = effective, .isolated_clone = true, .reused = true };
     } else |_| {}
 
     try Io.Dir.cwd().createDirPath(io, root_dir);
@@ -257,6 +263,7 @@ fn execK8s(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
     defer gpa.free(env);
     for (req.extra_env, env) |kv, *e| e.* = .{ .name = kv.key, .value = kv.value };
     var name_buf: [63]u8 = undefined;
+    var home_buf: [k8s_sandbox.max_home_sub_path_len]u8 = undefined;
     var nonce: u64 = undefined;
     io.random(std.mem.asBytes(&nonce));
     const spec: k8s_sandbox.PodSpec = .{
@@ -270,12 +277,23 @@ fn execK8s(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
         .argv = req.argv,
         .env = env,
         .cpu = p.cpu_limit,
+        .home_sub_path = agentHomeSubPath(io, &home_buf, p),
     };
     const overrides = try k8s_sandbox.overridesJsonAlloc(gpa, spec);
     defer gpa.free(overrides);
     const argv = try k8s_sandbox.kubectlArgvAlloc(gpa, spec, overrides);
     defer gpa.free(argv);
     return runner.runArgv(gpa, io, argv, req.handle.workspace_dir, req.log, req.run_id, req.summary_cmd, &.{});
+}
+
+/// The profile's own home when `<pvc_root>/agent-homes/<id>` exists on the volume (the worker
+/// mounts the whole volume at pvc_root), else the shared `agent-home` every pod used before.
+fn agentHomeSubPath(io: Io, buf: *[k8s_sandbox.max_home_sub_path_len]u8, p: SandboxPolicy) []const u8 {
+    const sub = k8s_sandbox.profileHomeSubPath(buf, p.agent_profile) orelse return k8s_sandbox.shared_home_sub_path;
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ std.mem.trimEnd(u8, p.k8s_pvc_root, "/"), sub }) catch return k8s_sandbox.shared_home_sub_path;
+    Io.Dir.cwd().access(io, path, .{}) catch return k8s_sandbox.shared_home_sub_path;
+    return sub;
 }
 
 fn execSsh(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
@@ -317,6 +335,43 @@ pub fn fetchVerifiedCommitToHost(gpa: Allocator, io: Io, host_repo_path: []const
     defer gpa.free(res.stdout);
     defer gpa.free(res.stderr);
     return runner.gitHeadSha(gpa, io, handle.workspace_dir);
+}
+
+/// Before an implement retry: moves the host repo's current branch (the default branch, which
+/// the coordinator keeps pulled) into the reused workspace as `origin/<branch>`, then rebases
+/// inside the sandbox, since a rebase runs the workspace's model-written git config, hooks and
+/// filters. The worker only pushes a ref, with the workspace's hooks off. Returns the implementer
+/// note on a conflict (the rebase is aborted; caller frees), else null.
+pub fn refreshWorkspace(gpa: Allocator, io: Io, host_repo_path: []const u8, handle: *const SandboxHandle, policy: SandboxPolicy, log: *RunLog, run_id: []const u8) !?[]u8 {
+    if (!workspace_refresh.shouldRefresh(handle.reused, handle.isolated_clone)) return null;
+    const head = std.process.run(gpa, io, .{ .argv = &.{ "git", "symbolic-ref", "--short", "HEAD" }, .cwd = .{ .path = host_repo_path } }) catch return null;
+    defer gpa.free(head.stdout);
+    defer gpa.free(head.stderr);
+    const branch = std.mem.trim(u8, head.stdout, " \r\n\t");
+    if (!exitedOk(head.term) or !workspace_refresh.isSafeBranch(branch)) return null;
+
+    const refspec = try std.fmt.allocPrint(gpa, "+refs/heads/{s}:refs/remotes/origin/{s}", .{ branch, branch });
+    defer gpa.free(refspec);
+    const push = std.process.run(gpa, io, .{
+        .argv = &.{ "git", "push", "--quiet", "--no-verify", "--receive-pack=git -c core.hooksPath=/dev/null receive-pack", handle.workspace_dir, refspec },
+        .cwd = .{ .path = host_repo_path },
+    }) catch return null;
+    defer gpa.free(push.stdout);
+    defer gpa.free(push.stderr);
+    if (!exitedOk(push.term)) return null;
+
+    const script = try workspace_refresh.rebaseScriptAlloc(gpa, branch);
+    defer gpa.free(script);
+    var out = try execInSandbox(gpa, io, handle, policy, &.{ "/bin/sh", "-c", script }, log, run_id, "refresh workspace onto the default branch", &.{});
+    defer out.deinit(gpa);
+    return workspace_refresh.conflictNoteAlloc(gpa, branch, out.exit_code, out.stdout);
+}
+
+fn exitedOk(term: std.process.Child.Term) bool {
+    return switch (term) {
+        .exited => |c| c == 0,
+        else => false,
+    };
 }
 
 pub fn buildMacosSeatbeltProfile(gpa: Allocator, sandbox_root: []const u8, allow_network: bool, hidden_read_paths: []const []const u8, home_dir: []const u8) ![]u8 {
@@ -391,6 +446,52 @@ test "sandbox driver isolates workspace" {
         defer blocked.deinit(gpa);
         try std.testing.expect(!blocked.passed);
     }
+}
+
+fn testSh(gpa: Allocator, io: Io, dir: []const u8, cmd: []const u8) !void {
+    const res = try std.process.run(gpa, io, .{ .argv = &.{ "/bin/sh", "-c", cmd }, .cwd = .{ .path = dir } });
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    try std.testing.expect(exitedOk(res.term));
+}
+
+test "sandbox refresh rebases a reused workspace onto the latest main and reports conflicts" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const base = ".factory/test-sandbox-refresh";
+    const host = base ++ "/host";
+    const state_dir = base ++ "/state";
+    const ws = state_dir ++ "/sandboxes/R-T1/workspace";
+    const git_c = "git -c user.name=T -c user.email=t@t ";
+    Io.Dir.cwd().deleteTree(io, base) catch {};
+    defer Io.Dir.cwd().deleteTree(io, base) catch {};
+    try Io.Dir.cwd().createDirPath(io, host);
+    try testSh(gpa, io, host, "git init -q -b main && echo 1 > a.txt && echo x > b.txt && git add . && " ++ git_c ++ "commit -qm init");
+
+    var store = try @import("store.zig").Store.init(gpa, io, state_dir);
+    defer store.deinit();
+    const policy: SandboxPolicy = .{ .backend = .none };
+    var fresh = try provision(gpa, io, host, state_dir, "R-T1", policy);
+    defer fresh.deinit(gpa);
+    try std.testing.expect(!fresh.reused);
+    try std.testing.expect((try refreshWorkspace(gpa, io, host, &fresh, policy, store.runs, "rf-0")) == null);
+
+    // A first attempt commits in the workspace while main moves on elsewhere: a clean rebase.
+    try testSh(gpa, io, ws, "echo ws > a.txt && git add . && " ++ git_c ++ "commit -qm attempt1");
+    try testSh(gpa, io, host, "echo y > b.txt && " ++ git_c ++ "commit -qam main2");
+    var retry = try provision(gpa, io, host, state_dir, "R-T1", policy);
+    defer retry.deinit(gpa);
+    try std.testing.expect(retry.reused);
+    try std.testing.expect((try refreshWorkspace(gpa, io, host, &retry, policy, store.runs, "rf-1")) == null);
+    try testSh(gpa, io, ws, "grep -qx y b.txt && grep -qx ws a.txt");
+
+    // Main now touches the same file as uncommitted workspace edits: aborted, files named.
+    try testSh(gpa, io, host, "echo host > a.txt && " ++ git_c ++ "commit -qam main3");
+    try testSh(gpa, io, ws, "echo ws2 > a.txt");
+    const note = (try refreshWorkspace(gpa, io, host, &retry, policy, store.runs, "rf-2")).?;
+    defer gpa.free(note);
+    try std.testing.expect(std.mem.startsWith(u8, note, "Rebase onto origin/main conflicted in files: a.txt."));
+    try testSh(gpa, io, ws, "test ! -d .git/rebase-merge && test ! -d .git/rebase-apply && grep -qx ws2 a.txt");
 }
 
 test "sandbox GC prunes terminal tickets and only the build cache of ones awaiting a human" {

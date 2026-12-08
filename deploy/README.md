@@ -78,3 +78,28 @@ non-root with all capabilities dropped, RuntimeDefault seccomp, CPU/memory limit
 deadline. `KOBO_SANDBOX_RUNTIME_CLASS` adds gVisor/Kata on nodes that have it. OrbStack's
 docker runtime does not, so local-rara uses runc. Agent CLI logins live in `agent-home`: log in
 once with `kubectl -n kobo exec -it deploy/kobo-worker -- claude` (or `codex login`).
+
+Holdout scripts (the repo holdout, the planner-written external holdouts and the Red-Green base
+replay) run in sandbox pods too, passed inline as `sh -c`, never in the worker container that
+holds `GH_TOKEN`, `KOBO_DATABASE_URL` and `FACTORY_API_TOKEN`.
+
+**Per-profile agent homes.** By default every agent pod mounts the shared `agent-home`, which
+holds every agent account's login. A pod for agent profile `<id>` mounts `agent-homes/<id>`
+instead when that directory exists on the volume (the worker checks `/work/agent-homes/<id>`
+before each run). It is a sibling of `agent-home`, not inside it, so pods still on the shared home
+do not see it. No flag is needed: a profile without its own directory keeps the shared home.
+The pod still mounts it at `/home/kobo`, so a profile's `account_dir` must exist at the same
+path inside its own home. To move one profile over, copy only its own account:
+
+```sh
+kubectl -n kobo exec -it deploy/kobo-worker -- sh -c '
+  id=claude-a; acct=.kobo/accounts/claude-a   # the profile id and its account_dir under /home/kobo
+  mkdir -p /work/agent-homes/$id/$(dirname $acct)
+  cp -a /home/kobo/$acct /work/agent-homes/$id/$acct
+'
+```
+
+A profile with no `account_dir` uses the CLI's default login: log in fresh with
+`HOME=/work/agent-homes/<id> claude` (or `codex login`). Once every profile has its
+own directory, remove the logins from the shared `agent-home`: verify and holdout pods still
+mount it, and should find only caches there.

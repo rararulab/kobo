@@ -368,8 +368,10 @@ pub const Gateway = struct {
         const env_buf = [_]runner.EnvKV{.{ .key = adapter.account_env_key, .value = prof.account_dir }};
         const envs: []const runner.EnvKV = if (prof.account_dir.len > 0 and adapter.account_env_key.len > 0) &env_buf else &.{};
 
+        var prof_policy = sb_policy;
+        prof_policy.agent_profile = prof.id;
         var outcome = if (sb_handle) |h|
-            try sandbox_mod.execInSandbox(self.gpa, self.io, h, sb_policy, argv.items, log, run_id, prompt, envs)
+            try sandbox_mod.execInSandbox(self.gpa, self.io, h, prof_policy, argv.items, log, run_id, prompt, envs)
         else
             try runner.runArgv(self.gpa, self.io, argv.items, cwd, log, run_id, prompt, envs);
         if (adapter.cost_envelope) try unwrapCostEnvelope(self.gpa, &outcome);

@@ -9,6 +9,7 @@ const review_mod = @import("../engine/review.zig");
 const planner_mod = @import("../engine/planner.zig");
 const ops_mod = @import("../engine/ops.zig");
 const gh_engine = @import("../engine/github.zig");
+const workspace_refresh = @import("../engine/workspace_refresh.zig");
 const store_mod = @import("store.zig");
 const runner = @import("runner.zig");
 const worktree_mod = @import("worktree.zig");
@@ -200,12 +201,14 @@ fn writeFindings(store: *store_mod.Store, workspace: []const u8, req: research_m
     return research_mod.recordResearchOutcome(&store.ledger, req, verdict.resolved, rendered.decision, adr_path);
 }
 
-fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const u8, state_dir: []const u8, tid: []const u8, title: []const u8, prompt: []const u8, seq: u64, hooks: StepHooks) !blueprint.TickResult {
+fn execImplementStep(store: *store_mod.Store, pid: []const u8, repo_path: []const u8, state_dir: []const u8, tid: []const u8, title: []const u8, prompt: []const u8, seq: u64, hooks: StepHooks) !blueprint.TickResult {
     const run_id = try std.fmt.allocPrint(store.gpa, "impl-{s}-{d}", .{ tid, seq });
     defer store.gpa.free(run_id);
 
     var outcome: runner.RunOutcome = undefined;
     var sha: []u8 = undefined;
+    var refresh_note: ?[]u8 = null;
+    defer if (refresh_note) |n| store.gpa.free(n);
     {
         const unlock = ScopedUnlock.enter(hooks.ledger_mutex, store.io);
         defer unlock.exit();
@@ -217,12 +220,18 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
 
         var env = try ExecEnv.prepare(store.gpa, store.io, store.runs, repo_path, state_dir, tid, impl_hooks);
         defer env.deinit(store.gpa);
-        outcome = try dispatchOrShell(store.gpa, store.io, &store.state, &env, impl_hooks, impl_hooks.implement_cmd, "implement", prompt, state_dir, run_id);
+        const refresh_id = try std.fmt.allocPrint(store.gpa, "refresh-{s}-{d}", .{ tid, seq });
+        defer store.gpa.free(refresh_id);
+        if (env.sandbox) |*sb| refresh_note = try sandbox_mod.refreshWorkspace(store.gpa, store.io, repo_path, sb, impl_hooks.sandbox_policy, store.runs, refresh_id);
+        const impl_prompt = if (refresh_note) |n| try workspace_refresh.promptWithNoteAlloc(store.gpa, prompt, n) else prompt;
+        defer if (refresh_note != null) store.gpa.free(impl_prompt);
+        outcome = try dispatchOrShell(store.gpa, store.io, &store.state, &env, impl_hooks, impl_hooks.implement_cmd, "implement", impl_prompt, state_dir, run_id);
         errdefer outcome.deinit(store.gpa);
         sha = try resolveCandidateSha(store.gpa, store.io, &env, repo_path, tid, title, impl_hooks);
     }
     defer outcome.deinit(store.gpa);
     defer store.gpa.free(sha);
+    if (refresh_note) |n| try store.ledger.appendEvent("sandbox.rebase_conflict", "sandbox", pid, tid, n);
 
     const was_over = blk: {
         const t = store.ledger.findTicket(tid) orelse break :blk false;
@@ -350,9 +359,10 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
         const repo_out = try env.runShell(store.gpa, store.io, hooks, holdout_cmd, run_id);
         if (!repo_out.passed) break :blk .{ .repo = repo_out, .ext = null, .rg = null };
 
-        const ext = try holdout_io.runExternalHoldouts(store.gpa, store.io, env.log, holdouts, state_dir, pid, tid, env.cwd, run_id);
+        const sr: holdout_io.ScriptRunner = .{ .sandbox = if (env.sandbox) |*s| s else null, .policy = hooks.sandbox_policy };
+        const ext = try holdout_io.runExternalHoldouts(store.gpa, store.io, env.log, holdouts, sr, pid, tid, env.cwd, run_id);
         const need_rg = ext.passed and (kind == .bug or kind == .incident);
-        const rg = if (need_rg) try holdout_io.verifyRedGreenOnBase(store.gpa, store.io, env.log, holdouts, state_dir, tid, env.cwd, run_id) else null;
+        const rg = if (need_rg) try holdout_io.verifyRedGreenOnBase(store.gpa, store.io, env.log, holdouts, sr, state_dir, tid, env.cwd, run_id) else null;
         break :blk .{ .repo = repo_out, .ext = ext, .rg = rg };
     };
     var repo_out = bundle.repo;

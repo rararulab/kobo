@@ -27,6 +27,7 @@ pub const engine = struct {
     pub const self_upgrade = @import("engine/self_upgrade.zig");
     pub const templates = @import("engine/templates.zig");
     pub const venture_gitops = @import("engine/venture_gitops.zig");
+    pub const workspace_refresh = @import("engine/workspace_refresh.zig");
 };
 
 pub const runtime = struct {
@@ -89,6 +90,7 @@ test {
     _ = engine.self_upgrade;
     _ = engine.templates;
     _ = engine.venture_gitops;
+    _ = engine.workspace_refresh;
     _ = runtime.db;
     _ = runtime.store;
     _ = runtime.store_schema;
