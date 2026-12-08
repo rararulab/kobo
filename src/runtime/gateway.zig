@@ -147,6 +147,7 @@ pub const Gateway = struct {
         self.profiles.clearRetainingCapacity();
         try self.profiles.appendSlice(self.gpa, snap.profiles);
         try gateway_health.overlay(self.gpa, self.arena.allocator(), self.state, self.profiles.items);
+        try gateway_health.overlayEnabled(self.gpa, self.arena.allocator(), self.state, self.profiles.items);
         self.groups.clearRetainingCapacity();
         try self.groups.appendSlice(self.gpa, snap.groups);
         return true;

@@ -528,6 +528,7 @@ fn cmdGateway(ctx: *Context, argv: args_mod.ArgView) !void {
 
 fn cmdServe(ctx: *Context, argv: args_mod.ArgView) !void {
     ctx.store.state.wake_only = loopWakeOnly(ctx);
+    if (ctx.getEnv("KUBERNETES_SERVICE_HOST") != null) ctx.store.state.agent_secrets_namespace = (sandbox_mod.SandboxPolicy{ .backend = .k8s }).withK8sEnv(ctx.env).k8s_namespace;
     try ctx.out.print("loop trigger mode: {s}\n", .{if (ctx.store.state.wake_only) "wake request (workers poll)" else "local background cycle"});
     try ctx.out.flush();
     try http_server.serve(ctx.store, argv.strOr("--host", "127.0.0.1"), argv.intOr(u16, "--port", 8787), ctx.getEnv("FACTORY_API_TOKEN"));

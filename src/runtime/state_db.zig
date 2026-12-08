@@ -15,6 +15,9 @@ pub const StateDb = struct {
     /// When set (`kobo serve` under Kubernetes or `KOBO_LOOP_MODE=wake`), the API asks the
     /// workers for a loop cycle through `requestWake` instead of spawning one in its own process.
     wake_only: bool = false,
+    /// Set by `kobo serve` inside a cluster: the namespace where the API writes agent credential
+    /// secrets (`agent_credentials_io`). Null elsewhere, where that API refuses.
+    agent_secrets_namespace: ?[]const u8 = null,
 
     /// `kv` keys: the gateway's `GatewaySnapshot`, the self-upgrade `UpgradeState`, and a pending
     /// loop wake request (`requestWake`).

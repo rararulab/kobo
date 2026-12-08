@@ -10,6 +10,7 @@ pub const engine = struct {
     pub const acceptance = @import("engine/acceptance.zig");
     pub const agent_health = @import("engine/agent_health.zig");
     pub const agent_connect = @import("engine/agent_connect.zig");
+    pub const agent_credentials = @import("engine/agent_credentials.zig");
     pub const audit = @import("engine/audit.zig");
     pub const blueprint = @import("engine/blueprint.zig");
     pub const ci_watch = @import("engine/ci_watch.zig");
@@ -79,12 +80,14 @@ pub const runtime = struct {
     pub const housekeeping = @import("runtime/housekeeping.zig");
     pub const metrics_io = @import("runtime/metrics_io.zig");
     pub const agent_connect_io = @import("runtime/agent_connect_io.zig");
+    pub const agent_credentials_io = @import("runtime/agent_credentials_io.zig");
 };
 
 pub const interface = struct {
     pub const args = @import("interface/args.zig");
     pub const cli = @import("interface/cli.zig");
     pub const http_server = @import("interface/http_server.zig");
+    pub const http_agent = @import("interface/http_agent.zig");
     pub const mcp = @import("interface/mcp.zig");
 };
 
@@ -100,6 +103,7 @@ test {
     _ = engine.lease_policy;
     _ = engine.agent_health;
     _ = engine.agent_connect;
+    _ = engine.agent_credentials;
     _ = engine.feedback;
     _ = engine.row_merge;
     _ = engine.commands;
@@ -164,10 +168,12 @@ test {
     _ = runtime.housekeeping;
     _ = runtime.metrics_io;
     _ = runtime.agent_connect_io;
+    _ = runtime.agent_credentials_io;
     _ = interface.args;
     _ = interface.cli;
     _ = @import("interface/cli_holdout.zig");
     _ = interface.http_server;
+    _ = interface.http_agent;
     _ = interface.mcp;
     _ = @import("sim_test.zig");
 }

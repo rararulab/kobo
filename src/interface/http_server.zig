@@ -15,6 +15,7 @@ const platform_ops = @import("../runtime/platform_ops.zig");
 const commands = @import("../engine/commands.zig");
 const budget_io = @import("../runtime/budget_io.zig");
 const metrics_io = @import("../runtime/metrics_io.zig");
+const http_agent = @import("http_agent.zig");
 
 pub const RouteResponse = struct {
     status: http.Status,
@@ -54,7 +55,19 @@ const routes = [_]Route{
     .{ .method = .POST, .path = "/api/v1/tickets/actions", .mutating = true, .handler = handleTicketAction },
     .{ .method = .POST, .path = "/api/v1/gates/resolve", .mutating = true, .handler = handleGateResolve },
     .{ .method = .POST, .path = "/api/v1/loop/trigger", .mutating = true, .handler = handleLoopTrigger },
+    .{ .method = .POST, .path = "/api/v1/agents/credentials", .mutating = true, .handler = handleAgentCredentials },
+    .{ .method = .POST, .path = "/api/v1/agents/enabled", .mutating = true, .handler = handleAgentEnabled },
 };
+
+fn handleAgentCredentials(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
+    const r = try http_agent.credentials(s, gpa, body);
+    return .{ .status = r.status, .content_type = "application/json", .body = r.body };
+}
+
+fn handleAgentEnabled(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
+    const r = try http_agent.enabled(s, gpa, body);
+    return .{ .status = r.status, .content_type = "application/json", .body = r.body };
+}
 
 pub fn serve(s: *store_mod.Store, host: []const u8, port: u16, expected_token: ?[]const u8) !void {
     const addr = try Io.net.IpAddress.parse(host, port);
