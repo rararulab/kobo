@@ -9,7 +9,7 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "typecheck": "bun --filter '*' typecheck",
-    "test": "bun test packages/sdk/src apps/worker/src",
+    "test": "bun test packages/sdk/src apps/worker/src apps/console/src",
     "worker:dry-run": "bun --filter @kobo/worker dry-run",
     "check": "bun run lint && bun run typecheck && bun run test && bun run build"
   },

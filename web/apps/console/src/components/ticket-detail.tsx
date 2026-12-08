@@ -1,10 +1,11 @@
+import { GateCard } from "@/components/gate-card";
 import { LiveRunCard } from "@/components/live-run-panel";
 import { MarkdownContent } from "@/components/markdown-content";
 import { AgentAvatar, KindPill, PriorityBars, StageIcon } from "@/components/status-glyphs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { KoboClient, TicketLease } from "@kobo/sdk";
+import type { HumanGate, KoboClient, TicketLease } from "@kobo/sdk";
 import {
   type ActiveRunRecord,
   type LedgerEvent,
@@ -50,6 +51,9 @@ interface TicketDetailProps {
   onBack: () => void;
   onTriggerLoop: () => void;
   onCopied: () => void;
+  /** A decision this ticket is waiting on, answered right here. */
+  pendingGate?: HumanGate;
+  onGateResolved: (msg: string) => void;
 }
 
 function RunTimelineCard({
@@ -182,6 +186,8 @@ export function TicketDetail({
   client,
   onNotify,
   lease,
+  pendingGate,
+  onGateResolved,
 }: TicketDetailProps) {
   const stepIdx = PIPELINE_STEPS.indexOf(ticket.stage);
   const pinned = isShaPinned(ticket);
@@ -245,6 +251,21 @@ export function TicketDetail({
                 {ticket.title}
               </h1>
             </div>
+
+            {pendingGate ? (
+              <section
+                aria-label="Waiting on you"
+                className="overflow-hidden rounded-xl border border-[var(--state-warn)]/40 bg-[var(--state-warn-soft)]"
+              >
+                <GateCard
+                  gate={pendingGate}
+                  ticket={ticket}
+                  client={client}
+                  onResolved={onGateResolved}
+                  inline
+                />
+              </section>
+            ) : null}
 
             <section aria-label="Specification brief" className="kobo-enter">
               <h2 className="mb-2 text-micro font-medium uppercase tracking-wider text-faint-foreground">

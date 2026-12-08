@@ -1,71 +1,38 @@
-import { MarkdownContent } from "@/components/markdown-content";
-import { Button } from "@/components/ui/button";
+import { GateCard } from "@/components/gate-card";
 import { Section } from "@/components/ui/section";
 import { cn } from "@/lib/utils";
-import { formatUsd } from "@kobo/sdk";
-import type { HumanGate, KoboClient } from "@kobo/sdk";
-import { useState } from "react";
+import type { HumanGate, KoboClient, Ticket } from "@kobo/sdk";
 
 interface GatesViewProps {
   gates: HumanGate[];
+  tickets: Ticket[];
   client: KoboClient;
   onResolved: (msg: string) => void;
+  onOpenTicket: (ticketId: string) => void;
 }
 
-export function GatesView({ gates, client, onResolved }: GatesViewProps) {
-  const [busyId, setBusyId] = useState("");
+export function GatesView({ gates, tickets, client, onResolved, onOpenTicket }: GatesViewProps) {
   const pending = gates.filter((g) => g.status === "pending");
   const resolved = gates.filter((g) => g.status !== "pending");
-
-  async function resolve(gateId: string, approve: boolean, extraBudget: number) {
-    setBusyId(gateId);
-    try {
-      await client.resolveGate({
-        gate_id: gateId,
-        approve,
-        note: approve ? "Approved in Kobo Console" : "Rejected in Kobo Console",
-        extra_budget_cents: extraBudget,
-      });
-      onResolved(`Gate ${gateId} ${approve ? "approved" : "rejected"}`);
-    } catch (err) {
-      onResolved(`Gate action failed: ${err instanceof Error ? err.message : "error"}`);
-    } finally {
-      setBusyId("");
-    }
-  }
 
   return (
     <div className="flex flex-col gap-8">
       <Section label="Waiting on you" count={pending.length}>
         {pending.length === 0 ? (
           <div className="px-4 py-8 text-center text-label text-muted-foreground">
-            Nothing to decide. Agents stop here only for budget, secrets, or research that ran out.
+            Nothing to decide. Agents stop here only for budget, sign-offs, or work they are stuck
+            on.
           </div>
         ) : (
           pending.map((g) => (
-            <div key={g.id} className="flex flex-wrap items-start justify-between gap-4 px-5 py-4">
-              <div className="flex max-w-[72ch] flex-col gap-1.5">
-                <div className="flex items-center gap-2 text-caption text-muted-foreground">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--state-warn)]" />
-                  <span className="text-foreground">{g.category.replace(/_/g, " ")}</span>·
-                  <span className="font-mono">{g.ticket_id}</span>·
-                  <span className="font-mono">{g.id}</span>
-                </div>
-                <MarkdownContent content={g.prompt} />
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <Button
-                  variant="outline"
-                  disabled={busyId === g.id}
-                  onClick={() => void resolve(g.id, false, 0)}
-                >
-                  Reject
-                </Button>
-                <Button disabled={busyId === g.id} onClick={() => void resolve(g.id, true, 500)}>
-                  Approve +{formatUsd(500)}
-                </Button>
-              </div>
-            </div>
+            <GateCard
+              key={g.id}
+              gate={g}
+              ticket={tickets.find((t) => t.id === g.ticket_id)}
+              client={client}
+              onResolved={onResolved}
+              onOpenTicket={onOpenTicket}
+            />
           ))
         )}
       </Section>

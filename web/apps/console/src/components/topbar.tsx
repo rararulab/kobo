@@ -12,6 +12,8 @@ interface TopbarProps {
   layoutMode: IssueLayoutMode;
   projects: Project[];
   selectedProject: string;
+  /** Open (not live, not cancelled) issues per project id. */
+  projectCounts?: Record<string, number>;
   search: string;
   searchInputRef: RefObject<HTMLInputElement | null>;
   connected: boolean;
@@ -38,19 +40,25 @@ export function Topbar(p: TopbarProps) {
       <p className="text-body text-muted-foreground">{p.lead}</p>
       <div className="flex flex-wrap items-center gap-2">
         {p.projects.length > 1
-          ? p.projects.map((proj) => (
+          ? [{ id: "", name: "All projects" }, ...p.projects].map((proj) => (
               <button
-                key={proj.id}
+                key={proj.id || "all"}
                 type="button"
+                aria-pressed={p.selectedProject === proj.id}
                 onClick={() => p.onToggleProject(proj.id)}
                 className={cn(
-                  "h-7 cursor-pointer rounded-full border px-3 text-label transition-colors duration-150",
+                  "flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-label transition-colors duration-150",
                   p.selectedProject === proj.id
                     ? "border-[var(--brand)] bg-[var(--state-active-soft)] text-foreground"
                     : "border-surface-border bg-surface text-muted-foreground hover:text-foreground",
                 )}
               >
                 {proj.name || proj.id}
+                {proj.id && p.projectCounts ? (
+                  <span className="tabular-nums text-faint-foreground">
+                    {p.projectCounts[proj.id] ?? 0}
+                  </span>
+                ) : null}
               </button>
             ))
           : null}
