@@ -31,6 +31,8 @@ pub const Store = struct {
     /// This node's name in telemetry (`KOBO_NODE_NAME`); set by the CLI.
     node_name: []const u8 = "local",
     const SavedRow = struct { doc: []u8, version: i64 };
+    const MetaRow = struct { key: []const u8, value: i64 };
+    const EntityRow = struct { id: []const u8, doc: []const u8, version: i64 };
 
     pub fn init(gpa: Allocator, io: Io, state_dir: []const u8) !Store {
         return initWith(gpa, io, state_dir, null);
@@ -139,13 +141,12 @@ pub const Store = struct {
     /// Raises in-memory id counters to the database's, so ids allocated next do not collide with
     /// rows another process created. Integers only: safe while worker threads hold ledger pointers.
     pub fn syncCounters(self: *Store) !void {
-        var st = try self.db.prepare("SELECT key, value FROM meta");
-        defer st.deinit();
-        while (try st.step()) {
-            const key = st.columnText(0);
-            const v: u64 = @intCast(@max(st.columnInt(1), 0));
+        var q = try self.db.query(MetaRow, "SELECT key, value FROM meta", .{});
+        defer q.deinit();
+        while (try q.next()) |m| {
+            const v: u64 = @intCast(@max(m.value, 0));
             inline for (counter_fields) |f| {
-                if (std.mem.eql(u8, key, f)) @field(self.ledger, f) = @max(@field(self.ledger, f), v);
+                if (std.mem.eql(u8, m.key, f)) @field(self.ledger, f) = @max(@field(self.ledger, f), v);
             }
         }
     }
@@ -168,10 +169,7 @@ pub const Store = struct {
     /// Consistent online copy of the whole database (`VACUUM INTO`). Postgres: use pg_dump/CNPG.
     pub fn backupTo(self: *Store, dest_path: []const u8) !void {
         if (self.db.isPg()) return error.BackupUnsupportedOnPostgres;
-        var st = try self.db.prepare("VACUUM INTO ?1");
-        defer st.deinit();
-        try st.bindText(1, dest_path);
-        _ = try st.step();
+        _ = try self.db.run("VACUUM INTO ?1", .{dest_path});
     }
 
     /// "projects=1 tickets=3 ... events=12" for `kobo db stats`.
@@ -180,21 +178,19 @@ pub const Store = struct {
     }
 
     fn recentEventsJoined(self: *Store, gpa: Allocator, limit: u32, since_unix: i64, open: []const u8, sep: []const u8, close: []const u8) ![]u8 {
-        var st = try self.db.prepare(self.db.pick(
+        var q = try self.db.query(struct { doc: []const u8 }, self.db.pick(
             "SELECT doc FROM (SELECT id, doc FROM events WHERE json_extract(doc, '$.timestamp') >= ?2 ORDER BY id DESC LIMIT ?1) ORDER BY id",
             "SELECT doc FROM (SELECT id, doc FROM events WHERE (doc::jsonb->>'timestamp')::bigint >= ?2 ORDER BY id DESC LIMIT ?1) e ORDER BY id",
-        ));
-        defer st.deinit();
-        try st.bindInt(1, limit);
-        try st.bindInt(2, since_unix);
+        ), .{ limit, since_unix });
+        defer q.deinit();
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(gpa);
         try out.appendSlice(gpa, open);
         var n: u32 = 0;
-        while (try st.step()) : (n += 1) {
+        while (try q.next()) |ev| : (n += 1) {
             limits.assert(n < limit);
             if (n > 0) try out.appendSlice(gpa, sep);
-            try out.appendSlice(gpa, st.columnText(0));
+            try out.appendSlice(gpa, ev.doc);
         }
         // JSONL (no opener) ends with a newline only when it has lines; an array always closes.
         if (n > 0 or open.len > 0) try out.appendSlice(gpa, close);
@@ -208,25 +204,24 @@ pub const Store = struct {
         var rows: usize = 0;
         try json.append(gpa, '{');
         {
-            var st = try self.db.prepare("SELECT key, value FROM meta");
-            defer st.deinit();
-            while (try st.step()) {
+            var q = try self.db.query(MetaRow, "SELECT key, value FROM meta", .{});
+            defer q.deinit();
+            while (try q.next()) |m| {
                 rows += 1;
-                try json.print(gpa, "\"{s}\":{d},", .{ st.columnText(0), st.columnInt(1) });
+                try json.print(gpa, "\"{s}\":{d},", .{ m.key, m.value });
             }
         }
-        inline for (entity_tables, 0..) |et, i| {
-            var st = try self.db.prepare("SELECT id, doc, version FROM " ++ et[0] ++ " ORDER BY rowid");
-            defer st.deinit();
-            try json.print(gpa, "\"{s}\":[", .{et[0]});
+        inline for (entity_tables, 0..) |t, i| {
+            var q = try self.db.query(EntityRow, "SELECT id, doc, version FROM " ++ t.name ++ " ORDER BY rowid", .{});
+            defer q.deinit();
+            try json.print(gpa, "\"{s}\":[", .{t.name});
             var first = true;
-            while (try st.step()) {
+            while (try q.next()) |row| {
                 rows += 1;
                 if (!first) try json.append(gpa, ',');
                 first = false;
-                const doc = st.columnText(1);
-                try json.appendSlice(gpa, doc);
-                try self.remember(et[0], st.columnText(0), doc, st.columnInt(2));
+                try json.appendSlice(gpa, row.doc);
+                try self.remember(t.name, row.id, row.doc, row.version);
             }
             try json.appendSlice(gpa, if (i + 1 < entity_tables.len) "]," else "]");
         }
@@ -242,67 +237,44 @@ pub const Store = struct {
                 "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = GREATEST(meta.value, excluded.value)",
             ));
             defer st.deinit();
-            inline for (counter_fields) |f| {
-                try st.bindText(1, f);
-                try st.bindInt(2, @intCast(@field(snap, f)));
-                _ = try st.step();
-                st.reset();
-            }
+            inline for (counter_fields) |f| try st.run(.{ f, @as(i64, @intCast(@field(snap, f))) });
         }
-        inline for (entity_tables) |et| {
-            for (@field(self.ledger, et[0]).items) |*item| try self.writeRow(et[0], et[1], item);
+        inline for (entity_tables) |t| {
+            for (@field(self.ledger, t.name).items) |*item| try self.writeRow(t, item);
         }
     }
 
-    fn writeRow(self: *Store, comptime table: []const u8, comptime key_field: []const u8, item: anytype) !void {
+    fn writeRow(self: *Store, comptime t: schema.DocTable, item: anytype) !void {
         const doc = try std.json.Stringify.valueAlloc(self.gpa, item.*, .{});
         defer self.gpa.free(doc);
-        const id = @field(item.*, key_field);
-        const prev = self.lookup(table, id);
-        if (prev) |p| if (std.mem.eql(u8, p.doc, doc)) return;
-
-        if (prev == null) {
-            var ins = try self.db.prepare("INSERT INTO " ++ table ++ "(id, doc, version) VALUES(?1, ?2, 1) ON CONFLICT(id) DO NOTHING");
-            defer ins.deinit();
-            try ins.bindText(1, id);
-            try ins.bindText(2, doc);
-            _ = try ins.step();
+        const id = @field(item.*, t.key);
+        const prev = self.lookup(t.name, id) orelse {
+            const created = try self.db.run("INSERT INTO " ++ t.name ++ "(id, doc, version) VALUES(?1, ?2, 1) ON CONFLICT(id) DO NOTHING", .{ id, doc });
             // Another process created the same id: two different entities, never merge them.
-            if (self.db.changes() == 0) return error.IdCollision;
-            return self.remember(table, id, doc, 1);
-        }
-        var up = try self.db.prepare("UPDATE " ++ table ++ " SET doc = ?1, version = version + 1 WHERE id = ?2 AND version = ?3");
-        defer up.deinit();
-        try up.bindText(1, doc);
-        try up.bindText(2, id);
-        try up.bindInt(3, prev.?.version);
-        _ = try up.step();
-        if (self.db.changes() == 1) return self.remember(table, id, doc, prev.?.version + 1);
-        try self.mergeRow(table, item, prev.?.doc, doc);
+            if (created == 0) return error.IdCollision;
+            return self.remember(t.name, id, doc, 1);
+        };
+        if (std.mem.eql(u8, prev.doc, doc)) return;
+        const updated = try self.db.run("UPDATE " ++ t.name ++ " SET doc = ?1, version = version + 1 WHERE id = ?2 AND version = ?3", .{ doc, id, prev.version });
+        if (updated == 1) return self.remember(t.name, id, doc, prev.version + 1);
+        try self.mergeRow(t, item, prev.doc, doc);
     }
 
     /// The row moved under us: merge field-wise with the database copy, write it, and patch memory.
-    fn mergeRow(self: *Store, comptime table: []const u8, item: anytype, base: []const u8, mine: []const u8) !void {
-        const id = try self.gpa.dupe(u8, idOf(table, item));
+    fn mergeRow(self: *Store, comptime t: schema.DocTable, item: anytype, base: []const u8, mine: []const u8) !void {
+        const id = try self.gpa.dupe(u8, @field(item.*, t.key));
         defer self.gpa.free(id);
-        var q = try self.db.prepare("SELECT doc, version FROM " ++ table ++ " WHERE id = ?1");
+        var q = try self.db.query(struct { doc: []const u8, version: i64 }, "SELECT doc, version FROM " ++ t.name ++ " WHERE id = ?1", .{id});
         defer q.deinit();
-        try q.bindText(1, id);
-        if (!try q.step()) return error.RowVanished;
-        const theirs_version = q.columnInt(1);
-        const merged = try row_merge.merge3(self.gpa, base, mine, q.columnText(0));
+        const theirs = try q.next() orelse return error.RowVanished;
+        const theirs_version = theirs.version;
+        const merged = try row_merge.merge3(self.gpa, base, mine, theirs.doc);
         defer self.gpa.free(merged.doc);
-
-        var up = try self.db.prepare("UPDATE " ++ table ++ " SET doc = ?1, version = ?2 WHERE id = ?3");
-        defer up.deinit();
-        try up.bindText(1, merged.doc);
-        try up.bindInt(2, theirs_version + 1);
-        try up.bindText(3, id);
-        _ = try up.step();
+        _ = try self.db.run("UPDATE " ++ t.name ++ " SET doc = ?1, version = ?2 WHERE id = ?3", .{ merged.doc, theirs_version + 1, id });
         // Patch in place: the slot stays put and old strings stay in the arena, so pointers other
         // worker threads hold remain valid.
         item.* = try std.json.parseFromSliceLeaky(@TypeOf(item.*), self.ledger.arena.allocator(), merged.doc, .{ .allocate = .alloc_always, .ignore_unknown_fields = true });
-        try self.remember(table, id, merged.doc, theirs_version + 1);
+        try self.remember(t.name, id, merged.doc, theirs_version + 1);
         if (merged.conflicts > 0) {
             self.merge_conflicts += merged.conflicts;
             const msg = try std.fmt.allocPrint(self.gpa, "{d} field(s) changed by both sides; kept the database copy", .{merged.conflicts});
@@ -331,9 +303,7 @@ pub const Store = struct {
         while (lines.next()) |line| {
             const trimmed = std.mem.trim(u8, line, " \t\r");
             if (trimmed.len == 0) continue;
-            try st.bindText(1, trimmed);
-            _ = try st.step();
-            st.reset();
+            try st.run(.{trimmed});
         }
     }
 
@@ -367,9 +337,7 @@ pub const Store = struct {
     }
 
     fn hasAnyMeta(self: *Store) !bool {
-        var st = try self.db.prepare("SELECT 1 FROM meta LIMIT 1");
-        defer st.deinit();
-        return st.step();
+        return try self.db.scalarInt("SELECT count(*) FROM meta", .{}) > 0;
     }
 
     fn lookup(self: *Store, table: []const u8, id: []const u8) ?SavedRow {
@@ -399,10 +367,6 @@ pub const Store = struct {
         self.saved.clearRetainingCapacity();
     }
 };
-
-fn idOf(comptime table: []const u8, item: anytype) []const u8 {
-    return if (comptime std.mem.eql(u8, table, "releases")) item.release_id else item.id;
-}
 
 fn renameMigrated(gpa: Allocator, io: Io, path: []const u8) !void {
     const dest = try std.fmt.allocPrint(gpa, "{s}.migrated", .{path});

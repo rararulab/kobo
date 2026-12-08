@@ -5,7 +5,12 @@ const pg_db = @import("pg_db.zig");
 
 /// The store's database: SQLite (`<state_dir>/kobo.db`, the default) or Postgres (`KOBO_DATABASE_URL`,
 /// for workers on several hosts). Both take the same `?N` SQL; `pick` selects the few statements
-/// whose dialects differ. Bound text must outlive `step`: bind, step, then `reset` before freeing.
+/// whose dialects differ.
+///
+/// Typed surface (TigerBeetle-style: the Zig type is the contract, comptime does the plumbing):
+/// arguments are a tuple bound to `?1..?N` by position (strings as text, integers as i64), and
+/// rows decode into a struct whose fields map to the selected columns in order (`[]const u8` or
+/// `i64`). Borrowed text in a row is valid until the next `next`/`deinit`.
 pub const Db = union(enum) {
     sqlite: Sqlite,
     pg: *pg_db.PgDb,
@@ -65,6 +70,38 @@ pub const Db = union(enum) {
         return self.exec("ROLLBACK;");
     }
 
+    /// Runs one statement that returns no rows; returns the number of rows it changed.
+    pub fn run(self: *Db, sql: [:0]const u8, args: anytype) !i64 {
+        var st = try self.prepare(sql);
+        defer st.deinit();
+        try st.run(args);
+        return self.changes();
+    }
+
+    /// Rows of `sql` decoded as `Row`; iterate with `next`, then `deinit`.
+    pub fn query(self: *Db, comptime Row: type, sql: [:0]const u8, args: anytype) !Query(Row) {
+        var st = try self.prepare(sql);
+        errdefer st.deinit();
+        try st.bindAll(args);
+        return .{ .stmt = st };
+    }
+
+    /// The single integer `sql` selects (`count(*)`, `max(id)`, ...).
+    pub fn scalarInt(self: *Db, sql: [:0]const u8, args: anytype) !i64 {
+        var q = try self.query(struct { v: i64 }, sql, args);
+        defer q.deinit();
+        const row = try q.next() orelse return error.NoRow;
+        return row.v;
+    }
+
+    /// The single text value `sql` selects (an aggregated JSON array, ...), owned by the caller.
+    pub fn scalarTextAlloc(self: *Db, gpa: std.mem.Allocator, sql: [:0]const u8, args: anytype) ![]u8 {
+        var q = try self.query(struct { v: []const u8 }, sql, args);
+        defer q.deinit();
+        const row = try q.next() orelse return error.NoRow;
+        return gpa.dupe(u8, row.v);
+    }
+
     pub fn prepare(self: *Db, sql: [:0]const u8) !Stmt {
         return switch (self.*) {
             .sqlite => |*d| .{ .sqlite = try d.prepare(sql) },
@@ -73,9 +110,55 @@ pub const Db = union(enum) {
     }
 };
 
+pub fn Query(comptime Row: type) type {
+    return struct {
+        stmt: Stmt,
+
+        pub fn next(self: *@This()) !?Row {
+            if (!try self.stmt.step()) return null;
+            return self.stmt.row(Row);
+        }
+
+        pub fn deinit(self: *@This()) void {
+            self.stmt.deinit();
+        }
+    };
+}
+
 pub const Stmt = union(enum) {
     sqlite: SqliteStmt,
     pg: pg_db.PgStmt,
+
+    /// Binds a tuple (or a row struct) to `?1..?N` by field order: integers as i64, the rest as text.
+    pub fn bindAll(self: *Stmt, args: anytype) !void {
+        inline for (std.meta.fields(@TypeOf(args)), 1..) |f, i| {
+            const a = @field(args, f.name);
+            switch (@typeInfo(f.type)) {
+                .int, .comptime_int => try self.bindInt(i, @intCast(a)),
+                else => try self.bindText(i, a),
+            }
+        }
+    }
+
+    /// Rebinds `args` and runs to completion: reuse one prepared write across many rows.
+    pub fn run(self: *Stmt, args: anytype) !void {
+        self.reset();
+        try self.bindAll(args);
+        if (try self.step()) return error.UnexpectedRow;
+    }
+
+    /// The current row as `Row`: field i <- column i.
+    pub fn row(self: *Stmt, comptime Row: type) Row {
+        var r: Row = undefined;
+        inline for (std.meta.fields(Row), 0..) |f, i| {
+            @field(r, f.name) = switch (f.type) {
+                []const u8 => self.columnText(i),
+                i64 => self.columnInt(i),
+                else => @compileError("row field " ++ f.name ++ ": use []const u8 or i64"),
+            };
+        }
+        return r;
+    }
 
     pub fn deinit(self: *Stmt) void {
         switch (self.*) {
@@ -203,7 +286,7 @@ const SqliteStmt = struct {
     }
 };
 
-test "db opens, writes in a transaction, and reads back" {
+test "typed queries bind tuples and decode rows by field order" {
     const io = std.testing.io;
     const dir = ".factory/test-db";
     std.Io.Dir.cwd().deleteTree(io, dir) catch {};
@@ -212,19 +295,21 @@ test "db opens, writes in a transaction, and reads back" {
 
     var db = try Db.open(dir ++ "/t.db");
     defer db.close();
-    try db.exec("CREATE TABLE kv(k TEXT PRIMARY KEY, v INTEGER); BEGIN;");
+    try db.exec("CREATE TABLE kv(k TEXT PRIMARY KEY, v INTEGER);");
+    try db.begin();
     var ins = try db.prepare("INSERT INTO kv(k, v) VALUES(?1, ?2)");
     defer ins.deinit();
-    try ins.bindText(1, "a");
-    try ins.bindInt(2, 42);
-    try std.testing.expect(!try ins.step());
-    ins.reset();
-    try db.exec("COMMIT;");
+    try ins.run(.{ "a", 42 });
+    try ins.run(.{ "b", @as(u32, 7) });
+    try db.commit();
+    try std.testing.expectEqual(@as(i64, 1), try db.run("UPDATE kv SET v = v + 1 WHERE k = ?1", .{"b"}));
 
-    var q = try db.prepare("SELECT k, v FROM kv");
+    var q = try db.query(struct { k: []const u8, v: i64 }, "SELECT k, v FROM kv ORDER BY k", .{});
     defer q.deinit();
-    try std.testing.expect(try q.step());
-    try std.testing.expectEqualStrings("a", q.columnText(0));
-    try std.testing.expectEqual(@as(i64, 42), q.columnInt(1));
-    try std.testing.expect(!try q.step());
+    const a = (try q.next()).?;
+    try std.testing.expectEqualStrings("a", a.k);
+    try std.testing.expectEqual(@as(i64, 42), a.v);
+    try std.testing.expectEqual(@as(i64, 8), (try q.next()).?.v);
+    try std.testing.expect(try q.next() == null);
+    try std.testing.expectEqual(@as(i64, 2), try db.scalarInt("SELECT count(*) FROM kv", .{}));
 }
