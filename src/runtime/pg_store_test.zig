@@ -111,3 +111,16 @@ test "postgres state db: key/value upsert, usage tail, audits, usage imported on
     try st.putAudit(4, 20, "# b");
     try std.testing.expectEqual(@as(i64, 20), try st.lastAuditAt());
 }
+
+// The retention sweep's per-dialect SQL (`housekeeping.zig`) and its once-a-day claim on Postgres.
+test "postgres retention sweep deletes old rows once a day" {
+    if (pg_url.len == 0) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const dir = ".factory/test-pg-retention";
+    std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+    var s = try store_mod.Store.initWith(gpa, io, dir, pg_url);
+    defer s.deinit();
+    try @import("housekeeping.zig").expectSweep(&s.db);
+}

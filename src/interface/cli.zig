@@ -28,6 +28,7 @@ const cli_holdout = @import("cli_holdout.zig");
 const venture_io = @import("../runtime/venture_io.zig");
 const notify_io = @import("../runtime/notify_io.zig");
 const repo_sync_io = @import("../runtime/repo_sync_io.zig");
+const housekeeping = @import("../runtime/housekeeping.zig");
 
 pub const Context = struct {
     gpa: Allocator,
@@ -253,6 +254,9 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             if (lc.updated + lc.failed > 0) try ctx.out.print("  issues: labels updated={d} failed={d}\n", .{ lc.updated, lc.failed });
         }
         if (argv.has("--ci-sync")) try notifyFounder(ctx, ci); // coordinator only: workers never notify
+        if (argv.has("--ci-sync")) if (try housekeeping.sweepIfDue(&ctx.store.db, ctx.store.ledger.clock_unix)) |sw| {
+            try ctx.out.print("  retention: swept events={d} usage={d} audits={d}\n", .{ sw.events, sw.usage, sw.audits });
+        };
 
         if (argv.has("--audit") and lifecycle.auditDue(ctx.store, 20 * 3600)) {
             var rep = if (argv.has("--issue-sync") or argv.has("--propose"))
@@ -262,6 +266,8 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             defer rep.deinit(ctx.gpa);
             try ctx.out.print("  audit: events={d} graduation_candidates={d} proposals_filed={d} report={s}\n", .{ rep.total_events, rep.graduation_candidates, rep.proposals_filed, rep.report_id });
         }
+        ctx.store.syncClock();
+        try housekeeping.recordLoopCycle(&ctx.store.db, ctx.store.ledger.clock_unix); // `/metrics` loop age
         if (argv.has("--self-upgrade") and !ci.sum.main_ci_red) {
             const head = try runner.gitHeadSha(ctx.gpa, ctx.io, ".");
             defer ctx.gpa.free(head);

@@ -74,6 +74,7 @@ pub const runtime = struct {
     pub const notify_io = @import("runtime/notify_io.zig");
     pub const repo_sync_io = @import("runtime/repo_sync_io.zig");
     pub const budget_io = @import("runtime/budget_io.zig");
+    pub const housekeeping = @import("runtime/housekeeping.zig");
 };
 
 pub const interface = struct {
@@ -153,6 +154,7 @@ test {
     _ = runtime.platform_ops;
     _ = runtime.notify_io;
     _ = runtime.repo_sync_io;
+    _ = runtime.housekeeping;
     _ = interface.args;
     _ = interface.cli;
     _ = @import("interface/cli_holdout.zig");

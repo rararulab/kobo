@@ -21,6 +21,11 @@ pub const max_telemetry_run_output_bytes: u32 = 4096;
 pub const max_run_log_tail_bytes: u32 = 16 * 1024; // per stream, stored in the `runs` table
 pub const run_log_retention_s: i64 = 30 * 24 * 3600; // `runs` rows older than this are pruned
 pub const run_log_prune_every: u32 = 50; // prune on ~1 in N finishes (by run id hash)
+pub const events_retention_s: i64 = 90 * 24 * 3600; // `events` rows older than this are swept
+pub const usage_retention_s: i64 = 180 * 24 * 3600; // `usage` rows (spend reads at most 90 days)
+pub const audits_retention_s: i64 = 90 * 24 * 3600; // nightly `audits` reports
+pub const retention_sweep_interval_s: i64 = 24 * 3600; // the coordinator sweeps at most once a day
+pub const stuck_ticket_after_s: i64 = 6 * 3600; // non-terminal and untouched this long: `/metrics` stuck
 pub const max_holdouts_per_project: u32 = 4096;
 pub const max_holdout_script_bytes: u32 = 256 * 1024;
 pub const max_budget_cents: u64 = 100_000_000; // $1,000,000 hard sanity ceiling
@@ -53,6 +58,9 @@ comptime {
     if (max_telemetry_run_output_bytes == 0 or max_telemetry_run_output_bytes > max_run_log_tail_bytes) {
         @compileError("max_telemetry_run_output_bytes out of safe range");
     }
+    // Spend reports read up to 90 days of usage; the nightly audit reads the last week of events.
+    if (usage_retention_s < 90 * 24 * 3600 or events_retention_s < 7 * 24 * 3600) @compileError("retention shorter than its readers' windows");
+    if (retention_sweep_interval_s <= 0 or audits_retention_s <= 0) @compileError("retention bounds must be positive");
 }
 
 test "limits comptime bounds and always-on assert" {
