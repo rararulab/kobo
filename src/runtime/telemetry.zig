@@ -11,7 +11,7 @@ const lifecycle = @import("lifecycle.zig");
 const run_log = @import("run_log.zig");
 
 /// Imperative Telemetry Snapshot & Push Exporter (`kobo telemetry snapshot|push`, `GET /api/v1/telemetry`).
-/// Aggregates ledger, gateway, self-upgrade canary, recent events/usage JSONL, and runs from the
+/// Aggregates ledger, gateway, self-upgrade canary, recent events, agent usage, and runs from the
 /// `runs` table (`run_log.zig`) for local `kobo serve` UI and Cloudflare Workers KV.
 /// `runs`, `receipts` and `active_runs` keep the shape the web console reads.
 pub const RunRecord = struct {
@@ -47,19 +47,19 @@ pub fn buildTelemetryJsonAlloc(store: *store_mod.Store, node_name: []const u8) !
     const ledger_json = try store.ledger.serializeTelemetryJsonAlloc(gpa, 20);
     defer gpa.free(ledger_json);
 
-    var gw = try gateway_mod.Gateway.init(gpa, store.io, store.state_dir);
+    var gw = try gateway_mod.Gateway.init(gpa, store.io, store.state_dir, &store.state);
     defer gw.deinit();
     const gw_json = try gw.serializeJsonAlloc(gpa);
     defer gpa.free(gw_json);
 
-    var up = try lifecycle.loadUpgradeState(gpa, store.io, store.state_dir);
+    var up = try lifecycle.loadUpgradeState(gpa, &store.state);
     defer up.deinit();
     const up_json = try self_upgrade.serializeStateJsonAlloc(gpa, up.state);
     defer gpa.free(up_json);
 
     const events_arr = try store.recentEventsJsonArrayAlloc(gpa, 80);
     defer gpa.free(events_arr);
-    const usage_arr = try readJsonlTailArrayAlloc(gpa, store.io, store.state_dir, "gateway.usage.jsonl", 50);
+    const usage_arr = try store.state.usageTailJsonAlloc(gpa, 50);
     defer gpa.free(usage_arr);
 
     const runs = try runsJsonAlloc(store.runs, gpa, store.ledger.clock_unix);
@@ -146,16 +146,9 @@ pub fn pushTelemetry(store: *store_mod.Store, endpoint_base: []const u8, bearer_
     const payload = try buildTelemetryJsonAlloc(store, node_name);
     defer gpa.free(payload);
 
-    try Io.Dir.cwd().createDirPath(store.io, store.state_dir);
-    const tmp_path = try std.fmt.allocPrint(gpa, "{s}/telemetry.latest.json", .{store.state_dir});
-    defer gpa.free(tmp_path);
-    try Io.Dir.cwd().writeFile(store.io, .{ .sub_path = tmp_path, .data = payload });
-
     const trimmed = std.mem.trimEnd(u8, endpoint_base, "/");
     const url = try std.fmt.allocPrint(gpa, "{s}/api/v1/ingest", .{trimmed});
     defer gpa.free(url);
-    const data_arg = try std.fmt.allocPrint(gpa, "@{s}", .{tmp_path});
-    defer gpa.free(data_arg);
 
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
@@ -169,61 +162,19 @@ pub fn pushTelemetry(store: *store_mod.Store, endpoint_base: []const u8, bearer_
             try argv.appendSlice(gpa, &.{ "-H", auth_hdr.? });
         }
     }
-    try argv.appendSlice(gpa, &.{ "--data-binary", data_arg, url });
+    // The payload goes to curl on stdin: no copy of it is left in the state dir.
+    try argv.appendSlice(gpa, &.{ "--data-binary", "@-", url });
 
-    const res = std.process.run(gpa, store.io, .{ .argv = argv.items }) catch return false;
-    defer gpa.free(res.stdout);
-    defer gpa.free(res.stderr);
-    return switch (res.term) {
+    var child = std.process.spawn(store.io, .{ .argv = argv.items, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore }) catch return false;
+    defer child.kill(store.io);
+    child.stdin.?.writeStreamingAll(store.io, payload) catch return false;
+    child.stdin.?.close(store.io);
+    child.stdin = null;
+    const term = child.wait(store.io) catch return false;
+    return switch (term) {
         .exited => |c| c == 0,
         else => false,
     };
-}
-
-fn readJsonlTailArrayAlloc(gpa: Allocator, io: Io, state_dir: []const u8, filename: []const u8, max_lines: usize) ![]u8 {
-    const path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ state_dir, filename });
-    defer gpa.free(path);
-    const raw = readFileTailAlloc(gpa, io, path, 256 * 1024) catch return gpa.dupe(u8, "[]");
-    defer gpa.free(raw);
-
-    var lines: std.ArrayList([]const u8) = .empty;
-    defer lines.deinit(gpa);
-    var it = std.mem.splitScalar(u8, raw, '\n');
-    while (it.next()) |line| {
-        const t = std.mem.trim(u8, line, " \r\t");
-        if (t.len >= 2 and t[0] == '{' and t[t.len - 1] == '}') {
-            try lines.append(gpa, t);
-        }
-    }
-    const start = if (lines.items.len > max_lines) lines.items.len - max_lines else 0;
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    try out.append(gpa, '[');
-    for (lines.items[start..], 0..) |item, idx| {
-        if (idx > 0) try out.append(gpa, ',');
-        try out.appendSlice(gpa, item);
-    }
-    try out.append(gpa, ']');
-    return out.toOwnedSlice(gpa);
-}
-
-fn readFileTailAlloc(gpa: Allocator, io: Io, path: []const u8, max_bytes: usize) ![]u8 {
-    var file = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const stat = try file.stat(io);
-    return readOpenedFileTailAlloc(gpa, io, file, stat.size, max_bytes);
-}
-
-fn readOpenedFileTailAlloc(gpa: Allocator, io: Io, file: Io.File, file_size: u64, max_bytes: usize) ![]u8 {
-    const clamped: usize = @intCast(@min(file_size, @as(u64, @intCast(max_bytes))));
-    const offset: u64 = if (file_size > clamped) file_size - clamped else 0;
-    const buf = try gpa.alloc(u8, clamped);
-    errdefer gpa.free(buf);
-    const n = try file.readPositionalAll(io, buf, offset);
-    if (n == clamped) return buf;
-    const shrunk = try gpa.dupe(u8, buf[0..n]);
-    gpa.free(buf);
-    return shrunk;
 }
 
 test "telemetry reads active and finished runs from the runs table, newest first, with bounded tails" {

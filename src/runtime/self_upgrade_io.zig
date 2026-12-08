@@ -4,12 +4,14 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const self_upgrade = @import("../engine/self_upgrade.zig");
 const runner = @import("runner.zig");
+const state_db = @import("state_db.zig");
 
 /// Imperative I/O Shell for A/B Binary Canary Self-Upgrade (`kobo.next -> kobo.live`,
-/// preserving `kobo.prev` and persisting fail-closed `self_upgrade.state.json`).
+/// preserving `kobo.prev` and persisting fail-closed state as the state db's `self_upgrade` key).
 /// Split from `src/runtime/lifecycle.zig` so self-upgrade evolution does not collide
 /// with unrelated audit/bootstrap changes against the 600-line `arch-lint` gate.
 pub const UpgradeOptions = struct {
+    state: *state_db.StateDb,
     repo_path: []const u8 = ".",
     state_dir: []const u8 = ".factory",
     log: *@import("run_log.zig").RunLog,
@@ -44,16 +46,13 @@ pub const OwnedUpgradeState = struct {
     }
 };
 
-pub fn loadUpgradeState(gpa: Allocator, io: Io, state_dir: []const u8) !OwnedUpgradeState {
-    limits.assert(state_dir.len > 0);
+/// The state db key holding the `UpgradeState` JSON.
+const state_key = state_db.StateDb.upgrade_key;
+
+pub fn loadUpgradeState(gpa: Allocator, state: *state_db.StateDb) !OwnedUpgradeState {
     var arena = std.heap.ArenaAllocator.init(gpa);
     errdefer arena.deinit();
-    const path = try std.fmt.allocPrint(gpa, "{s}/self_upgrade.state.json", .{state_dir});
-    defer gpa.free(path);
-    const raw = readFileAlloc(gpa, io, path, 64 * 1024) catch |err| switch (err) {
-        error.FileNotFound => return .{ .state = .{}, .arena = arena },
-        else => return err,
-    };
+    const raw = try state.getAlloc(gpa, state_key) orelse return .{ .state = .{}, .arena = arena };
     defer gpa.free(raw);
     return .{
         .state = self_upgrade.parseStateFailClosed(arena.allocator(), raw),
@@ -61,31 +60,19 @@ pub fn loadUpgradeState(gpa: Allocator, io: Io, state_dir: []const u8) !OwnedUpg
     };
 }
 
-pub fn saveUpgradeState(
-    gpa: Allocator,
-    io: Io,
-    state_dir: []const u8,
-    st: self_upgrade.UpgradeState,
-) !void {
-    limits.assert(state_dir.len > 0);
-    try Io.Dir.cwd().createDirPath(io, state_dir);
-    const path = try std.fmt.allocPrint(gpa, "{s}/self_upgrade.state.json", .{state_dir});
-    defer gpa.free(path);
+pub fn saveUpgradeState(gpa: Allocator, state: *state_db.StateDb, st: self_upgrade.UpgradeState) !void {
     const raw = try self_upgrade.serializeStateJsonAlloc(gpa, st);
     defer gpa.free(raw);
-    const with_nl = try std.fmt.allocPrint(gpa, "{s}\n", .{raw});
-    defer gpa.free(with_nl);
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = with_nl });
+    try state.put(state_key, raw);
 }
 
-pub fn unfreezeUpgradeState(gpa: Allocator, io: Io, state_dir: []const u8) !void {
-    limits.assert(state_dir.len > 0);
-    var owned = try loadUpgradeState(gpa, io, state_dir);
+pub fn unfreezeUpgradeState(gpa: Allocator, state: *state_db.StateDb) !void {
+    var owned = try loadUpgradeState(gpa, state);
     defer owned.deinit();
     var m = self_upgrade.SelfUpgradeMachine.fromState(owned.state);
     _ = m.step(.unfreeze);
     const next_state = m.toState(owned.state.last_good_sha, owned.state.last_attempt_sha);
-    try saveUpgradeState(gpa, io, state_dir, next_state);
+    try saveUpgradeState(gpa, state, next_state);
 }
 
 const FailParams = struct {
@@ -100,7 +87,7 @@ const FailParams = struct {
 pub fn runSelfUpgrade(gpa: Allocator, io: Io, opts: UpgradeOptions) !UpgradeOutcome {
     limits.assert(opts.repo_path.len > 0);
     limits.assert(opts.state_dir.len > 0);
-    var owned = try loadUpgradeState(gpa, io, opts.state_dir);
+    var owned = try loadUpgradeState(gpa, opts.state);
     defer owned.deinit();
     var m = self_upgrade.SelfUpgradeMachine.fromState(owned.state);
 
@@ -169,7 +156,7 @@ fn promoteBinaryAtomic(
     } else |_| {}
     try Io.Dir.cwd().rename(next_path, Io.Dir.cwd(), live_path, io);
     const good_sha = if (opts.candidate_sha.len > 0) opts.candidate_sha else last_good_sha;
-    try saveUpgradeState(gpa, io, opts.state_dir, m.toState(good_sha, opts.candidate_sha));
+    try saveUpgradeState(gpa, opts.state, m.toState(good_sha, opts.candidate_sha));
     return makeUpgradeOutcome(gpa, true, false, m.*, live_path, prev_path, "Canary passed; atomically promoted kobo.next -> kobo.live");
 }
 
@@ -199,7 +186,7 @@ fn recordUpgradeFailure(
 ) !UpgradeOutcome {
     Io.Dir.cwd().deleteFile(io, p.next_path) catch {};
     const st = m.toState(p.last_good_sha, p.opts.candidate_sha);
-    try saveUpgradeState(gpa, io, p.opts.state_dir, st);
+    try saveUpgradeState(gpa, p.opts.state, st);
     return makeUpgradeOutcome(gpa, false, true, m.*, p.live_path, p.prev_path, p.note);
 }
 
@@ -279,14 +266,16 @@ test "self_upgrade_io promotes canary, preserves kobo.prev, rolls back on failur
     try Io.Dir.cwd().createDirPath(io, bin_dir);
     try Io.Dir.cwd().createDirPath(io, repo_dir);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = bin_dir ++ "/kobo.live", .data = "#!/bin/sh\necho v1\n" });
-    try saveUpgradeState(gpa, io, state_dir, .{ .last_good_sha = "sha-v1" });
+
     var store = try @import("store.zig").Store.init(gpa, io, state_dir);
     defer store.deinit();
+    try saveUpgradeState(gpa, &store.state, .{ .last_good_sha = "sha-v1" });
 
     var promoted = try runSelfUpgrade(gpa, io, .{
         .repo_path = repo_dir,
         .state_dir = state_dir,
         .log = store.runs,
+        .state = &store.state,
         .build_cmd = "printf '#!/bin/sh\\necho v2\\n' > candidate.bin",
         .built_binary_rel = "candidate.bin",
         .canary_cmd = "true",
@@ -308,6 +297,7 @@ test "self_upgrade_io promotes canary, preserves kobo.prev, rolls back on failur
         .repo_path = repo_dir,
         .state_dir = state_dir,
         .log = store.runs,
+        .state = &store.state,
         .build_cmd = "printf '#!/bin/sh\\necho v3\\n' > candidate.bin",
         .built_binary_rel = "candidate.bin",
         .canary_cmd = "false",
@@ -318,9 +308,9 @@ test "self_upgrade_io promotes canary, preserves kobo.prev, rolls back on failur
     try std.testing.expect(failed.rolled_back);
     try std.testing.expectEqual(@as(u32, 1), failed.consecutive_failures);
 
-    try saveUpgradeState(gpa, io, state_dir, .{ .frozen = true, .consecutive_failures = 3, .last_good_sha = "sha-v2" });
-    try unfreezeUpgradeState(gpa, io, state_dir);
-    var loaded = try loadUpgradeState(gpa, io, state_dir);
+    try saveUpgradeState(gpa, &store.state, .{ .frozen = true, .consecutive_failures = 3, .last_good_sha = "sha-v2" });
+    try unfreezeUpgradeState(gpa, &store.state);
+    var loaded = try loadUpgradeState(gpa, &store.state);
     defer loaded.deinit();
     try std.testing.expect(!loaded.state.frozen);
     try std.testing.expectEqual(@as(u32, 0), loaded.state.consecutive_failures);
@@ -331,6 +321,7 @@ test "self_upgrade_io promotes canary, preserves kobo.prev, rolls back on failur
         .repo_path = repo_dir,
         .state_dir = state_dir,
         .log = store.runs,
+        .state = &store.state,
         .build_cmd = "false",
         .built_binary_rel = "candidate.bin",
         .canary_cmd = "false",
@@ -342,8 +333,8 @@ test "self_upgrade_io promotes canary, preserves kobo.prev, rolls back on failur
     try std.testing.expectEqual(@as(u32, 0), same.consecutive_failures);
 
     // Fail-closed invariant: corrupt upgrade state JSON freezes self-upgrade instead of resetting.
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = state_dir ++ "/self_upgrade.state.json", .data = "{corrupt" });
-    var corrupt = try loadUpgradeState(gpa, io, state_dir);
+    try store.state.put(state_key, "{corrupt");
+    var corrupt = try loadUpgradeState(gpa, &store.state);
     defer corrupt.deinit();
     try std.testing.expect(corrupt.state.frozen);
 }

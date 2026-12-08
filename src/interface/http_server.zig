@@ -240,7 +240,7 @@ fn handleState(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteRespons
 }
 
 fn handleGateway(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
-    var gw = try gateway_mod.Gateway.init(gpa, s.io, s.state_dir);
+    var gw = try gateway_mod.Gateway.init(gpa, s.io, s.state_dir, &s.state);
     defer gw.deinit();
     return .{ .status = .ok, .content_type = "application/json", .body = try gw.serializeJsonAlloc(gpa) };
 }

@@ -87,6 +87,10 @@ fn schemaSql(comptime d: Dialect) [:0]const u8 {
         sql = sql ++ "CREATE INDEX IF NOT EXISTS runs_by_started ON runs(started_at);\n";
         sql = sql ++ "CREATE TABLE IF NOT EXISTS holdouts(project_id TEXT NOT NULL, name TEXT NOT NULL, script TEXT NOT NULL, " ++
             "created_at " ++ d.int ++ " NOT NULL, PRIMARY KEY(project_id, name));\n";
+        // Small state that used to be files in the state dir (`state_db.zig`).
+        sql = sql ++ "CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at " ++ d.int ++ " NOT NULL);\n";
+        sql = sql ++ "CREATE TABLE IF NOT EXISTS usage(id " ++ d.serial ++ ", doc TEXT NOT NULL);\n";
+        sql = sql ++ "CREATE TABLE IF NOT EXISTS audits(seq " ++ d.int ++ " PRIMARY KEY, created_at " ++ d.int ++ " NOT NULL, markdown TEXT NOT NULL);\n";
         return std.fmt.comptimePrint("{s}", .{sql});
     }
 }
@@ -126,7 +130,7 @@ test "both dialects come from one declaration" {
     try std.testing.expect(std.mem.indexOf(u8, sqlite_schema_sql, "events(id INTEGER PRIMARY KEY AUTOINCREMENT, doc TEXT NOT NULL") != null);
     inline for (.{ sqlite_schema_sql, pg_schema_sql }) |sql| {
         try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, sql, "CREATE INDEX"));
-        try std.testing.expectEqual(@as(usize, entity_tables.len + 6), std.mem.count(u8, sql, "CREATE TABLE"));
+        try std.testing.expectEqual(@as(usize, entity_tables.len + 9), std.mem.count(u8, sql, "CREATE TABLE"));
     }
 }
 

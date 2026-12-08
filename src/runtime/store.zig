@@ -9,6 +9,7 @@ const schema = @import("store_schema.zig");
 const queues = @import("store_queues.zig");
 const run_log = @import("run_log.zig");
 const holdouts = @import("store_holdouts.zig");
+const store_side = @import("store_side.zig");
 pub const IntakeJob = queues.IntakeJob;
 const entity_tables = schema.entity_tables;
 const counter_fields = schema.counter_fields;
@@ -17,20 +18,24 @@ const counter_fields = schema.counter_fields;
 /// Postgres when `KOBO_DATABASE_URL` is set (`db.zig`; same SQL, a few dialect `pick`s).
 /// `<state_dir>/kobo.db` (WAL) holds one table per entity (`id`, JSON `doc`, `version`, generated
 /// query columns), `meta` counters, an append-only `events` table, `leases`, `intake_jobs`,
-/// `holdouts`, and `runs` (written by worker threads through `runs`, a `RunLog` with its own connection).
+/// `holdouts`, and the tables worker threads write through the one side connection (`side`):
+/// `runs` (via `runs`, a `RunLog`) and `kv`, `usage`, `audits` (via `state`, a `StateDb`).
 /// `save` writes, in one transaction, only rows this process changed. Each write is guarded by the
 /// row version it loaded; if another process (the API, another worker) changed the row meanwhile,
 /// the two edits are merged per field (`row_merge.merge3`, theirs wins a true conflict) and the
-/// merged row is patched back into memory. A legacy `ledger.state.json` and a legacy
-/// `holdouts/` script tree are imported once.
+/// merged row is patched back into memory. A legacy `ledger.state.json`, a legacy `holdouts/`
+/// script tree, and legacy state files (`state_import.zig`) are imported when found.
 pub const Store = struct {
     gpa: Allocator,
     io: Io,
     state_dir: []u8,
     ledger: ledger_mod.Ledger,
     db: db_mod.Db,
-    /// Subprocess runs; pass it to the runner. Safe to use from worker threads.
+    /// The side connection (`store_side.zig`), and the two stores on it, safe from worker threads:
+    /// subprocess runs (pass `runs` to the runner) and gateway/upgrade state, usage, audits.
+    side: *db_mod.SideDb,
     runs: *run_log.RunLog,
+    state: @import("state_db.zig").StateDb,
     /// "<table>\x00<id>" -> the row as this process last loaded or wrote it.
     saved: std.StringHashMapUnmanaged(SavedRow) = .empty,
     merge_conflicts: u32 = 0,
@@ -51,27 +56,30 @@ pub const Store = struct {
         defer gpa.free(db_path);
 
         var main_db = if (database_url) |u| try db_mod.Db.openPg(io, gpa, u) else try db_mod.Db.open(db_path);
-        const runs = blk: {
-            errdefer main_db.close();
-            break :blk try run_log.RunLog.open(gpa, io, db_path, database_url);
+        const side = store_side.Side.open(gpa, io, db_path, database_url) catch |err| {
+            main_db.close();
+            return err;
         };
         var self: Store = .{
             .gpa = gpa,
             .io = io,
             .state_dir = gpa.dupe(u8, state_dir) catch |err| {
-                runs.close();
+                side.close();
                 main_db.close();
                 return err;
             },
             .ledger = ledger_mod.Ledger.init(gpa),
             .db = main_db,
-            .runs = runs,
+            .side = side.db,
+            .runs = side.runs,
+            .state = side.state,
         };
         errdefer self.deinit();
         try schema.ensure(&self.db);
         self.syncClock();
         try self.migrateLegacyJson();
         _ = try self.importLegacyHoldouts();
+        _ = try @import("state_import.zig").importFiles(gpa, io, state_dir, &self.state);
         try self.reload();
         return self;
     }
@@ -79,7 +87,8 @@ pub const Store = struct {
     pub fn deinit(self: *Store) void {
         self.clearSaved();
         self.saved.deinit(self.gpa);
-        self.runs.close();
+        self.runs.deinit();
+        self.side.close();
         self.db.close();
         self.ledger.deinit();
         self.gpa.free(self.state_dir);

@@ -15,10 +15,11 @@ pub const AuditReport = struct {
     graduation_candidates: u32,
     proposals_filed: u32 = 0,
     patterns: [6]audit_mod.PatternCount,
-    report_path: []u8,
+    /// "audit-<seq>": the report's row in the `audits` table.
+    report_id: []u8,
 
     pub fn deinit(self: *AuditReport, gpa: Allocator) void {
-        gpa.free(self.report_path);
+        gpa.free(self.report_id);
     }
 };
 
@@ -32,11 +33,9 @@ pub const OwnedUpgradeState = self_upgrade_io.OwnedUpgradeState;
 /// The audit is a nightly job: due when no report was written in the last `min_interval_s`.
 pub fn auditDue(store: *store_mod.Store, min_interval_s: i64) bool {
     limits.assert(min_interval_s > 0);
-    const dir = std.fmt.allocPrint(store.gpa, "{s}/audits", .{store.state_dir}) catch return true;
-    defer store.gpa.free(dir);
-    const st = Io.Dir.cwd().statFile(store.io, dir, .{}) catch return true;
-    const now = Io.Clock.now(.real, store.io).nanoseconds;
-    return now - st.mtime.nanoseconds >= @as(i96, min_interval_s) * std.time.ns_per_s;
+    const last = store.state.lastAuditAt() catch return true;
+    store.syncClock();
+    return store.ledger.clock_unix - last >= min_interval_s;
 }
 
 pub fn runNightlyAudit(store: *store_mod.Store) !AuditReport {
@@ -59,25 +58,22 @@ fn runNightlyAuditInternal(store: *store_mod.Store, publish_proposals: bool, rep
     defer store.gpa.free(raw);
     machine.ingestJsonl(raw);
 
-    const audits_dir = try std.fmt.allocPrint(store.gpa, "{s}/audits", .{store.state_dir});
-    defer store.gpa.free(audits_dir);
-    try Io.Dir.cwd().createDirPath(store.io, audits_dir);
-
-    const path = try std.fmt.allocPrint(store.gpa, "{s}/audit-{d}.md", .{ audits_dir, store.ledger.next_seq });
-    errdefer store.gpa.free(path);
+    const seq = store.ledger.next_seq;
+    const report_id = try std.fmt.allocPrint(store.gpa, "audit-{d}", .{seq});
+    errdefer store.gpa.free(report_id);
     const md = try machine.renderMarkdownAlloc(store.gpa);
     defer store.gpa.free(md);
-    try Io.Dir.cwd().writeFile(store.io, .{ .sub_path = path, .data = md });
+    try store.state.putAudit(seq, store.ledger.clock_unix, md);
 
     const filed = if (publish_proposals) github_io.publishAuditProposals(store.gpa, store.io, repo_slug, &machine) else 0;
-    try store.ledger.appendEvent("audit.nightly_completed", "audit-engine", "META", "AUDIT", path);
+    try store.ledger.appendEvent("audit.nightly_completed", "audit-engine", "META", "AUDIT", report_id);
     if (filed > 0) {
         const msg = try std.fmt.allocPrint(store.gpa, "Filed {d} deduplicated kobo:proposal friction issue(s)", .{filed});
         defer store.gpa.free(msg);
         try store.ledger.appendEvent("audit.proposals_filed", "audit-engine", "META", "AUDIT", msg);
     }
     try store.save();
-    return .{ .total_events = machine.total_events, .graduation_candidates = machine.graduationCandidates(), .proposals_filed = filed, .patterns = machine.patterns, .report_path = path };
+    return .{ .total_events = machine.total_events, .graduation_candidates = machine.graduationCandidates(), .proposals_filed = filed, .patterns = machine.patterns, .report_id = report_id };
 }
 
 pub fn syncGitHubCi(store: *store_mod.Store, project_id: []const u8, repo_slug: ?[]const u8, override_json: ?[]const u8) !ci_watch.CiSyncSummary {
@@ -131,10 +127,7 @@ fn fetchGhRuns(gpa: Allocator, io: Io, repo_slug: ?[]const u8) ![]u8 {
     return fetchGhRunsForBranch(gpa, io, repo_slug, ci_watch.fallback_watch_branch);
 }
 
-pub fn loadUpgradeState(gpa: Allocator, io: Io, state_dir: []const u8) !OwnedUpgradeState {
-    return self_upgrade_io.loadUpgradeState(gpa, io, state_dir);
-}
-
+pub const loadUpgradeState = self_upgrade_io.loadUpgradeState;
 pub const saveUpgradeState = self_upgrade_io.saveUpgradeState;
 pub const unfreezeUpgradeState = self_upgrade_io.unfreezeUpgradeState;
 pub const runSelfUpgrade = self_upgrade_io.runSelfUpgrade;

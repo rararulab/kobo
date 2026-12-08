@@ -141,7 +141,7 @@ pub fn runParallelPool(
 /// follows the implement group.
 fn agentStarvedStages(store: *store_mod.Store, hooks: driver.StepHooks) !std.EnumSet(model.Stage) {
     var set: std.EnumSet(model.Stage) = .initEmpty();
-    var gw = try gateway_mod.Gateway.init(store.gpa, store.io, store.state_dir);
+    var gw = try gateway_mod.Gateway.init(store.gpa, store.io, store.state_dir, &store.state);
     defer gw.deinit();
     if (hooks.implement_cmd == null and !gw.groupAvailable("implement")) {
         set.insert(.implementing);
@@ -557,7 +557,7 @@ test "runtime pool claims an erroring ticket once per run instead of hot-looping
     defer store.deinit();
     {
         // Only agent is out of quota -> every implement dispatch fails with AllAgentsUnavailable.
-        var gw = try gateway_mod.Gateway.init(gpa, io, tmp_dir);
+        var gw = try gateway_mod.Gateway.init(gpa, io, tmp_dir, &store.state);
         defer gw.deinit();
         const a = gw.arena.allocator();
         gw.profiles.clearRetainingCapacity();
