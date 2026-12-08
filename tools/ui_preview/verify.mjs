@@ -279,6 +279,12 @@ function startServer() {
         res.end(JSON.stringify({ nodes: [{ name: "local-rara", timestamp: nowSec }] }));
         return;
       }
+      if (urlPath === "/api/v1/stream") {
+        // Server-sent events: hold the connection open with a heartbeat, like the real API.
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        res.write(": ok\n\n");
+        return;
+      }
       if (urlPath === "/api/v1/telemetry") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(MOCK_TELEMETRY));
@@ -342,20 +348,20 @@ async function main() {
     await page.screenshot({ path: path.join(outDir, "ticket-detail-dark.png") });
 
     // Return to Board, toggle Light theme
-    await page.getByRole("button", { name: "Issues" }).first().click();
-    await page.getByRole("button", { name: "Toggle theme" }).click();
+    await page.getByRole("button", { name: "工单", exact: true }).first().click();
+    await page.getByRole("button", { name: "切换主题" }).click();
     await assertCleanDom("board-light");
     await page.screenshot({ path: path.join(outDir, "board-light.png") });
-    await page.getByRole("button", { name: "Toggle theme" }).click();
+    await page.getByRole("button", { name: "切换主题" }).click();
 
     // Check Agents & Runtimes view
-    await page.getByRole("button", { name: "Agents & Runtimes" }).first().click();
+    await page.getByRole("button", { name: "智能体", exact: true }).first().click();
     await page.getByText("agy-primary").first().waitFor({ timeout: 5000 });
     await assertCleanDom("agents-dark");
     await page.screenshot({ path: path.join(outDir, "agents-dark.png") });
 
     // Check Autopilots & Event Stream message rendering
-    await page.getByRole("button", { name: "Autopilots & Ops" }).first().click();
+    await page.getByRole("button", { name: "运维", exact: true }).first().click();
     await page.getByText("zig build check & bun run check passed").waitFor({ timeout: 5000 });
     await assertCleanDom("autopilots-dark");
 
