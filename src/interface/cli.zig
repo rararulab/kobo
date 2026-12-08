@@ -24,6 +24,7 @@ const args_mod = @import("args.zig");
 const cli_project = @import("cli_project.zig");
 const cli_holdout = @import("cli_holdout.zig");
 const venture_io = @import("../runtime/venture_io.zig");
+const notify_io = @import("../runtime/notify_io.zig");
 const repo_sync_io = @import("../runtime/repo_sync_io.zig");
 
 pub const Context = struct {
@@ -239,6 +240,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             const lc = try repo_sync_io.syncAllIssueLifecycle(ctx.store, home, argv.str("--repo"));
             if (lc.updated + lc.failed > 0) try ctx.out.print("  issues: labels updated={d} failed={d}\n", .{ lc.updated, lc.failed });
         }
+        if (argv.has("--ci-sync")) try notifyFounder(ctx, ci); // coordinator only: workers never notify
 
         if (argv.has("--audit") and lifecycle.auditDue(ctx.store, 20 * 3600)) {
             var rep = if (argv.has("--issue-sync") or argv.has("--propose"))
@@ -257,6 +259,13 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             if (up.frozen) break;
         }
     }
+}
+
+/// Founder notifications, on when `KOBO_NOTIFY_URL` is set (see deploy/README.md). Best-effort.
+fn notifyFounder(ctx: *Context, ci: repo_sync_io.CiTotals) !void {
+    const cfg = notify_io.configFrom(ctx.getEnv("KOBO_NOTIFY_URL"), ctx.getEnv("KOBO_NOTIFY_KIND"), ctx.getEnv("KOBO_TELEGRAM_CHAT_ID")) orelse return;
+    const n = notify_io.run(ctx.store, cfg, .{ .checked = ci.checked, .red = ci.red });
+    if (n.sent + n.failed > 0) try ctx.out.print("  notify: sent={d} failed={d}\n", .{ n.sent, n.failed });
 }
 
 /// Skips the pool (no ticket churn, no budget burn) while every implement agent is out of quota/auth.
