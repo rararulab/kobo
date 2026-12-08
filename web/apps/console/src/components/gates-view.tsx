@@ -1,14 +1,7 @@
 import { MarkdownContent } from "@/components/markdown-content";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { Section } from "@/components/ui/section";
+import { cn } from "@/lib/utils";
 import { formatUsd } from "@kobo/sdk";
 import type { HumanGate, KoboClient } from "@kobo/sdk";
 import { useState } from "react";
@@ -42,74 +35,64 @@ export function GatesView({ gates, client, onResolved }: GatesViewProps) {
   }
 
   return (
-    <div>
-      {pending.length === 0 ? (
-        <div className="border-b border-border px-6 py-12 text-center">
-          <h2 className="mb-1 text-sm font-semibold">No pending founder decisions</h2>
-          <p className="mx-auto max-w-[46ch] text-xs text-muted-foreground">
-            Autonomous agents pause here only for billing approval, secret authorization, or
-            exhausted research budgets.
-          </p>
-        </div>
-      ) : (
-        pending.map((g) => (
-          <div
-            key={g.id}
-            className="flex flex-wrap items-start justify-between gap-4 border-b border-border px-4 py-3"
-          >
-            <div className="flex max-w-[68ch] flex-col gap-1">
-              <div className="flex items-center gap-2">
-                <Badge variant="warn">{g.category}</Badge>
-                <span className="font-mono text-xs text-muted-foreground">
-                  {g.id} · {g.project_id}/{g.ticket_id}
-                </span>
-              </div>
-              <MarkdownContent content={g.prompt} />
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <Button disabled={busyId === g.id} onClick={() => void resolve(g.id, true, 500)}>
-                Approve (+{formatUsd(500)})
-              </Button>
-              <Button
-                variant="destructive"
-                disabled={busyId === g.id}
-                onClick={() => void resolve(g.id, false, 0)}
-              >
-                Reject
-              </Button>
-            </div>
+    <div className="flex flex-col gap-8">
+      <Section label="Waiting on you" count={pending.length}>
+        {pending.length === 0 ? (
+          <div className="px-4 py-8 text-center text-label text-muted-foreground">
+            Nothing to decide. Agents stop here only for budget, secrets, or research that ran out.
           </div>
-        ))
-      )}
+        ) : (
+          pending.map((g) => (
+            <div key={g.id} className="flex flex-wrap items-start justify-between gap-4 px-5 py-4">
+              <div className="flex max-w-[72ch] flex-col gap-1.5">
+                <div className="flex items-center gap-2 text-caption text-muted-foreground">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--state-warn)]" />
+                  <span className="text-foreground">{g.category.replace(/_/g, " ")}</span>·
+                  <span className="font-mono">{g.ticket_id}</span>·
+                  <span className="font-mono">{g.id}</span>
+                </div>
+                <MarkdownContent content={g.prompt} />
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  variant="outline"
+                  disabled={busyId === g.id}
+                  onClick={() => void resolve(g.id, false, 0)}
+                >
+                  Reject
+                </Button>
+                <Button disabled={busyId === g.id} onClick={() => void resolve(g.id, true, 500)}>
+                  Approve +{formatUsd(500)}
+                </Button>
+              </div>
+            </div>
+          ))
+        )}
+      </Section>
 
       {resolved.length > 0 ? (
-        <div className="p-4">
-          <h2 className="mb-2.5 text-[13px] font-semibold">Resolved Gates ({resolved.length})</h2>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>ID</TableHead>
-                <TableHead>Category</TableHead>
-                <TableHead>Ticket</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Note</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {resolved.map((g) => (
-                <TableRow key={g.id}>
-                  <TableCell className="font-mono text-muted-foreground">{g.id}</TableCell>
-                  <TableCell>{g.category}</TableCell>
-                  <TableCell className="font-mono text-muted-foreground">{g.ticket_id}</TableCell>
-                  <TableCell>
-                    <Badge variant={g.status === "approved" ? "live" : "danger"}>{g.status}</Badge>
-                  </TableCell>
-                  <TableCell>{g.resolution_note}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+        <Section label="Resolved" count={resolved.length}>
+          {resolved.map((g) => (
+            <div key={g.id} className="flex items-center gap-3 px-4 py-3">
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                  g.status === "approved" ? "bg-[var(--state-live)]" : "bg-[var(--state-danger)]",
+                )}
+              />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-body text-foreground">
+                  {g.resolution_note || g.category}
+                </div>
+                <div className="text-caption text-muted-foreground">
+                  {g.status} · {g.category.replace(/_/g, " ")} ·{" "}
+                  <span className="font-mono">{g.ticket_id}</span> ·{" "}
+                  <span className="font-mono">{g.id}</span>
+                </div>
+              </div>
+            </div>
+          ))}
+        </Section>
       ) : null}
     </div>
   );

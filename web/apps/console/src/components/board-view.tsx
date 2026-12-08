@@ -59,7 +59,7 @@ export function BoardView({
     <div className="flex h-full flex-col">
       <LiveActivityStrip activeRuns={activeRuns} onSelectTicket={onSelectTicket} />
 
-      <div className="scrollbar-slim flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto p-4 sm:snap-none">
+      <div className="scrollbar-slim flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto sm:snap-none">
         {BOARD_COLUMNS.map((col, colIdx) => {
           const colTickets = tickets
             .filter((t) => col.stages.includes(t.stage))
@@ -72,10 +72,10 @@ export function BoardView({
               key={col.id}
               aria-label={`${col.label} column`}
               style={{ animationDelay: `${colIdx * 30}ms` }}
-              // Phones: one column per screen, empty columns hidden (the first one is usually empty).
+              // Empty columns are hidden; phones show one column per screen.
               className={cn(
-                "kobo-enter flex w-[85vw] shrink-0 snap-start flex-col rounded-xl bg-board-column p-2 sm:w-[296px]",
-                colTickets.length === 0 && "max-sm:hidden",
+                "kobo-enter flex h-fit max-h-full w-[85vw] shrink-0 snap-start flex-col rounded-2xl bg-[var(--seg-track)] p-2 sm:w-[296px]",
+                colTickets.length === 0 && "hidden",
               )}
             >
               <header className="flex items-center justify-between px-1.5 pb-2 pt-1">

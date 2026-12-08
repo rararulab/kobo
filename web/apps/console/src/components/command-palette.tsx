@@ -1,4 +1,4 @@
-import type { ConsoleView } from "@/components/app-rail";
+import type { ConsoleView } from "@/components/top-nav";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { Ticket } from "@kobo/sdk";
 import { useEffect, useRef, useState } from "react";
