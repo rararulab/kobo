@@ -316,12 +316,16 @@ const MUTATION_PATHS = new Set([
   "/api/v1/tickets/actions",
   "/api/v1/gates/resolve",
   "/api/v1/loop/trigger",
+  "/api/v1/agents/credentials",
+  "/api/v1/agents/enabled",
 ]);
 
 const ACTOR_PATHS = new Set([
   "/api/v1/tickets/comment",
   "/api/v1/tickets/actions",
   "/api/v1/intake",
+  "/api/v1/agents/credentials",
+  "/api/v1/agents/enabled",
 ]);
 
 /** Comments and planner requests are attributed to the signed-in GitHub user, never the client. */

@@ -379,6 +379,8 @@ export function App() {
                     gateway={data?.gateway}
                     connect={data?.agent_connect}
                     usage={usage}
+                    client={client}
+                    onChanged={() => void refresh()}
                   />
                 ) : view === "incidents" ? (
                   <IncidentsView

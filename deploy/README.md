@@ -150,6 +150,22 @@ kubectl -n kobo create secret generic kobo-agent-gemini-impl --from-literal=GEMI
 kubectl -n kobo create secret generic kobo-agent-env --from-literal=GEMINI_API_KEY='<key>'
 ```
 
+**From the console (no kubectl).** On the 智能体 page, 「接入智能体」 (or a row's 「接入/管理」)
+opens a tile grid. An API Key tile (Anthropic, OpenAI for Codex, Gemini), or the Claude 订阅 tile
+(paste the token from `claude setup-token`), takes a pasted key. 保存 sends it to
+`POST /api/v1/agents/credentials` (`{profile_id, key, value}`, or `action: "clear"`). The API pod
+writes it to `kobo-agent-<id>` with `kubectl apply --server-side`, the secret on stdin, under a
+field manager of its own per key (`kobo-api/<KEY>`). So a clear removes only that key, keys written
+with plain kubectl stay, and the API needs `patch` (plus `create` for a new secret) but never
+`get`. Only allowlisted keys of the profile's kind are accepted (the table above), as one line of
+printable ASCII up to 2048 bytes. The value is never logged, returned, stored in the database or
+put in an event; the event `agent.credential_set` holds only the profile id and key name. The key
+name is recorded in kv `agent_credentials:<id>`, which status counts as present while the secret is
+unreadable, and a save clears the profile's cooldown so its next run tries it. The row toggle
+(`POST /api/v1/agents/enabled`) turns a profile on or off for routing. Outside a cluster the API
+answers `NotInCluster`. The Role (kobo-gitops) lists the secret names it may patch: a new profile
+needs its `kobo-agent-<id>` added there.
+
 **Login-dir path (subscription logins, several accounts of one kind).** This opens an interactive
 pod on the sandbox image with `agent-homes/<id>` as `$HOME`, creating the directory first. Run
 the CLI's own login there, then `exit`. The login stays on the volume. From then on that
@@ -167,8 +183,7 @@ routing group, then log each one in.
 credentials come from (secret, home or none) and its current unavailable reason. The coordinator
 saves this once a cycle, and the console's 智能体 page shows it as 未接入 / 已接入 / 冷却中, with a
 one-line hint. Kobo's ServiceAccount may create pods that reference these secrets, but it cannot
-read them. So until kobo-gitops grants `get` on those secret names (`resourceNames`), a profile
-without a home login shows 未知.
+read them. So a profile without a home login, or a key saved from the console, shows 未知.
 
 ```sh
 kubectl -n kobo exec deploy/kobo-coordinator -- kobo --state-dir /work/repo/.factory agent status
