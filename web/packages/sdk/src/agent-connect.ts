@@ -28,8 +28,7 @@ export interface AgentConnectReport {
 }
 
 export interface AgentConnection {
-  label: "未接入" | "已接入" | "冷却中" | "未知";
-  tone: "live" | "warn" | "danger";
+  label: "未接入" | "已接入" | "冷却中";
   reason: string;
   /** One line on how to connect it; empty when nothing is needed. */
   hint: string;
@@ -64,46 +63,96 @@ export function liveUnavailableReason(
   return c?.binary && reason.startsWith("missing") ? "" : reason;
 }
 
-/** The 智能体 page's connection status for a profile; null before the first saved report. */
-export function selectAgentConnection(
-  p: Pick<AgentProfile, "id" | "cooldown_until" | "unavailable_reason">,
+/** agy is not published to npm, so the k8s image cannot carry it. */
+export function isAgentUnsupported(p: Pick<AgentProfile, "kind">): boolean {
+  return p.kind === "agy";
+}
+
+/**
+ * Whether a profile can take work: the one rule behind the 智能体 rows, the 总览 counts, the 工单
+ * alert and (as `availability` in `src/engine/agent_connect.zig`) the `factory_agents` metric.
+ * cooling: it has a login, but cannot run until its cooldown ends or the login is fixed.
+ */
+export type AgentState = "off" | "unsupported" | "unconnected" | "cooling" | "available";
+
+export interface AgentStatus {
+  state: AgentState;
+  /** The failure that still stands; empty when there is none. */
+  reason: string;
+}
+
+type StatusProfile = Pick<
+  AgentProfile,
+  "id" | "kind" | "bin" | "enabled" | "cooldown_until" | "unavailable_reason" | "last_ok_at"
+>;
+
+/** A quota heals by itself when its cooldown ends, and says the login works. */
+const isQuotaReason = (reason: string) => reason.startsWith("quota") && !isAuthReason(reason);
+
+/** A run passed since the last key change and the last failure (running out of quota is not one). */
+function provenByRun(p: StatusProfile, c: AgentConnectProfile): boolean {
+  const reason = p.unavailable_reason ?? "";
+  return (p.last_ok_at ?? 0) > (c.set_at ?? 0) && (!reason || isQuotaReason(reason));
+}
+
+export function agentState(
+  p: StatusProfile,
+  profiles: readonly StatusProfile[],
   report: AgentConnectReport | null | undefined,
   nowSec: number,
+): AgentStatus {
+  if (!p.enabled) return { state: "off", reason: "" };
+  if (isAgentUnsupported(p)) return { state: "unsupported", reason: "" };
+  const c = report?.profiles.find((x) => x.id === p.id);
+  let reason = liveUnavailableReason(p, c);
+  if (c) {
+    const hasKey = (c.set_keys ?? []).length > 0;
+    if (c.state === "unconnected" || (c.state === "unknown" && !hasKey && !provenByRun(p, c))) {
+      return { state: "unconnected", reason };
+    }
+  } else {
+    // Without a report, a profile that has not run yet shares what others learned about its CLI.
+    const sibling = profiles
+      .filter((x) => x.enabled && x.unavailable_reason && x.kind === p.kind && x.bin === p.bin)
+      .pop();
+    reason ||= sibling?.unavailable_reason ?? "";
+    if (isAuthReason(reason) || reason.startsWith("missing")) {
+      return { state: "unconnected", reason };
+    }
+  }
+  // A cooldown without a reason (a failed task) does not stop the gateway from using the agent.
+  const blocked = reason !== "" && (p.cooldown_until > nowSec || !isQuotaReason(reason));
+  return { state: blocked ? "cooling" : "available", reason };
+}
+
+/** Why a profile is connected or not, and how to connect it; null before the first saved report. */
+export function selectAgentConnection(
+  p: Pick<AgentProfile, "id">,
+  { state, reason }: AgentStatus,
+  report: AgentConnectReport | null | undefined,
 ): AgentConnection | null {
   const c = report?.profiles.find((x) => x.id === p.id);
   if (!c) return null;
-  if (c.state === "unconnected") {
-    const reason = c.binary ? "没有凭据：既无 secret 也无登录目录" : `镜像中没有 ${c.bin}`;
-    return { label: "未接入", tone: "danger", reason, hint: connectHint(c) };
+  if (state === "cooling") {
+    return { label: "冷却中", reason, hint: isAuthReason(reason) ? connectHint(c) : "" };
   }
-  const unavailable = liveUnavailableReason(p, c);
-  // Kobo cannot read the secret, but the CLI said it is not logged in and the console saved no
-  // key for it: that is a missing login, not an unknown.
-  const auth = isAuthReason(unavailable);
-  if (auth && c.state !== "connected" && (c.set_keys ?? []).length === 0) {
-    return {
-      label: "未接入",
-      tone: "danger",
-      reason: `还没登录：${unavailable}`,
-      hint: connectHint(c),
-    };
+  if (c.state === "unconnected" || state === "unconnected") {
+    const why = !c.binary
+      ? `镜像中没有 ${c.bin}`
+      : isAuthReason(reason)
+        ? `还没登录：${reason}`
+        : c.state === "unconnected"
+          ? "没有凭据：既无 secret 也无登录目录"
+          : "没有找到登录或密钥，也没有成功运行过";
+    return { label: "未接入", reason: why, hint: connectHint(c) };
   }
-  if (unavailable && p.cooldown_until > nowSec) {
-    return { label: "冷却中", tone: "warn", reason: unavailable, hint: auth ? connectHint(c) : "" };
-  }
-  if (c.state === "unknown") {
-    return {
-      label: "未知",
-      tone: "warn",
-      reason: "无法确认凭据：Kobo 无权读取 secret，或该 CLI 的登录文件未知",
-      hint: connectHint(c),
-    };
-  }
-  const reason =
+  const source =
     c.credentials === "secret"
       ? `凭据来自 secret（${c.secret === "present" ? c.secret_name : report?.shared_secret}）`
       : c.credentials === "home"
         ? `登录目录 ${c.home}`
-        : "无需凭据";
-  return { label: "已接入", tone: "live", reason, hint: "" };
+        : c.credentials === "not_needed"
+          ? "无需凭据"
+          : "最近一次运行成功";
+  return { label: "已接入", reason: source, hint: "" };
 }

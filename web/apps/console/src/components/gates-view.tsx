@@ -1,7 +1,8 @@
 import { CATEGORY_LABEL, GateCard } from "@/components/gate-card";
 import { MarkdownContent } from "@/components/markdown-content";
 import { Section } from "@/components/ui/section";
-import { addedBudgetFromNote, formatEventTime } from "@/lib/console";
+import { addedBudgetFromNote, formatEventTime, plainTitle } from "@/lib/console";
+import { plainMessage, ticketRef } from "@/lib/plain-text";
 import { cn } from "@/lib/utils";
 import type { HumanGate, KoboClient, Project, Ticket } from "@kobo/sdk";
 import { ChevronRight } from "lucide-react";
@@ -82,11 +83,15 @@ export function GatesView({
                   />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-body text-foreground">
-                      {ticket?.title || g.resolution_note || categoryLabel(g.category)}
+                      {ticket
+                        ? plainTitle(ticket.title)
+                        : plainMessage(g.resolution_note) || categoryLabel(g.category)}
                     </div>
                     <div className="text-caption text-muted-foreground">
                       {GATE_STATUS_LABEL[g.status] ?? g.status} · {categoryLabel(g.category)} ·{" "}
-                      <span className="font-mono">{g.ticket_id || projectName(g.project_id)}</span>
+                      <span className="text-faint-foreground">
+                        {ticket ? ticketRef(ticket) : g.ticket_id || projectName(g.project_id)}
+                      </span>
                       {g.resolved_at ? ` · ${formatEventTime(g.resolved_at)}` : ""}
                     </div>
                   </div>
@@ -128,13 +133,13 @@ export function GatesView({
                       ) : null}
                       <dt className="text-muted-foreground">备注</dt>
                       <dd className="text-foreground [overflow-wrap:anywhere]">
-                        {g.resolution_note || "—"}
+                        {plainMessage(g.resolution_note) || "—"}
                       </dd>
                     </dl>
                     <div>
                       <div className="mb-1 text-caption text-muted-foreground">原始请求</div>
                       <div className="rounded-lg border-[0.5px] border-surface-border bg-surface px-3 py-2">
-                        <MarkdownContent content={g.prompt || "—"} />
+                        <MarkdownContent content={plainMessage(g.prompt) || "—"} />
                       </div>
                     </div>
                     {g.ticket_id ? (

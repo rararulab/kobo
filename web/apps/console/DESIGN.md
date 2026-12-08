@@ -19,9 +19,11 @@ follows it. Reference screenshots are in [`docs/magpie/`](docs/magpie/); the ori
   - logo and name on the left;
   - a centered segmented pill tab group, with a gray track (`--seg-track`) and the active tab as a white pill;
   - icon buttons on the right, plus the one primary action, 新需求;
-  - no sidebar.
+  - no sidebar;
+  - below `lg` the tabs get their own full-width line, so all eight fit a phone.
+- Phones: controls are at least 40px, and pages leave room under the floating 新需求 button.
 - Tabs: 总览 · 项目 · 智能体 · 待办 · 花费 · 运维. 工单 and 运行记录 are drill-down detail. They sit after a thin divider, in smaller, fainter type.
-- Under the tabs (`components/topbar.tsx`): one plain-language sentence saying what the page is for. When a page has no filters, the sentence shares a line with the live connection status.
+- Under the tabs (`components/topbar.tsx`): one plain-language sentence saying what the page is for. The live status is always at the right end of that line; filters, when a page has them, go on the next line.
 
 ## Lists (the core pattern)
 
@@ -62,17 +64,18 @@ follows it. Reference screenshots are in [`docs/magpie/`](docs/magpie/); the ori
 - No gradients, no colored panels, and no dense tables on primary pages.
 - Calm and sparse. Use few words, all of them plain Chinese.
 - No internal jargon on primary surfaces: no ticket stages, "gate", PR numbers or ids. Jargon belongs only in drill-down detail (the ticket page, 运行记录).
+- Titles go through `plainTitle` and Kobo's own English messages through `plainMessage` (`lib/plain-text.ts`). Ids stay as small gray text.
 
 ## Applied in Kobo
 
 - 总览 (`components/overview-view.tsx`):
   - a live strip at the top: a sentence plus big numbers;
-  - one card with a row per project;
+  - one card with a row per project (`components/project-list.tsx`, shared with 项目);
   - each row has an initial, the name, and 「● 状态 · 为什么/进度」;
   - the row's third line gives the requirement summary and the latest outcome in words;
   - a thin progress bar, a spend pill, and 「待你处理 N ›」 when relevant.
   - The status logic lives in `lib/overview.ts`: 进行中 / 空闲 / 受阻 / 暂停, pure and tested.
 - 项目 (`components/projects-view.tsx`):
-  - the same row pattern;
+  - the same project rows as 总览;
   - the detail page shows each 需求 as a disclosure row, with its tickets grouped by stage.
 - 智能体: the Magpie Agents and Add-provider pattern.

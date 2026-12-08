@@ -70,6 +70,8 @@ pub const Health = struct {
     cooldown_until: i64 = 0,
     unavailable_reason: []const u8 = "",
     unavailable_strikes: u32 = 0,
+    /// When a run last passed (unix s; 0 = never): proof the login works, see `agent_connect.zig`.
+    last_ok_at: i64 = 0,
 };
 
 /// What to store when this worker recorded `mine` and another worker may have stored `stored`
@@ -77,9 +79,10 @@ pub const Health = struct {
 /// a cooldown that is still running: a concurrent task failure must not lift a quota cooldown.
 pub fn mergeHealth(stored: Health, mine: Health, cleared: bool, now: i64) Health {
     limits.assert(!cleared or (mine.cooldown_until == 0 and mine.unavailable_strikes == 0));
-    if (cleared) return mine;
-    if (stored.cooldown_until > now and stored.cooldown_until > mine.cooldown_until) return stored;
-    return mine;
+    const keep_stored = !cleared and stored.cooldown_until > now and stored.cooldown_until > mine.cooldown_until;
+    var merged = if (keep_stored) stored else mine;
+    merged.last_ok_at = @max(stored.last_ok_at, mine.last_ok_at);
+    return merged;
 }
 
 fn tail(text: []const u8) []const u8 {
@@ -206,4 +209,7 @@ test "a merged health keeps the longest running cooldown, and a success clears i
     try std.testing.expectEqual(@as(u32, 0), mergeHealth(expired, task, false, now).unavailable_strikes);
     // A success clears even a running cooldown.
     try std.testing.expectEqual(@as(i64, 0), mergeHealth(quota, .{}, true, now).cooldown_until);
+    // The newest success survives a worker that did not see it, whichever side wins.
+    try std.testing.expectEqual(@as(i64, 900), mergeHealth(.{ .last_ok_at = 900 }, task, false, now).last_ok_at);
+    try std.testing.expectEqual(@as(i64, 900), mergeHealth(quota, .{ .last_ok_at = 900 }, false, now).last_ok_at);
 }

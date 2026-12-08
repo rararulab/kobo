@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { AgentConnectProfile, AgentConnectReport } from "./agent-connect";
+import {
+  type AgentConnectProfile,
+  type AgentConnectReport,
+  type AgentState,
+  agentState,
+} from "./agent-connect";
 import {
   AGENT_TILES,
   agentDisplayName,
@@ -14,6 +19,7 @@ import {
   selectAgentCounts,
 } from "./agent-credentials";
 import { KoboClient } from "./client";
+import { selectAgentAlerts } from "./selectors";
 
 const entry = (over: Partial<AgentConnectProfile>): AgentConnectProfile => ({
   id: "codex-impl",
@@ -77,26 +83,17 @@ describe("agent credential helpers", () => {
   });
 
   test("status line: plain words, cooldown in hours", () => {
-    const p = { kind: "codex", enabled: true, cooldown_until: 0, unavailable_reason: "" };
-    const ok = { label: "已接入", tone: "live", reason: "", hint: "" } as const;
-    expect(agentStatusLine(p, ok, 100).text).toBe("已接入 · 可用");
-    expect(agentStatusLine({ ...p, cooldown_until: 100 + 2.5 * 3600 }, ok, 100).text).toBe(
-      "冷却中 · 3 小时后恢复",
-    );
-    expect(agentStatusLine({ ...p, enabled: false }, ok, 100).tone).toBe("off");
-    expect(agentStatusLine(p, { ...ok, label: "未接入", tone: "danger" }, 100).text).toBe(
-      "未接入 · 点「接入」",
-    );
-    const noLogin = {
-      label: "未接入",
-      tone: "danger",
-      reason: "还没登录：auth: x",
-      hint: "",
-    } as const;
-    expect(agentStatusLine(p, noLogin, 100).text).toBe("未接入 · 还没登录，点「接入」");
-    const authNoReport = { ...p, unavailable_reason: "auth: Not logged in" };
-    expect(agentStatusLine(authNoReport, null, 100).text).toBe("未接入 · 还没登录，点「接入」");
-    expect(agentStatusLine(p, null, 100).text).toBe("就绪 · 可用");
+    const p = { kind: "codex", bin: "codex", cooldown_until: 0 };
+    const line = (state: AgentState, reason = "", cooldown_until = 0) =>
+      agentStatusLine({ ...p, cooldown_until }, { state, reason }, 100);
+    expect(line("available").text).toBe("已接入 · 可用");
+    expect(line("cooling", "quota: x", 100 + 2.5 * 3600).text).toBe("冷却中 · 3 小时后恢复");
+    expect(line("cooling", "auth: x", 200).text).toBe("登录失败 · 点「管理」检查");
+    expect(line("cooling", "misconfigured: x").text).toBe("不可用 · 上次没能启动");
+    expect(line("off").tone).toBe("off");
+    expect(line("unconnected")).toEqual({ tone: "warn", text: "还没接入 · 点「接入」" });
+    expect(line("unconnected", "auth: x").text).toBe("未接入 · 还没登录，点「接入」");
+    expect(line("unconnected", "missing: x").text).toBe("未接入 · 没有安装 codex");
     expect(formatRecoverIn(90)).toBe("2 分钟后恢复");
     expect(formatRecoverIn(5)).toBe("5 秒后恢复");
   });
@@ -119,11 +116,11 @@ describe("agent credential helpers", () => {
     expect(ranks).toEqual([4, 2, 0, 1]);
   });
 
-  test("counts: auth failures and agy are not connected; stale missing is ignored", () => {
-    const prof = (id: string, kind: string, unavailable_reason = "") => ({
+  test("production: no readable secret, no login, no run that passed: 0 of 4 connected", () => {
+    const prof = (id: string, unavailable_reason = "") => ({
       id,
-      kind,
-      bin: kind,
+      kind: id.split("-")[0] ?? "",
+      bin: "",
       model: "",
       approval_mode: "",
       print_timeout: "",
@@ -134,21 +131,45 @@ describe("agent credential helpers", () => {
     });
     const gw = {
       profiles: [
-        prof("agy-impl", "agy"),
-        prof("claude-impl", "claude", "auth: Not logged in"),
-        prof("codex-impl", "codex", "other: 401 Unauthorized"),
+        prof("agy-impl", "quota: Individual quota reached"),
+        prof("agy-plan"),
+        prof("gemini-impl", "missing: agent binary not found"),
+        prof("gemini-plan"),
+        prof("codex-impl", "auth: unexpected status 401 Unauthorized"),
+        prof("claude-impl", "auth: Not logged in · Please run /login"),
       ],
     };
     const rep = report(
-      entry({ id: "claude-impl", kind: "claude", bin: "claude" }),
-      entry({ id: "codex-impl" }),
-      entry({ id: "agy-impl", kind: "agy", bin: "agy", binary: false }),
+      ...gw.profiles.map(({ id, kind }) =>
+        kind === "agy"
+          ? entry({ id, kind, bin: kind, binary: false, state: "unconnected" })
+          : entry({ id, kind, bin: kind }),
+      ),
     );
-    expect(selectAgentCounts(gw, rep, 100)).toEqual({ enabled: 3, connected: 0, available: 0 });
-    const stale = { profiles: [prof("gemini-impl", "gemini", "missing: agent binary not found")] };
-    const gem = report(entry({ id: "gemini-impl", kind: "gemini", bin: "gemini" }));
-    expect(selectAgentCounts(stale, gem, 100)).toEqual({ enabled: 1, connected: 1, available: 1 });
-    expect(selectAgentCounts(stale, null, 100)).toEqual({ enabled: 1, connected: 0, available: 0 });
+    expect(selectAgentCounts(gw, rep, 100)).toEqual({ enabled: 4, connected: 0, available: 0 });
+    const alerts = selectAgentAlerts(gw, 100, rep);
+    expect(alerts.map((a) => [a.profile_id, a.category])).toEqual([
+      ["gemini-impl", "unconnected"],
+      ["gemini-plan", "unconnected"],
+      ["codex-impl", "auth"],
+      ["claude-impl", "auth"],
+    ]);
+    const texts = gw.profiles.map(
+      (p) => agentStatusLine(p, agentState(p, gw.profiles, rep, 100), 100).text,
+    );
+    expect(texts.slice(2)).toEqual([
+      "还没接入 · 点「接入」",
+      "还没接入 · 点「接入」",
+      "未接入 · 还没登录，点「接入」",
+      "未接入 · 还没登录，点「接入」",
+    ]);
+    // Saving one key from the console connects that agent, whatever its siblings' state.
+    const one = report(
+      ...rep.profiles.map((c) =>
+        c.id === "gemini-plan" ? { ...c, set_keys: ["GEMINI_API_KEY"] } : c,
+      ),
+    );
+    expect(selectAgentCounts(gw, one, 100)).toEqual({ enabled: 4, connected: 1, available: 1 });
   });
 
   test("login command and error names", () => {

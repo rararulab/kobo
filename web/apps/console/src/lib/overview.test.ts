@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { HumanGate, IntakeJob, Project, ReleaseReceipt, Ticket } from "@kobo/sdk";
+import type { HumanGate, Incident, IntakeJob, Project, ReleaseReceipt, Ticket } from "@kobo/sdk";
 import {
   type ProjectStatusInput,
   deriveProjectStatus,
@@ -238,7 +238,7 @@ describe("latest outcome and spend", () => {
       tk("P-T1", "live", { title: "登录页", updated_at: sec(new Date(2026, 11, 1)) }),
       tk("P-T2", "live", { title: "支付", updated_at: sec(new Date(2026, 11, 5)) }),
     ];
-    expect(latestOutcome("P", tickets, [], now)).toEqual({
+    expect(latestOutcome("P", tickets, [], [], now)).toEqual({
       text: "12-05 交付：支付",
       tone: "live",
     });
@@ -250,10 +250,10 @@ describe("latest outcome and spend", () => {
         created_at: sec(new Date(2026, 11, 7)),
         note: "",
       }) as ReleaseReceipt;
-    expect(latestOutcome("P", tickets, [rel("released", "P-T1")], now)?.text).toBe(
+    expect(latestOutcome("P", tickets, [rel("released", "P-T1")], [], now)?.text).toBe(
       "昨天 上线了：登录页",
     );
-    expect(latestOutcome("P", [], [rel("released", "PAPER")], now)).toBeNull();
+    expect(latestOutcome("P", [], [rel("released", "PAPER")], [], now)).toBeNull();
   });
   test("a failed release leads only while unresolved and newer than the last delivery", () => {
     const rel = (status: ReleaseReceipt["status"], ticket_id: string, day: number) =>
@@ -265,23 +265,80 @@ describe("latest outcome and spend", () => {
         note: "Rollback hook failed",
       }) as ReleaseReceipt;
     const doing = [tk("P-T3", "failed", { title: "[p0] ci: 支付" })];
-    expect(latestOutcome("P", doing, [rel("rollback_failed", "P-T3", 7)], now)).toEqual({
+    expect(latestOutcome("P", doing, [rel("rollback_failed", "P-T3", 7)], [], now)).toEqual({
       text: "昨天 上线出了问题，自动撤回也没成功：支付",
       tone: "danger",
     });
     // Its ticket went live since: the delivery leads.
     const fixed = [tk("P-T3", "live", { title: "[GH#12] 支付", updated_at: sec(now) })];
-    expect(latestOutcome("P", fixed, [rel("rollback_failed", "P-T3", 7)], now)).toEqual({
+    expect(latestOutcome("P", fixed, [rel("rollback_failed", "P-T3", 7)], [], now)).toEqual({
       text: "今天 交付：支付",
       tone: "live",
     });
     // An older failure under a newer release, or a newer delivered ticket, is history.
     const old = [rel("rolled_back", "P-T3", 3), rel("released", "P-T4", 5)];
-    expect(latestOutcome("P", doing, old, now)?.tone).toBe("live");
+    expect(latestOutcome("P", doing, old, [], now)?.tone).toBe("live");
     const newer = [...doing, tk("P-T5", "live", { title: "导出", updated_at: sec(now) })];
-    expect(latestOutcome("P", newer, [rel("rollback_failed", "P-T3", 7)], now)?.text).toBe(
+    expect(latestOutcome("P", newer, [rel("rollback_failed", "P-T3", 7)], [], now)?.text).toBe(
       "今天 交付：导出",
     );
+  });
+  test("a failed rollback is over once its incident is", () => {
+    // Production: REL-424 rolled back a commit, not a ticket. CI recovered, so INC-7 was resolved
+    // and its ticket META-T11 cancelled, with no delivery since.
+    const tickets = (stage: Ticket["stage"]) => [
+      tk("P-T10", "live", { title: "导出", updated_at: sec(new Date(2026, 10, 30)) }),
+      tk("P-T11", stage, { title: "[p0] ci:Deploy Web", updated_at: sec(new Date(2026, 11, 7)) }),
+    ];
+    const rollback = (sha: string, day: number) =>
+      ({
+        project_id: "P",
+        ticket_id: "AUTO-ROLLBACK",
+        candidate_sha: sha,
+        status: "rollback_failed",
+        created_at: sec(new Date(2026, 11, day)),
+        note: "Rollback hook failed",
+      }) as ReleaseReceipt;
+    const inc = (sha: string, status: Incident["status"]) =>
+      ({
+        project_id: "P",
+        release_sha: sha,
+        severity: "p0",
+        status,
+        ticket_id: "P-T11",
+      }) as Incident;
+    const outcome = (stage: Ticket["stage"], rels: ReleaseReceipt[], incs: Incident[]) =>
+      latestOutcome("P", tickets(stage), rels, incs, now);
+    const delivered = { text: "11-30 交付：导出", tone: "live" } as const;
+    expect(outcome("cancelled", [rollback("a", 7)], [inc("a", "resolved")])).toEqual(delivered);
+    expect(outcome("cancelled", [rollback("a", 7)], [inc("a", "open")])).toEqual(delivered);
+    expect(outcome("implementing", [rollback("a", 7)], [inc("a", "resolved")])).toEqual(delivered);
+
+    // Still open: it leads, also under a newer failure that is over or a newer delivery.
+    const unresolved = {
+      text: "12-06 上线出了问题，自动撤回也没成功：Deploy Web",
+      tone: "danger",
+    } as const;
+    const open = [inc("a", "open"), inc("b", "resolved")];
+    const rels = [rollback("a", 6), rollback("b", 7)];
+    expect(outcome("implementing", rels, open)).toEqual(unresolved);
+    const shipped = { ...rollback("c", 8), ticket_id: "P-T10", status: "released" } as const;
+    expect(outcome("implementing", [...rels, shipped], open)).toEqual(unresolved);
+    // Nothing links it to an incident: it shows until something newer is delivered.
+    expect(outcome("cancelled", [rollback("a", 7)], [])?.text).toBe(
+      "昨天 上线出了问题，自动撤回也没成功",
+    );
+  });
+  test("a failed release of a cancelled ticket is over", () => {
+    const failed = {
+      project_id: "P",
+      ticket_id: "P-T1",
+      status: "rolled_back",
+      created_at: sec(now),
+      note: "",
+    } as ReleaseReceipt;
+    expect(latestOutcome("P", [tk("P-T1", "cancelled")], [failed], [], now)).toBeNull();
+    expect(latestOutcome("P", [tk("P-T1", "failed")], [failed], [], now)?.tone).toBe("danger");
   });
   test("today's spend only counts projects whose day counter is today", () => {
     const ps = [

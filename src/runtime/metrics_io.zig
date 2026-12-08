@@ -48,6 +48,7 @@ test "/metrics gathers agents, the last loop cycle and today's spend from the st
         var gw = try gateway_mod.Gateway.init(gpa, io, dir, &s.state);
         defer gw.deinit();
         gw.findProfile("codex-impl").?.cooldown_until = now + 600;
+        gw.findProfile("codex-impl").?.unavailable_reason = "quota: Resets in 10m";
         gw.findProfile("claude-impl").?.unavailable_reason = "auth: Not logged in";
         try gw.save();
     }
@@ -71,33 +72,41 @@ test "/metrics gathers agents, the last loop cycle and today's spend from the st
 
     const body = try renderAlloc(&s, gpa);
     defer gpa.free(body);
-    // No saved report yet: both agy profiles (unsupported) and the logged-out claude are out.
-    try std.testing.expect(std.mem.indexOf(u8, body, "factory_agents{state=\"available\"} 2\nfactory_agents{state=\"cooling\"} 1\nfactory_agents{state=\"not_connected\"} 3\n") != null);
+    // No saved report yet: claude is logged out, and both agy profiles (unsupported) do not count.
+    try std.testing.expect(std.mem.indexOf(u8, body, "factory_agents{state=\"available\"} 2\nfactory_agents{state=\"cooling\"} 1\nfactory_agents{state=\"not_connected\"} 1\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "factory_spend_today_cents{project=\"M\"} 77\n") != null);
     const age_at = std.mem.indexOf(u8, body, "\nfactory_loop_last_cycle_age_seconds ").? + 1;
     const age_line = body[age_at..][0..std.mem.indexOfScalar(u8, body[age_at..], '\n').?];
     const age = try std.fmt.parseInt(i64, age_line["factory_loop_last_cycle_age_seconds ".len..], 10);
     try std.testing.expect(age >= 30 and age < 90);
 
-    // A saved report: the image has no gemini, and codex has no credentials.
+    // Production: secrets are unreadable, one gemini has a stale "missing" reason and one never
+    // ran, codex and claude failed to log in. Nothing is connected.
     const none: agent_connect_io.ProfileReport = .{
         .id = "",
         .kind = "gemini",
         .bin = "gemini",
-        .binary = false,
+        .binary = true,
         .secret_name = "",
-        .secret = .absent,
+        .secret = .unknown,
         .home = "",
         .home_login = false,
-        .credentials = .none,
-        .state = .unconnected,
+        .credentials = .unknown,
+        .state = .unknown,
         .unavailable_reason = "",
         .cooldown_until = 0,
     };
-    var profiles = [_]agent_connect_io.ProfileReport{none} ** 3;
-    for (&profiles, [_][]const u8{ "gemini-impl", "gemini-plan", "codex-impl" }) |*p, id| p.id = id;
+    var profiles = [_]agent_connect_io.ProfileReport{none} ** 4;
+    for (&profiles, [_][]const u8{ "gemini-impl", "gemini-plan", "codex-impl", "claude-impl" }) |*p, id| p.id = id;
     try agent_connect_io.save(gpa, &s.state, .{ .checked_at = now, .in_cluster = true, .profiles = &profiles });
+    {
+        var gw = try gateway_mod.Gateway.init(gpa, io, dir, &s.state);
+        defer gw.deinit();
+        gw.findProfile("gemini-impl").?.unavailable_reason = "missing: agent binary not found";
+        gw.findProfile("codex-impl").?.unavailable_reason = "auth: unexpected status 401 Unauthorized";
+        try gw.save();
+    }
     const unconnected = try renderAlloc(&s, gpa);
     defer gpa.free(unconnected);
-    try std.testing.expect(std.mem.indexOf(u8, unconnected, "factory_agents{state=\"available\"} 0\nfactory_agents{state=\"cooling\"} 0\nfactory_agents{state=\"not_connected\"} 6\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, unconnected, "factory_agents{state=\"available\"} 0\nfactory_agents{state=\"cooling\"} 0\nfactory_agents{state=\"not_connected\"} 4\n") != null);
 }

@@ -110,6 +110,24 @@
   p {
     text-wrap: pretty;
   }
+  /* Phones: every control is at least 40px, icon-only ones in both directions. */
+  @media (max-width: 767px) {
+    button,
+    select,
+    summary,
+    input,
+    .touch {
+      min-height: 40px;
+    }
+    button:has(> svg:only-child),
+    .touch {
+      min-width: 40px;
+    }
+    .touch {
+      display: inline-flex;
+      align-items: center;
+    }
+  }
 }
 
 @keyframes kobo-enter {

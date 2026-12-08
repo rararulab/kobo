@@ -6,6 +6,8 @@ import {
   StageIcon,
   TicketFlags,
 } from "@/components/status-glyphs";
+import { plainTitle } from "@/lib/console";
+import { ticketRef } from "@/lib/plain-text";
 import { cn } from "@/lib/utils";
 import {
   type ActiveRunRecord,
@@ -132,8 +134,8 @@ export function BoardView({
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex min-w-0 items-center gap-1.5">
                             <PriorityBars priority={t.priority} />
-                            <span className="truncate font-mono text-caption text-muted-foreground">
-                              {t.id}
+                            <span className="truncate text-caption text-faint-foreground">
+                              {ticketRef(t)}
                             </span>
                           </div>
                           {isRunning ? (
@@ -164,7 +166,7 @@ export function BoardView({
 
                         {/* Row 2: Title */}
                         <p className="mt-1.5 line-clamp-2 text-body font-medium leading-snug text-foreground">
-                          {t.title}
+                          {plainTitle(t.title)}
                         </p>
 
                         {/* Optional Live Agent Console Preview Line */}

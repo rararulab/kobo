@@ -353,6 +353,121 @@ const OLDER_JOB = {
 };
 MOCK_TELEMETRY.requirements = [{ project_id: "META", total: 3, done: 1, planning: 0 }];
 
+/**
+ * Production on 2026-12-08: idle and complete. No agent is connected (Kobo cannot read the secrets,
+ * nothing logged in), and the newest release is a failed rollback: not of a ticket but of a commit,
+ * whose incident is resolved and whose fix ticket was cancelled when CI recovered.
+ */
+function productionTelemetry() {
+  const t = structuredClone(MOCK_TELEMETRY);
+  const [meta] = t.ledger.projects;
+  const [done] = t.ledger.tickets;
+  const at = nowSec - 86400;
+  const ci = "GitHub Actions CI failed on main (Deploy Web (Cloudflare Workers))";
+  Object.assign(t.ledger, {
+    projects: [
+      { ...meta, name: "Kobo Control Plane", description: "", budget_cents: 30000, spent_cents: 21020 },
+      { ...meta, id: "TRADER", name: "trader", description: "", budget_cents: 100000, spent_cents: 0 },
+    ],
+    tickets: [
+      { ...done, title: "[p0] ci:Kobo CI & Architectural Gate", next_step: "Live in production (REL-6)", updated_at: at - 6 * 86400 },
+      {
+        ...done,
+        id: "META-T3",
+        title: "[GH#4] Magpie-style GitHub Issue lifecycle (labels + progress comments), loop pre-pull",
+        kind: "maintenance",
+        stage: "cancelled",
+        priority: 2,
+        budget_cents: 2000,
+        spent_cents: 14810,
+        next_step:
+          "Human Gate GATE-5 rejected: Superseded: the GitHub issue is closed (done or replaced by Flux releases)",
+        updated_at: nowSec - 3600,
+      },
+      {
+        ...done,
+        id: "META-T11",
+        title: "[p0] ci:Deploy Web (Cloudflare Workers)",
+        stage: "cancelled",
+        next_step: "CI recovered: Deploy Web (Cloudflare Workers) green on main at f8496ae11c5e3d0c0cc630af943bd37f0e5568c1",
+        updated_at: at + 5,
+      },
+    ],
+    gates: [
+      {
+        id: "GATE-5",
+        project_id: "META",
+        ticket_id: "META-T3",
+        category: "billing_budget",
+        prompt:
+          "Budget cap reached for META-T3 (ticket 14810/2000c, project 21020/30000c). Approve extra budget to continue.",
+        status: "rejected",
+        resolution_note: "Superseded: the GitHub issue is closed (done or replaced by Flux releases)",
+        resolved_at: nowSec - 3600,
+      },
+    ],
+    incidents: [
+      {
+        id: "INC-7",
+        project_id: "META",
+        fingerprint: "ci:Deploy Web (Cloudflare Workers)",
+        release_sha: "a0bbb0b9132543f256cb72eb0b9c190128643629",
+        severity: "p0",
+        status: "resolved",
+        summary: `${ci}: https://github.com/rararulab/kobo/actions/runs/47807120275`,
+        occurrences: 1,
+        ticket_id: "META-T11",
+      },
+    ],
+    releases: [
+      {
+        release_id: "REL-424",
+        project_id: "META",
+        ticket_id: "AUTO-ROLLBACK",
+        candidate_sha: "a0bbb0b9132543f256cb72eb0b9c190128643629",
+        active_sha: "",
+        status: "rollback_failed",
+        note: "Rollback hook failed",
+        created_at: at,
+      },
+    ],
+  });
+  t.gateway.profiles = [
+    profile("agy-impl", "agy", "quota: error: Individual quota reached."),
+    profile("agy-plan", "agy"),
+    profile("gemini-impl", "gemini", "missing: agent binary not found"),
+    profile("gemini-plan", "gemini"),
+    profile("codex-impl", "codex", "auth: unexpected status 401 Unauthorized: Missing bearer"),
+    profile("claude-impl", "claude", "auth: Not logged in · Please run /login"),
+  ];
+  t.agent_connect.profiles = t.gateway.profiles.map(({ id, kind }) =>
+    connectEntry(id, kind, kind === "agy" ? { binary: false, state: "unconnected" } : {}),
+  );
+  t.events = [
+    {
+      seq: 1,
+      timestamp: at,
+      kind: "ops.incident_opened",
+      actor: "alert-router",
+      project_id: "META",
+      entity_id: "INC-7",
+      message: ci,
+    },
+  ];
+  return Object.assign(t, { active_runs: [], usage: [], intake_jobs: [], requirements: [] });
+}
+
+/** `GET /api/v1/spend` for a window in which agents ran and cost nothing. */
+const ZERO_SPEND = {
+  days: 14,
+  since: (Math.floor(nowSec / 86400) - 13) * 86400,
+  total_cents: 0,
+  estimated_cents: 0,
+  estimated_share: 0,
+  by_day: [],
+  by_profile: [{ profile_id: "claude-impl", agent_kind: "claude", cents: 0, estimated_cents: 0, attempts: 811 }],
+};
+
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
@@ -392,6 +507,11 @@ function startServer() {
       if (urlPath === "/api/v1/intake") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ jobs: [...MOCK_TELEMETRY.intake_jobs, OLDER_JOB] }));
+        return;
+      }
+      if (urlPath === "/api/v1/spend") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(ZERO_SPEND));
         return;
       }
       if (urlPath === "/api/v1/telemetry") {
@@ -489,7 +609,7 @@ async function main() {
     await assertCleanDom("overview-dark");
     await page.screenshot({ path: path.join(outDir, "overview-dark.png") });
     await page.getByRole("button", { name: "项目", exact: true }).first().click();
-    await page.getByText("每日 不限").first().waitFor({ timeout: 5000 });
+    await page.getByText("完成 25% · 1/4").first().waitFor({ timeout: 5000 });
     await page.screenshot({ path: path.join(outDir, "projects-dark.png") });
     await page.getByRole("button", { name: "切换主题" }).click();
 
@@ -541,37 +661,68 @@ async function main() {
     await mobilePage.screenshot({ path: path.join(outDir, "mobile-agents.png"), fullPage: true });
     await mobileCtx.close();
 
-    // Production at v0.19.0: every agent failed with an auth error, so none is connected. The
-    // overview must say so and offer 去接入, not just "智能体都不可用".
-    const unconnected = structuredClone(MOCK_TELEMETRY);
-    for (const p of unconnected.gateway.profiles) {
-      if (p.kind !== "agy") p.unavailable_reason = "auth: Not logged in";
-    }
-    unconnected.agent_connect.profiles = unconnected.agent_connect.profiles.map((c) =>
-      c.kind === "agy" ? c : connectEntry(c.id, c.kind),
-    );
+    const production = productionTelemetry();
     for (const [width, height, name] of [
-      [1440, 900, "overview-unconnected"],
-      [390, 844, "mobile-overview-unconnected"],
+      [1280, 800, "production"],
+      [390, 844, "mobile-production"],
     ]) {
       const c = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2 });
       await c.route((url) => url.pathname === "/api/v1/telemetry", (route) =>
-        route.fulfill({ contentType: "application/json", body: JSON.stringify(unconnected) }),
+        route.fulfill({ contentType: "application/json", body: JSON.stringify(production) }),
       );
       const pg = await c.newPage();
       pg.on("pageerror", (err) => errors.push(`${name} pageerror: ${err.message}`));
+      // Opens a page, waits for `shows`, checks `hides`, and saves it in both themes.
+      const check = async (slug, shows, hides = []) => {
+        await pg.goto(`${baseUrl}/#/${slug}`, { waitUntil: "networkidle" });
+        for (const text of shows) await pg.getByText(text).first().waitFor({ timeout: 10000 });
+        const body = await pg.locator("main").innerText();
+        for (const text of [...hides, "[GH#", "[p0]", "Live in production", "Human Gate"]) {
+          if (body.includes(text)) throw new Error(`[${name}/${slug}] should not show "${text}"`);
+        }
+        const overflow = await pg.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        if (overflow > 2) throw new Error(`[${name}/${slug}] Horizontal overflow (${overflow}px)`);
+        for (let i = 0; i < 2; i++) {
+          const theme = await pg.evaluate(() => (document.documentElement.classList.contains("dark") ? "dark" : "light"));
+          await pg.screenshot({ path: path.join(outDir, `${name}-${slug}-${theme}.png`) });
+          await pg.getByRole("button", { name: "切换主题" }).click();
+          await pg.waitForTimeout(250);
+        }
+      };
+      // The resolved rollback is not the headline; no agent is connected, and agy does not count.
+      const rollback = ["撤回", "回滚", "Rollback"];
+      await check("overview", ["还没有接入智能体，工厂停下了。", "去接入", "0/4", "完成 100% · 1/1"], rollback);
+      const bars = await pg.getByTestId("progress").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().x)));
+      if (new Set(bars).size !== 1) throw new Error(`[${name}] progress bars start at different x: ${bars}`);
+      await check("projects", ["完成 100% · 1/1"], rollback);
+      await check("agents", ["还没接入 · 点「接入」", "未接入 · 还没登录，点「接入」"], ["可用"]);
+      await check("issues", ["local-rara 上没有能运行的智能体", "已上线 · REL-6"]);
+      await check("inbox", ["META-T3 · GH#4"]);
+      await check("ops", ["没有未解决的事故。", "显示已解决 1 个"], ["INC-7 ·", "GitHub Actions CI failed"]);
+      await check("spend", ["近 14 天没有产生花费。", "Claude · 开发"], ["每日花费"]);
+      await check("runs", ["运行记录"]);
+      // Every tab is on screen, whatever the width.
+      for (const tab of await pg.getByRole("navigation", { name: "视图" }).getByRole("button").all()) {
+        const box = await tab.boundingBox();
+        if (!box || box.x < 0 || box.x + box.width > width) {
+          throw new Error(`[${name}] tab ${await tab.innerText()} is off screen`);
+        }
+      }
+      await c.close();
+    }
+
+    // The same rollback with its incident still open does lead.
+    {
+      const unresolved = productionTelemetry();
+      unresolved.ledger.incidents[0].status = "open";
+      unresolved.ledger.tickets.find((t) => t.id === "META-T11").stage = "implementing";
+      const c = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await c.route((url) => url.pathname === "/api/v1/telemetry", (route) =>
+        route.fulfill({ contentType: "application/json", body: JSON.stringify(unresolved) }),
+      );
+      const pg = await c.newPage();
       await pg.goto(baseUrl, { waitUntil: "networkidle" });
-      await pg.getByText("还没有接入智能体，工厂停下了。").waitFor({ timeout: 10000 });
-      await pg.getByRole("button", { name: "去接入" }).waitFor({ timeout: 5000 });
-      const overflow = await pg.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      if (overflow > 2) throw new Error(`[${name}] Horizontal overflow (${overflow}px)`);
-      const shot = async (theme) =>
-        pg.screenshot({ path: path.join(outDir, `${name}-${theme}.png`), fullPage: true });
-      const first = await pg.evaluate(() => (document.documentElement.classList.contains("dark") ? "dark" : "light"));
-      await shot(first);
-      await pg.getByRole("button", { name: "切换主题" }).click();
-      await pg.waitForTimeout(400);
-      await shot(first === "dark" ? "light" : "dark");
+      await pg.getByText("上线出了问题，自动撤回也没成功：Deploy Web").waitFor({ timeout: 10000 });
       await c.close();
     }
 

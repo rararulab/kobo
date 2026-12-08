@@ -1,5 +1,6 @@
 import { Section } from "@/components/ui/section";
-import { collapseEvents, eventKindLabel, formatEventTime } from "@/lib/console";
+import { collapseEvents, eventKindLabel, formatEventTime, plainTitle } from "@/lib/console";
+import { plainMessage } from "@/lib/plain-text";
 import { cn } from "@/lib/utils";
 import {
   type Incident,
@@ -8,10 +9,12 @@ import {
   getEventMessage,
   shortSha,
 } from "@kobo/sdk";
+import { ChevronDown } from "lucide-react";
+import { useState } from "react";
 
 const STATUS_LABEL: Record<string, string> = {
   open: "未处理",
-  mitigating: "处理中",
+  mitigated: "已撤回，还在修",
   resolved: "已解决",
 };
 
@@ -28,7 +31,13 @@ interface IncidentsViewProps {
   onSelectTicket: (ticketId: string) => void;
 }
 
-/** Canary headline, open-then-resolved incidents, and the newest ledger events. */
+/** What an event says in plain words; a new ticket's message is its title. */
+const eventText = (ev: LedgerEvent) =>
+  ev.kind === "ticket.created"
+    ? plainTitle(getEventMessage(ev))
+    : plainMessage(getEventMessage(ev));
+
+/** Canary headline, open incidents (resolved ones folded), and the newest ledger events. */
 export function IncidentsView({
   incidents,
   events,
@@ -36,10 +45,65 @@ export function IncidentsView({
   onSelectTicket,
 }: IncidentsViewProps) {
   const recentEvents = collapseEvents(events.slice(-40).reverse(), getEventMessage);
-  const sorted = [...incidents].sort(
-    (a, b) => Number(a.status === "resolved") - Number(b.status === "resolved"),
-  );
-  const open = incidents.filter((i) => i.status !== "resolved").length;
+  const open = incidents.filter((i) => i.status !== "resolved");
+  const resolved = incidents.filter((i) => i.status === "resolved");
+  const [showResolved, setShowResolved] = useState(false);
+
+  function renderIncident(inc: Incident) {
+    const done = inc.status === "resolved";
+    const [text, url] = splitSummaryUrl(inc.summary);
+    return (
+      <div key={inc.id} className="flex items-center gap-3 px-4 py-3">
+        <span
+          className={cn(
+            "h-1.5 w-1.5 shrink-0 rounded-full",
+            done
+              ? "bg-faint-foreground"
+              : inc.severity === "p0"
+                ? "bg-[var(--state-danger)]"
+                : "bg-[var(--state-warn)]",
+          )}
+        />
+        <div className="min-w-0 flex-1">
+          <div
+            className={cn("truncate text-body", done ? "text-muted-foreground" : "text-foreground")}
+            title={inc.summary}
+          >
+            {plainMessage(text)}
+          </div>
+          <div className="text-caption text-muted-foreground">
+            <span className="font-mono">{inc.id}</span> · {inc.severity.toUpperCase()} ·{" "}
+            {STATUS_LABEL[inc.status] ?? inc.status}
+            {url ? (
+              <>
+                {" · "}
+                <a
+                  href={url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="touch text-[var(--brand)] hover:underline"
+                >
+                  查看 CI
+                </a>
+              </>
+            ) : null}
+            {inc.ticket_id ? (
+              <>
+                {" · "}
+                <button
+                  type="button"
+                  onClick={() => onSelectTicket(inc.ticket_id)}
+                  className="cursor-pointer font-mono text-[var(--brand)] hover:underline"
+                >
+                  {inc.ticket_id}
+                </button>
+              </>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-8">
@@ -64,7 +128,7 @@ export function IncidentsView({
             [
               [selfUpgrade.upgrades_succeeded, "成功升级"],
               [selfUpgrade.upgrades_rolled_back, "已回滚"],
-              [open, "未关闭事故"],
+              [open.length, "未解决事故"],
             ] as const
           ).map(([n, label]) => (
             <div key={label}>
@@ -75,71 +139,28 @@ export function IncidentsView({
         </div>
       ) : null}
 
-      <Section label="事故" count={incidents.length}>
-        {sorted.length === 0 ? (
+      <Section label="未解决的事故" count={open.length}>
+        {open.length === 0 ? (
           <div className="px-4 py-6 text-center text-label text-muted-foreground">
-            没有事故，所有监控中的工作流都正常。
+            没有未解决的事故。
           </div>
         ) : (
-          sorted.map((inc) => {
-            const resolved = inc.status === "resolved";
-            const [text, url] = splitSummaryUrl(inc.summary);
-            return (
-              <div key={inc.id} className="flex items-center gap-3 px-4 py-3">
-                <span
-                  className={cn(
-                    "h-1.5 w-1.5 shrink-0 rounded-full",
-                    resolved
-                      ? "bg-faint-foreground"
-                      : inc.severity === "p0"
-                        ? "bg-[var(--state-danger)]"
-                        : "bg-[var(--state-warn)]",
-                  )}
-                />
-                <div className="min-w-0 flex-1">
-                  <div
-                    className={cn(
-                      "truncate text-body",
-                      resolved ? "text-muted-foreground" : "text-foreground",
-                    )}
-                    title={inc.summary}
-                  >
-                    {text}
-                  </div>
-                  <div className="text-caption text-muted-foreground">
-                    <span className="font-mono">{inc.id}</span> · {inc.severity.toUpperCase()} ·{" "}
-                    {STATUS_LABEL[inc.status] ?? inc.status}
-                    {url ? (
-                      <>
-                        {" · "}
-                        <a
-                          href={url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-[var(--brand)] hover:underline"
-                        >
-                          查看 CI
-                        </a>
-                      </>
-                    ) : null}
-                    {inc.linked_ticket_id ? (
-                      <>
-                        {" · "}
-                        <button
-                          type="button"
-                          onClick={() => onSelectTicket(inc.linked_ticket_id)}
-                          className="cursor-pointer font-mono text-[var(--brand)] hover:underline"
-                        >
-                          {inc.linked_ticket_id}
-                        </button>
-                      </>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
-            );
-          })
+          open.map(renderIncident)
         )}
+        {showResolved ? resolved.map(renderIncident) : null}
+        {resolved.length > 0 ? (
+          <button
+            type="button"
+            aria-expanded={showResolved}
+            onClick={() => setShowResolved((v) => !v)}
+            className="flex w-full cursor-pointer items-center justify-center gap-1 py-3 text-label text-muted-foreground hover:text-foreground"
+          >
+            {showResolved ? "收起已解决的" : `显示已解决 ${resolved.length} 个`}
+            <ChevronDown
+              className={cn("h-3.5 w-3.5 transition-transform", showResolved && "rotate-180")}
+            />
+          </button>
+        ) : null}
       </Section>
 
       <Section label="事件" count={recentEvents.length} aside="实时">
@@ -157,7 +178,7 @@ export function IncidentsView({
                 {formatEventTime(ev.timestamp)}
               </span>
               <span className="min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]">
-                {getEventMessage(ev) || eventKindLabel(ev.kind)}
+                {eventText(ev) || eventKindLabel(ev.kind)}
                 {count > 1 ? (
                   <span className="ml-1.5 tabular-nums text-muted-foreground">×{count}</span>
                 ) : null}

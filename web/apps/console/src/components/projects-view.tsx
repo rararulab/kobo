@@ -1,7 +1,7 @@
 import { GateCard } from "@/components/gate-card";
 import { NoProjects } from "@/components/no-projects";
-import { Dot, ProjectInitial, STATUS_DOT } from "@/components/overview-view";
 import { ProjectDescription } from "@/components/project-description";
+import { ProjectList, type ProjectListData, projectRows } from "@/components/project-list";
 import {
   ProgressBar,
   RequirementRow,
@@ -16,47 +16,27 @@ import {
   mergeIntakeJobs,
   projectRequirements,
   requirementCounts,
-  shortDay,
   ticketProgress,
   unlinkedTickets,
 } from "@/lib/overview";
 import { cn } from "@/lib/utils";
 import {
-  type HumanGate,
   type IntakeJob,
   type KoboClient,
   type Project,
-  type ReleaseReceipt,
   type RequirementCounts,
-  type Ticket,
   formatUsd,
 } from "@kobo/sdk";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
-const RELEASE_STATUS_LABEL: Record<string, string> = {
-  queued: "排队中",
-  released: "已发布",
-  rejected: "已拒绝",
-  rolled_back: "已回滚",
-  rollback_failed: "回滚失败",
-};
-
 interface ProjectsViewProps {
-  projects: Project[];
-  tickets: Ticket[];
-  gates: HumanGate[];
-  releases: ReleaseReceipt[];
-  /** The newest planner requests of all projects; the detail page fetches its project's rest. */
-  intakeJobs: IntakeJob[];
-  requirements?: RequirementCounts[];
+  /** `intakeJobs` has only the newest requests; the detail page fetches its project's rest. */
+  data: ProjectListData;
   inCluster: boolean;
-  /** Per project id: open (not live, cancelled or failed) issues, and all issues. */
-  projectCounts: Record<string, { active: number; total: number }>;
   /** Project shown in detail; empty for the list. */
   projectId: string;
   client: KoboClient;
-  onOpenProject: (id: string) => void;
   onOpenTicket: (id: string) => void;
   onResolved: (msg: string) => void;
 }
@@ -99,63 +79,25 @@ const capLabel = (p: Project) => {
 };
 
 export function ProjectsView(p: ProjectsViewProps) {
-  const project = p.projects.find((x) => x.id === p.projectId);
+  const project = p.data.projects.find((x) => x.id === p.projectId);
   if (p.projectId) {
     return project ? (
-      <ProjectDetail key={project.id} {...p} project={project} />
+      <ProjectDetail key={project.id} {...p} {...p.data} project={project} />
     ) : (
       <div className="px-6 py-20 text-center text-label text-muted-foreground">
         没有项目 <span className="font-mono">{p.projectId}</span>。
       </div>
     );
   }
-  if (p.projects.length === 0) return <NoProjects inCluster={p.inCluster} />;
+  if (p.data.projects.length === 0) return <NoProjects inCluster={p.inCluster} />;
   return (
-    <Section label="项目" count={p.projects.length}>
-      {p.projects.map((proj) => {
-        const counts = p.projectCounts[proj.id] ?? { active: 0, total: 0 };
-        const release = latestRelease(p.releases, proj.id, false);
-        const name = proj.name || proj.id;
-        return (
-          <button
-            key={proj.id}
-            type="button"
-            onClick={() => p.onOpenProject(proj.id)}
-            className="flex w-full cursor-pointer flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-surface-hover sm:px-5"
-          >
-            <div className="flex min-w-0 flex-1 basis-64 items-center gap-3.5">
-              <ProjectInitial name={name} />
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-title-sm font-medium text-foreground">{name}</div>
-                <div className="flex min-w-0 items-center gap-1.5 text-label text-muted-foreground">
-                  <Dot color={counts.active > 0 ? STATUS_DOT.active : STATUS_DOT.idle} />
-                  <span className="shrink-0">
-                    {counts.active > 0 ? `在做 ${counts.active} 个任务` : "空闲"}
-                  </span>
-                  {proj.repo_slug ? (
-                    <span className="truncate text-faint-foreground">· {proj.repo_slug}</span>
-                  ) : null}
-                </div>
-              </div>
-            </div>
-            <BudgetBar spent={proj.spent_cents} budget={proj.budget_cents} />
-            <span className="shrink-0 rounded-full bg-[var(--seg-track)] px-2.5 py-1 text-caption tabular-nums text-muted-foreground">
-              每日 {capLabel(proj)}
-            </span>
-            <span className="w-32 truncate text-caption text-muted-foreground">
-              {release ? (
-                <>
-                  {release.created_at ? `${shortDay(release.created_at)} ` : ""}
-                  {RELEASE_STATUS_LABEL[release.status] ?? release.status}
-                </>
-              ) : (
-                <span className="text-faint-foreground">还没有发布</span>
-              )}
-            </span>
-          </button>
-        );
-      })}
-    </Section>
+    <section aria-label="项目">
+      <div className="mb-2 flex items-center gap-2 px-1 text-label">
+        <span className="font-medium text-muted-foreground">项目</span>
+        <span className="tabular-nums text-faint-foreground">{p.data.projects.length}</span>
+      </div>
+      <ProjectList data={p.data} rows={projectRows(p.data)} />
+    </section>
   );
 }
 
@@ -193,7 +135,7 @@ function useProjectIntake(
   return { jobs: mergeIntakeJobs(full, recent), settled };
 }
 
-function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
+function ProjectDetail(p: ProjectsViewProps & ProjectListData & { project: Project }) {
   const proj = p.project;
   const own = p.tickets.filter((t) => t.project_id === proj.id);
   const progress = ticketProgress(own);

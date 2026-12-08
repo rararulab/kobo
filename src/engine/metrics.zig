@@ -12,7 +12,7 @@ pub const ProjectCents = struct { project_id: []const u8, cents: u64 };
 
 pub const Inputs = struct {
     now: i64,
-    /// Enabled agent profiles per state.
+    /// Enabled, supported agent profiles per state.
     agents: std.EnumArray(agent_connect.Availability, u32) = .initFill(0),
     /// When the last `kobo loop` cycle finished; 0 = never (rendered as +Inf seconds ago).
     last_loop_at: i64 = 0,

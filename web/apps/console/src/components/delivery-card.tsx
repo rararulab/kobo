@@ -55,7 +55,7 @@ export function PrChip({
       rel="noreferrer"
       title="在 GitHub 打开 PR"
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 font-mono text-caption text-[var(--brand)] hover:underline",
+        "touch inline-flex shrink-0 items-center gap-1 font-mono text-caption text-[var(--brand)] hover:underline",
         className,
       )}
     >

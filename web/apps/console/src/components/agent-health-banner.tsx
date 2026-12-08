@@ -1,4 +1,4 @@
-import { AGENT_ALERT_LABEL, type AgentAlert } from "@kobo/sdk";
+import { AGENT_ALERT_LABEL, type AgentAlert, agentDisplayName } from "@kobo/sdk";
 import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 
@@ -8,6 +8,8 @@ interface AgentHealthBannerProps {
   enabledCount: number;
   nodeName: string;
 }
+
+const nameOf = (a: AgentAlert) => agentDisplayName({ id: a.profile_id, kind: a.kind });
 
 /** One line naming the agents that cannot run; details (fix, retry time) expand on demand. */
 export function AgentHealthBanner({ alerts, enabledCount, nodeName }: AgentHealthBannerProps) {
@@ -33,7 +35,7 @@ export function AgentHealthBanner({ alerts, enabledCount, nodeName }: AgentHealt
             : `${nodeName} 上有 ${alerts.length}/${enabledCount} 个智能体不可用`}
         </span>
         <span className="hidden truncate text-muted-foreground sm:inline">
-          {alerts.map((a) => `${a.profile_id}: ${AGENT_ALERT_LABEL[a.category]}`).join(" · ")}
+          {alerts.map((a) => `${nameOf(a)}：${AGENT_ALERT_LABEL[a.category]}`).join("，")}
         </span>
         <ChevronDown
           className={`ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`}
@@ -43,11 +45,12 @@ export function AgentHealthBanner({ alerts, enabledCount, nodeName }: AgentHealt
         <ul className="mt-2 flex flex-col gap-1.5 border-t border-border pt-2 text-caption text-muted-foreground">
           {alerts.map((a) => (
             <li key={a.profile_id}>
-              <span className="font-mono text-foreground">{a.profile_id}</span> ·{" "}
+              <span className="text-foreground">{nameOf(a)}</span>{" "}
+              <span className="text-faint-foreground">{a.profile_id}</span> ·{" "}
               {AGENT_ALERT_LABEL[a.category]}
               {a.fix ? ` · 处理方法：${a.fix}` : ""}
               {a.retry_at ? ` · 重试时间 ${new Date(a.retry_at * 1000).toLocaleString()}` : ""}
-              <span className="block truncate opacity-70">{a.detail}</span>
+              <span className="block truncate text-faint-foreground">{a.detail}</span>
             </li>
           ))}
         </ul>

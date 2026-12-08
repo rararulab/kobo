@@ -368,7 +368,7 @@ describe("@kobo/sdk Zig-to-TypeScript telemetry contract & ANSI helpers", () => 
 });
 
 describe("selectAgentAlerts", () => {
-  test("turns health reasons into actionable alerts and ignores healthy or disabled profiles", () => {
+  test("turns health reasons into alerts; ignores healthy, disabled and unsupported profiles", () => {
     const base = {
       bin: "",
       model: "",
@@ -389,8 +389,8 @@ describe("selectAgentAlerts", () => {
           },
           {
             ...base,
-            id: "agy-impl",
-            kind: "agy",
+            id: "goose-impl",
+            kind: "goose",
             cooldown_until: 2000,
             unavailable_reason: "quota: reached",
           },
@@ -402,6 +402,7 @@ describe("selectAgentAlerts", () => {
             unavailable_reason: "missing: execvp failed",
           },
           { ...base, id: "ok", kind: "codex", cooldown_until: 0, unavailable_reason: "" },
+          { ...base, id: "agy", kind: "agy", cooldown_until: 2000, unavailable_reason: "quota: x" },
           { ...base, id: "claude-plan", kind: "claude", cooldown_until: 0 },
           {
             ...base,
@@ -417,7 +418,7 @@ describe("selectAgentAlerts", () => {
     );
     expect(alerts.map((a) => [a.profile_id, a.category])).toEqual([
       ["claude-impl", "auth"],
-      ["agy-impl", "quota"],
+      ["goose-impl", "quota"],
       ["gemini-impl", "missing"],
       ["claude-plan", "auth"],
     ]);

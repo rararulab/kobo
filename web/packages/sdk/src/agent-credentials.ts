@@ -1,10 +1,10 @@
 import {
   type AgentConnectReport,
-  type AgentConnection,
+  type AgentStatus,
+  agentState,
+  isAgentUnsupported,
   isAuthReason,
-  selectAgentConnection,
 } from "./agent-connect";
-import { selectAgentAlerts } from "./selectors";
 import type { AgentProfile, GatewaySnapshot } from "./types";
 
 /** `POST /api/v1/agents/credentials`: write-only, the value is never returned. */
@@ -182,34 +182,27 @@ export interface AgentStatusLine {
   text: string;
 }
 
-/** The 智能体 row's status line. `conn` is `selectAgentConnection` (null before a report). */
+/** The 智能体 row's status line for a profile in `status` (`agentState`). */
 export function agentStatusLine(
-  p: Pick<AgentProfile, "kind" | "enabled" | "cooldown_until" | "unavailable_reason">,
-  conn: AgentConnection | null,
+  p: Pick<AgentProfile, "kind" | "bin" | "cooldown_until">,
+  { state, reason }: AgentStatus,
   nowSec: number,
 ): AgentStatusLine {
-  if (!p.enabled) return { tone: "off", text: "已停用 · 不参与路由" };
-  if (isAgentUnsupported(p)) return { tone: "off", text: "暂不支持 · k8s 镜像里没有 agy" };
-  const noLogin = "未接入 · 还没登录，点「接入」";
-  if (conn?.label === "未接入") {
-    return {
-      tone: "danger",
-      text: conn.reason.startsWith("还没登录") ? noLogin : "未接入 · 点「接入」",
-    };
+  if (state === "off") return { tone: "off", text: "已停用 · 不参与路由" };
+  if (state === "unsupported") return { tone: "off", text: "暂不支持 · k8s 镜像里没有 agy" };
+  if (state === "unconnected") {
+    if (isAuthReason(reason)) return { tone: "danger", text: "未接入 · 还没登录，点「接入」" };
+    if (reason.startsWith("missing")) {
+      return { tone: "danger", text: `未接入 · 没有安装 ${p.bin || p.kind}` };
+    }
+    return { tone: "warn", text: "还没接入 · 点「接入」" };
   }
+  if (state === "available") return { tone: "live", text: "已接入 · 可用" };
+  if (isAuthReason(reason)) return { tone: "danger", text: "登录失败 · 点「管理」检查" };
   if (p.cooldown_until > nowSec) {
     return { tone: "warn", text: `冷却中 · ${formatRecoverIn(p.cooldown_until - nowSec)}` };
   }
-  // Without a saved report the last run's auth failure is still the best signal there is.
-  if (!conn && isAuthReason(p.unavailable_reason)) return { tone: "danger", text: noLogin };
-  if (conn?.label === "未知") return { tone: "warn", text: "还没接入 · 点「接入」" };
-  if (conn?.label === "已接入") return { tone: "live", text: "已接入 · 可用" };
-  return { tone: "live", text: "就绪 · 可用" };
-}
-
-/** agy is not published to npm, so the k8s image cannot carry it. */
-export function isAgentUnsupported(p: Pick<AgentProfile, "kind">): boolean {
-  return p.kind === "agy";
+  return { tone: "danger", text: "不可用 · 上次没能启动" };
 }
 
 const BRAND_NAME: Record<string, string> = {
@@ -237,33 +230,27 @@ export function agentRowRank(p: Pick<AgentProfile, "kind">, line: AgentStatusLin
 }
 
 export interface AgentCounts {
-  /** Enabled profiles. */
+  /** Enabled profiles, without unsupported ones. */
   enabled: number;
-  /** Enabled, supported profiles with a credential, or no sign that they lack one. */
+  /** Of those, the ones with a login or key. */
   connected: number;
   /** Connected profiles that can take work right now. */
   available: number;
 }
 
-/** What the 总览 live strip counts, by the same rules as the 智能体 rows. */
+/** What the 总览 live strip counts. */
 export function selectAgentCounts(
   gw: Pick<GatewaySnapshot, "profiles">,
   connect: AgentConnectReport | null | undefined,
   nowSec: number,
 ): AgentCounts {
-  const alerts = new Map(selectAgentAlerts(gw, nowSec, connect).map((a) => [a.profile_id, a]));
   const out: AgentCounts = { enabled: 0, connected: 0, available: 0 };
   for (const p of gw.profiles) {
-    if (!p.enabled) continue;
+    const { state } = agentState(p, gw.profiles, connect, nowSec);
+    if (state === "off" || state === "unsupported") continue;
     out.enabled += 1;
-    if (isAgentUnsupported(p)) continue;
-    const alert = alerts.get(p.id);
-    const conn = selectAgentConnection(p, connect, nowSec);
-    if (conn?.label === "未接入" || alert?.category === "auth" || alert?.category === "missing") {
-      continue;
-    }
-    out.connected += 1;
-    if (!alert) out.available += 1;
+    if (state !== "unconnected") out.connected += 1;
+    if (state === "available") out.available += 1;
   }
   return out;
 }

@@ -28,7 +28,8 @@ export type GateCategory =
   | "promote_live"
   | "plan_approval";
 export type IncidentSeverity = "p0" | "p1" | "p2";
-export type IncidentStatus = "open" | "mitigating" | "resolved";
+/** `mitigated`: rolled back, not fixed yet. */
+export type IncidentStatus = "open" | "mitigated" | "resolved";
 
 export interface Project {
   id: string;
@@ -69,7 +70,8 @@ export interface Project {
 
 export type ReleaseStatus = "queued" | "released" | "rejected" | "rolled_back" | "rollback_failed";
 
-/** A ledger release. `ticket_id === "PAPER"` records the tag a venture's paper deploy follows. */
+/** A ledger release. `ticket_id` is not always a ticket: "PAPER" records the tag a venture's paper
+ *  deploy follows, "AUTO-ROLLBACK" the rollback of `candidate_sha` after a P0 incident. */
 export interface ReleaseReceipt {
   release_id: string;
   project_id: string;
@@ -141,7 +143,8 @@ export interface Incident {
   status: IncidentStatus;
   summary: string;
   occurrences: number;
-  linked_ticket_id: string;
+  /** The ticket opened to fix it. */
+  ticket_id: string;
 }
 
 export interface LedgerSnapshot {
@@ -166,13 +169,15 @@ export interface AgentProfile {
   cooldown_until: number;
   /** "<auth|quota|missing>: <detail>" after an agent-health failure; empty once a run passes. */
   unavailable_reason?: string;
+  /** Unix s of the last run that passed; 0 or absent: none recorded. */
+  last_ok_at?: number;
   enabled: boolean;
 }
 
 export interface AgentAlert {
   profile_id: string;
   kind: string;
-  category: "auth" | "quota" | "missing" | "misconfigured" | "other";
+  category: "unconnected" | "auth" | "quota" | "missing" | "misconfigured" | "other";
   detail: string;
   /** What a human has to do on the node; empty when it heals on its own (quota). */
   fix: string;

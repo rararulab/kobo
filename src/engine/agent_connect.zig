@@ -114,32 +114,53 @@ fn credentialsOf(kind: Kind, secret: SecretState, shared: SecretState, home_logi
     return .none;
 }
 
-/// Whether an enabled profile can take work, as `/metrics` counts it. Same rules as the console
-/// (`selectAgentCounts` in `web/packages/sdk/src/agent-credentials.ts`), except that a running
-/// cooldown with no recorded reason (a failed task) also counts as cooling.
+/// Whether an enabled profile can take work. `/metrics` counts these; the console applies the same
+/// rule (`agentState` in `web/packages/sdk/src/agent-connect.ts`), so change both together.
+/// cooling: it has a login, but cannot run until its cooldown ends or the login is fixed.
 pub const Availability = enum { available, cooling, not_connected };
 
 /// What the last saved status report says about a profile.
-pub const Saved = struct { binary: bool, state: State, has_set_keys: bool };
+pub const Saved = struct {
+    binary: bool,
+    state: State,
+    has_set_keys: bool,
+    /// When the console last set or cleared a key (unix s; 0 = never).
+    set_at: i64 = 0,
+};
 
 pub const Health = struct {
     /// The profile's `unavailable_reason`: "<auth|quota|missing|misconfigured>: <detail>".
     reason: []const u8,
-    /// The reason of another enabled profile on the same CLI, for one that has not failed itself.
+    /// The reason of another enabled profile on the same CLI; only used without a saved report.
     cli_reason: []const u8 = "",
+    /// `cooldown_until` is in the future.
     cooling: bool,
+    /// `agent_health.Health.last_ok_at`.
+    last_ok_at: i64 = 0,
 };
 
-/// `saved` is null before the first report.
-pub fn availability(kind: Kind, saved: ?Saved, h: Health) Availability {
-    if (kind == .agy) return .not_connected; // not on npm, so never in the image
-    if (saved) |s| {
-        if (s.state == .unconnected) return .not_connected;
-        if (s.state == .unknown and !s.has_set_keys and isAuthReason(liveReason(saved, h.reason))) return .not_connected;
-    }
-    const reason = liveReason(saved, if (h.reason.len > 0) h.reason else h.cli_reason);
-    if (std.mem.startsWith(u8, reason, "auth:") or std.mem.startsWith(u8, reason, "missing:")) return .not_connected;
-    return if (reason.len > 0 or h.cooling) .cooling else .available;
+/// `saved` is null before the first report. Returns null for agy: it is not on npm, so never in
+/// the image, and does not count at all.
+pub fn availability(kind: Kind, saved: ?Saved, h: Health) ?Availability {
+    if (kind == .agy) return null;
+    const own_only = saved != null or h.reason.len > 0;
+    const reason = liveReason(saved, if (own_only) h.reason else h.cli_reason);
+    if (saved) |s| switch (s.state) {
+        .connected => {},
+        .unconnected => return .not_connected,
+        .unknown => if (!s.has_set_keys and !provenByRun(s, h)) return .not_connected,
+    } else if (isAuthReason(reason) or std.mem.startsWith(u8, reason, "missing")) return .not_connected;
+    // Like the gateway: a cooldown without a reason (a failed task) does not stop dispatches. A
+    // quota heals by itself when its cooldown ends; anything else stays until a run passes.
+    const heals = std.mem.startsWith(u8, reason, "quota") and !isAuthReason(reason);
+    return if (reason.len > 0 and (h.cooling or !heals)) .cooling else .available;
+}
+
+/// A run passed since the last key change and the last failure. Running out of quota afterwards
+/// is not such a failure: the login still works.
+fn provenByRun(s: Saved, h: Health) bool {
+    if (h.last_ok_at <= s.set_at) return false;
+    return h.reason.len == 0 or (std.mem.startsWith(u8, h.reason, "quota") and !isAuthReason(h.reason));
 }
 
 /// A "missing" reason is stale once the report says the image has the binary.
@@ -159,25 +180,35 @@ fn isAuthReason(reason: []const u8) bool {
     return false;
 }
 
-test "agent connect: availability follows the saved report and known auth failures" {
+test "agent connect: availability follows the saved report, and an unknown login needs proof" {
     const unknown: Saved = .{ .binary = true, .state = .unknown, .has_set_keys = false };
+    const cleared: Saved = .{ .binary = true, .state = .unknown, .has_set_keys = false, .set_at = 60 };
     const connected: Saved = .{ .binary = true, .state = .connected, .has_set_keys = true };
-    const cases = [_]struct { kind: Kind = .claude, saved: ?Saved = null, h: Health, want: Availability }{
+    const missing = "missing: agent binary not found";
+    const cases = [_]struct { kind: Kind = .claude, saved: ?Saved = null, h: Health, want: ?Availability }{
         .{ .h = .{ .reason = "", .cooling = false }, .want = .available },
-        .{ .h = .{ .reason = "", .cooling = true }, .want = .cooling },
+        .{ .h = .{ .reason = "", .cooling = true }, .want = .available },
         .{ .h = .{ .reason = "auth: Not logged in", .cooling = false }, .want = .not_connected },
-        .{ .h = .{ .reason = "missing: agent binary not found", .cooling = false }, .want = .not_connected },
-        .{ .kind = .agy, .h = .{ .reason = "", .cooling = false }, .want = .not_connected },
-        // Production: no RBAC to read secrets, and the CLI said it is not logged in.
+        .{ .h = .{ .reason = missing, .cooling = false }, .want = .not_connected },
+        .{ .h = .{ .reason = "", .cli_reason = "auth: Not logged in", .cooling = false }, .want = .not_connected },
+        .{ .kind = .agy, .h = .{ .reason = "", .cooling = false }, .want = null },
+        // Production: no RBAC to read secrets. Nothing proves a login, with or without a failure.
         .{ .saved = unknown, .h = .{ .reason = "auth: Not logged in", .cooling = true }, .want = .not_connected },
-        .{ .saved = unknown, .h = .{ .reason = "quota: API Error: 401 x", .cooling = true }, .want = .not_connected },
-        .{ .saved = unknown, .h = .{ .reason = "quota: id 14012", .cooling = true }, .want = .cooling },
-        .{ .saved = unknown, .h = .{ .reason = "", .cli_reason = "auth: Not logged in", .cooling = false }, .want = .not_connected },
-        .{ .saved = unknown, .h = .{ .reason = "", .cooling = false }, .want = .available },
+        .{ .kind = .gemini, .saved = unknown, .h = .{ .reason = "", .cooling = false }, .want = .not_connected },
+        .{ .kind = .gemini, .saved = unknown, .h = .{ .reason = missing, .cooling = false }, .want = .not_connected },
+        // A run that passed proves it, until a key change or a newer failure.
+        .{ .saved = unknown, .h = .{ .reason = "", .cooling = false, .last_ok_at = 50 }, .want = .available },
+        .{ .saved = unknown, .h = .{ .reason = "quota: id 14012", .cooling = true, .last_ok_at = 50 }, .want = .cooling },
+        .{ .saved = unknown, .h = .{ .reason = "quota: API Error: 401 x", .cooling = true, .last_ok_at = 50 }, .want = .not_connected },
+        .{ .saved = unknown, .h = .{ .reason = missing, .cooling = false, .last_ok_at = 50 }, .want = .not_connected },
+        .{ .saved = cleared, .h = .{ .reason = "", .cooling = false, .last_ok_at = 50 }, .want = .not_connected },
         .{ .saved = .{ .binary = false, .state = .unconnected, .has_set_keys = false }, .h = .{ .reason = "", .cooling = false }, .want = .not_connected },
-        .{ .saved = connected, .h = .{ .reason = "missing: agent binary not found", .cooling = false }, .want = .available },
+        .{ .saved = connected, .h = .{ .reason = missing, .cooling = false }, .want = .available },
         .{ .saved = connected, .h = .{ .reason = "quota: Resets in 2h", .cooling = true }, .want = .cooling },
-        .{ .saved = connected, .h = .{ .reason = "auth: token revoked", .cooling = false }, .want = .not_connected },
+        .{ .saved = connected, .h = .{ .reason = "quota: Resets in 2h", .cooling = false }, .want = .available },
+        .{ .saved = connected, .h = .{ .reason = "auth: token revoked", .cooling = false }, .want = .cooling },
+        // Another account's failure says nothing about a profile with its own report.
+        .{ .saved = connected, .h = .{ .reason = "", .cli_reason = "auth: Not logged in", .cooling = false }, .want = .available },
     };
     for (cases) |c| try std.testing.expectEqual(c.want, availability(c.kind, c.saved, c.h));
 }

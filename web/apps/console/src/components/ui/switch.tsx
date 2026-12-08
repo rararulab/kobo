@@ -20,17 +20,21 @@ export function Switch({
       aria-label={label}
       disabled={disabled}
       onClick={() => onCheckedChange(!checked)}
-      className={cn(
-        "relative inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
-        checked ? "bg-foreground" : "bg-muted",
-      )}
+      className="group grid h-10 w-10 shrink-0 cursor-pointer place-items-center rounded-full focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
     >
       <span
         className={cn(
-          "inline-block h-5 w-5 rounded-full bg-background shadow transition-transform duration-150",
-          checked ? "translate-x-[18px]" : "translate-x-0.5",
+          "inline-flex h-6 w-10 items-center rounded-full transition-colors duration-150 group-focus-visible:ring-2 group-focus-visible:ring-ring",
+          checked ? "bg-foreground" : "bg-muted",
         )}
-      />
+      >
+        <span
+          className={cn(
+            "inline-block h-5 w-5 rounded-full bg-background shadow transition-transform duration-150",
+            checked ? "translate-x-[18px]" : "translate-x-0.5",
+          )}
+        />
+      </span>
     </button>
   );
 }

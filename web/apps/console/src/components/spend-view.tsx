@@ -9,7 +9,13 @@ import {
 } from "@/components/ui/table";
 import { dailyCapCents, spendByProject, spendDays } from "@/lib/console";
 import { cn } from "@/lib/utils";
-import { type KoboClient, type Project, type SpendReport, formatUsd } from "@kobo/sdk";
+import {
+  type KoboClient,
+  type Project,
+  type SpendReport,
+  agentDisplayName,
+  formatUsd,
+} from "@kobo/sdk";
 import { useEffect, useState } from "react";
 
 const WINDOWS = [7, 14, 30] as const;
@@ -136,57 +142,61 @@ export function SpendView({ client, projects }: { client: KoboClient; projects: 
         <div className="ml-auto">{switcher}</div>
       </div>
 
-      <Section label="每日花费">
-        <div className="px-4 pt-5 pb-3">
-          <div className="flex h-40 items-end gap-[3px]">
-            {bars.map((b) => (
-              <div
-                key={b.day}
-                className="flex h-full min-w-0 flex-1 flex-col justify-end"
-                title={`${b.day}：${b.estimated_cents > 0 ? "约 " : ""}${formatUsd(b.cents)}${b.parts
-                  .map((p) => `\n${name(p.project_id)} ${formatUsd(p.cents)}`)
-                  .join("")}`}
-              >
+      {report.total_cents === 0 ? (
+        <p className="text-body text-muted-foreground">近 {report.days} 天没有产生花费。</p>
+      ) : (
+        <Section label="每日花费">
+          <div className="px-4 pt-5 pb-3">
+            <div className="flex h-40 items-end gap-[3px]">
+              {bars.map((b) => (
                 <div
-                  className="flex flex-col-reverse overflow-hidden rounded-t-[3px]"
-                  style={{ height: `${(b.cents / max) * 100}%` }}
+                  key={b.day}
+                  className="flex h-full min-w-0 flex-1 flex-col justify-end"
+                  title={`${b.day}：${b.estimated_cents > 0 ? "约 " : ""}${formatUsd(b.cents)}${b.parts
+                    .map((p) => `\n${name(p.project_id)} ${formatUsd(p.cents)}`)
+                    .join("")}`}
                 >
-                  {b.parts.map((p) => (
-                    <div
-                      key={p.project_id}
-                      style={{
-                        height: `${b.cents ? (p.cents / b.cents) * 100 : 0}%`,
-                        background: color(p.project_id),
-                      }}
-                    />
-                  ))}
+                  <div
+                    className="flex flex-col-reverse overflow-hidden rounded-t-[3px]"
+                    style={{ height: `${(b.cents / max) * 100}%` }}
+                  >
+                    {b.parts.map((p) => (
+                      <div
+                        key={p.project_id}
+                        style={{
+                          height: `${b.cents ? (p.cents / b.cents) * 100 : 0}%`,
+                          background: color(p.project_id),
+                        }}
+                      />
+                    ))}
+                  </div>
+                  {b.cents === 0 ? <div className="h-px bg-surface-border" /> : null}
                 </div>
-                {b.cents === 0 ? <div className="h-px bg-surface-border" /> : null}
-              </div>
-            ))}
-          </div>
-          <div className="mt-1.5 flex gap-[3px]">
-            {bars.map((b, i) => (
-              <div
-                key={b.day}
-                className="min-w-0 flex-1 overflow-visible whitespace-nowrap text-center font-mono text-[10px] text-faint-foreground"
-              >
-                {(bars.length - 1 - i) % labelEvery === 0 ? b.day.slice(5) : ""}
-              </div>
-            ))}
-          </div>
-          {chartProjects.length > 0 ? (
-            <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted-foreground">
-              {chartProjects.map((id) => (
-                <span key={id} className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-sm" style={{ background: color(id) }} />
-                  {name(id)}
-                </span>
               ))}
             </div>
-          ) : null}
-        </div>
-      </Section>
+            <div className="mt-1.5 flex gap-[3px]">
+              {bars.map((b, i) => (
+                <div
+                  key={b.day}
+                  className="min-w-0 flex-1 overflow-visible whitespace-nowrap text-center font-mono text-[10px] text-faint-foreground"
+                >
+                  {(bars.length - 1 - i) % labelEvery === 0 ? b.day.slice(5) : ""}
+                </div>
+              ))}
+            </div>
+            {chartProjects.length > 0 ? (
+              <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted-foreground">
+                {chartProjects.map((id) => (
+                  <span key={id} className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-sm" style={{ background: color(id) }} />
+                    {name(id)}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </Section>
+      )}
 
       <Section label="按项目">
         <Table>
@@ -259,7 +269,6 @@ export function SpendView({ client, projects }: { client: KoboClient; projects: 
             <TableHeader>
               <TableRow>
                 <TableHead>智能体</TableHead>
-                <TableHead>类型</TableHead>
                 <TableHead className="text-right">花费</TableHead>
                 <TableHead className="text-right">调用</TableHead>
               </TableRow>
@@ -267,8 +276,12 @@ export function SpendView({ client, projects }: { client: KoboClient; projects: 
             <TableBody>
               {report.by_profile.map((p) => (
                 <TableRow key={p.profile_id}>
-                  <TableCell className="font-mono">{p.profile_id || "—"}</TableCell>
-                  <TableCell className="text-muted-foreground">{p.agent_kind}</TableCell>
+                  <TableCell>
+                    {agentDisplayName({ id: p.profile_id, kind: p.agent_kind }) || "—"}
+                    <span className="ml-2 hidden text-caption text-faint-foreground sm:inline">
+                      {p.profile_id}
+                    </span>
+                  </TableCell>
                   <TableCell className="text-right">
                     <Money cents={p.cents} estimated={p.estimated_cents} />
                   </TableCell>

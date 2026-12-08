@@ -2,6 +2,7 @@ import type { ThemeMode } from "@/hooks/use-theme";
 import { cn } from "@/lib/utils";
 import type { AuthUser } from "@kobo/sdk";
 import { Loader2, LogOut, Moon, Play, Plus, RefreshCw, Search, Sun } from "lucide-react";
+import { useEffect, useRef } from "react";
 
 export type ConsoleView =
   | "overview"
@@ -42,17 +43,30 @@ interface TopNavProps {
   onToggleTheme: () => void;
 }
 
+/** What the ▶ button does. */
+export const LOOP_HINT = "立即推进：让工厂现在就检查并推进所有项目（平时会自动运行）";
+
 const iconBtn =
   "grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-lg text-muted-foreground transition-colors duration-150 hover:bg-surface-hover hover:text-foreground disabled:opacity-45";
 
 /** One bar: brand, the views as a segmented control, and the few global actions. */
 export function TopNav(p: TopNavProps) {
+  const nav = useRef<HTMLElement | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `view` moves aria-current
+  useEffect(() => {
+    nav.current
+      ?.querySelector("[aria-current]")
+      ?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [p.view]);
   return (
-    <header className="flex h-14 shrink-0 items-center gap-3 px-3 sm:px-5">
+    // Below lg the tabs get their own full-width line, so all of them fit a phone.
+    <header className="flex shrink-0 flex-wrap items-center gap-x-3 px-3 pb-1 sm:px-5 lg:h-14 lg:flex-nowrap lg:pb-0">
       <button
         type="button"
         onClick={() => p.onSelectView("overview")}
-        className="flex shrink-0 cursor-pointer items-center gap-2"
+        title="回到总览"
+        aria-label="回到总览"
+        className="flex h-12 min-w-10 shrink-0 cursor-pointer items-center gap-2"
       >
         <span className="grid h-7 w-7 place-items-center rounded-lg bg-primary text-label font-bold text-primary-foreground">
           工
@@ -61,8 +75,9 @@ export function TopNav(p: TopNavProps) {
       </button>
 
       <nav
+        ref={nav}
         aria-label="视图"
-        className="scrollbar-slim mx-auto flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-xl bg-[var(--seg-track)] p-1"
+        className="scrollbar-slim order-last flex w-full min-w-0 items-center overflow-x-auto rounded-xl bg-[var(--seg-track)] p-1 lg:order-none lg:mx-auto lg:w-auto lg:gap-0.5"
       >
         {VIEW_TABS.map((t, i) => {
           const active = p.view === t.id;
@@ -73,7 +88,7 @@ export function TopNav(p: TopNavProps) {
               <span
                 key={`${t.id}-divider`}
                 aria-hidden
-                className="mx-1 h-4 w-px shrink-0 bg-surface-border"
+                className="mx-1 hidden h-4 w-px shrink-0 bg-surface-border lg:block"
               />
             ) : null,
             <button
@@ -82,8 +97,8 @@ export function TopNav(p: TopNavProps) {
               onClick={() => p.onSelectView(t.id)}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 transition-[background-color,color] duration-150 sm:px-4",
-                t.secondary ? "text-label" : "text-body",
+                "relative inline-flex h-8 min-w-10 shrink-0 grow cursor-pointer items-center justify-center gap-1.5 rounded-lg px-1 text-caption transition-[background-color,color] duration-150 sm:text-label lg:grow-0 lg:px-4",
+                !t.secondary && "lg:text-body",
                 active
                   ? "bg-surface text-foreground shadow-[var(--surface-shadow)]"
                   : t.secondary
@@ -95,7 +110,7 @@ export function TopNav(p: TopNavProps) {
               {badge > 0 ? (
                 <span
                   className={cn(
-                    "rounded-full px-1.5 text-micro font-medium tabular-nums",
+                    "rounded-full px-1.5 text-micro font-medium tabular-nums max-lg:absolute max-lg:top-0 max-lg:right-0 max-lg:px-1 max-lg:text-[10px] max-lg:leading-3.5",
                     t.id === "incidents"
                       ? "bg-[var(--state-danger-soft)] text-[var(--state-danger)]"
                       : "bg-[var(--state-warn-soft)] text-[var(--state-warn)]",
@@ -109,7 +124,7 @@ export function TopNav(p: TopNavProps) {
         })}
       </nav>
 
-      <div className="flex shrink-0 items-center gap-0.5">
+      <div className="ml-auto flex shrink-0 items-center gap-0.5 lg:ml-0">
         <button
           type="button"
           onClick={p.onOpenComposer}
@@ -122,8 +137,8 @@ export function TopNav(p: TopNavProps) {
           type="button"
           onClick={p.onTriggerLoop}
           disabled={p.loopTriggering}
-          title="立即运行工厂循环"
-          aria-label="立即运行工厂循环"
+          title={LOOP_HINT}
+          aria-label="立即推进所有项目"
           className={cn(iconBtn, "hidden md:grid")}
         >
           {p.loopTriggering ? (

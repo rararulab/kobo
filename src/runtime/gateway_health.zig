@@ -19,13 +19,14 @@ fn keyAlloc(arena: Allocator, profile_id: []const u8) ![]const u8 {
 }
 
 fn healthOf(prof: *const AgentProfile) agent_health.Health {
-    return .{ .cooldown_until = prof.cooldown_until, .unavailable_reason = prof.unavailable_reason, .unavailable_strikes = prof.unavailable_strikes };
+    return .{ .cooldown_until = prof.cooldown_until, .unavailable_reason = prof.unavailable_reason, .unavailable_strikes = prof.unavailable_strikes, .last_ok_at = prof.last_ok_at };
 }
 
 fn apply(prof: *AgentProfile, h: agent_health.Health) void {
     prof.cooldown_until = h.cooldown_until;
     prof.unavailable_reason = h.unavailable_reason;
     prof.unavailable_strikes = h.unavailable_strikes;
+    prof.last_ok_at = h.last_ok_at;
 }
 
 fn parse(arena: Allocator, json: []const u8) !agent_health.Health {

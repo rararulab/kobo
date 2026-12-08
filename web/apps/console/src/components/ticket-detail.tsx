@@ -9,6 +9,7 @@ import {
   StageIcon,
   TicketFlags,
 } from "@/components/status-glyphs";
+import { LOOP_HINT } from "@/components/top-nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -21,7 +22,9 @@ import {
   eventKindLabel,
   formatEventTime,
   parseDollarsToCents,
+  plainTitle,
 } from "@/lib/console";
+import { plainMessage, ticketRef } from "@/lib/plain-text";
 import { cn } from "@/lib/utils";
 import type { HumanGate, KoboClient, Project, TicketAction, TicketLease } from "@kobo/sdk";
 import {
@@ -253,7 +256,7 @@ export function TicketDetail({
             工单
           </Button>
           <span className="text-faint-foreground">/</span>
-          <span className="font-mono text-xs font-medium text-foreground">{ticket.id}</span>
+          <span className="font-mono text-xs font-medium text-foreground">{ticketRef(ticket)}</span>
           <KindPill kind={ticket.kind} />
         </div>
         {TERMINAL_STAGES.has(ticket.stage) ? null : (
@@ -270,8 +273,8 @@ export function TicketDetail({
               className="h-7 w-7"
               disabled={loopTriggering}
               onClick={onTriggerLoop}
-              title="立即运行工厂循环"
-              aria-label="立即运行工厂循环"
+              title={LOOP_HINT}
+              aria-label="立即推进所有项目"
             >
               {loopTriggering ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -298,7 +301,7 @@ export function TicketDetail({
               </div>
               <div className="flex items-start gap-2">
                 <h1 className="min-w-0 flex-1 text-xl font-semibold leading-tight tracking-tight text-foreground">
-                  {ticket.title}
+                  {plainTitle(ticket.title)}
                 </h1>
                 {locked ? null : (
                   <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
@@ -456,7 +459,7 @@ export function TicketDetail({
                           {eventKindLabel(ev.kind)}
                         </Badge>
                         <span className="min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]">
-                          {getEventMessage(ev) || ev.actor}
+                          {plainMessage(getEventMessage(ev)) || ev.actor}
                           {count > 1 ? (
                             <span className="ml-1.5 tabular-nums text-muted-foreground">
                               ×{count}

@@ -1,6 +1,13 @@
-import { PAPER_MARKER, dailyCapCents, intakeTicketIds, plainTitle } from "@/lib/console";
+import {
+  PAPER_MARKER,
+  TERMINAL_STAGES,
+  dailyCapCents,
+  intakeTicketIds,
+  plainTitle,
+} from "@/lib/console";
 import type {
   HumanGate,
+  Incident,
   IntakeJob,
   Project,
   ReleaseReceipt,
@@ -231,48 +238,61 @@ export interface Outcome {
 }
 
 const FAILED_VERB: Record<string, string> = {
-  rolled_back: "上线后出了问题，已自动撤回：",
-  rollback_failed: "上线出了问题，自动撤回也没成功：",
+  rolled_back: "上线后出了问题，已自动撤回",
+  rollback_failed: "上线出了问题，自动撤回也没成功",
 };
+
+/** `ticket_id` of the release receipt recording a rollback: no ticket, only an incident. */
+const ROLLBACK_MARKER = "AUTO-ROLLBACK";
 
 /**
  * The project's newest result in words: its latest delivery (a release, or a ticket that went
- * live). A failed release leads only while it is unresolved: newer than that delivery and its
- * ticket not live since.
+ * live), unless a failed release still needs fixing. A failure is over once its ticket is live or
+ * cancelled. A rollback has no ticket: it belongs to the incident on the same commit, and is over
+ * once that incident is resolved or its ticket is. Without either link, a newer delivery ends it.
  */
 export function latestOutcome(
   projectId: string,
   tickets: readonly Ticket[],
   releases: readonly ReleaseReceipt[],
+  incidents: readonly Incident[],
   now: Date = new Date(),
 ): Outcome | null {
   const mine = releases.filter((r) => r.project_id === projectId && r.ticket_id !== PAPER_MARKER);
-  const titleOf = (r: ReleaseReceipt) =>
-    plainTitle(tickets.find((x) => x.id === r.ticket_id)?.title || r.note || r.ticket_id);
+  const ticketOf = (id: string) => tickets.find((t) => t.id === id);
+  const closed = (id: string) => TERMINAL_STAGES.has(ticketOf(id)?.stage ?? "queued");
   const day = (ts: number | undefined) => (ts ? `${shortDay(ts, now)} ` : "");
 
-  const lastIndex = (ok: (r: ReleaseReceipt) => boolean) => {
-    for (let i = mine.length - 1; i >= 0; i--) if (ok(mine[i] as ReleaseReceipt)) return i;
-    return -1;
-  };
-  const releasedAt = lastIndex((r) => r.status === "released");
-  const failedAt = lastIndex((r) => r.status in FAILED_VERB);
+  const releasedAt = mine.map((r) => r.status).lastIndexOf("released");
   const rel = mine[releasedAt];
   const live = tickets
     .filter((t) => t.project_id === projectId && t.stage === "live")
     .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))[0];
   const deliveredAt = Math.max(rel?.created_at ?? 0, live?.updated_at ?? 0);
 
-  const failed = mine[failedAt];
-  if (failed && failedAt > releasedAt && (failed.created_at ?? 0) >= deliveredAt) {
-    const fixed = tickets.some((t) => t.id === failed.ticket_id && t.stage === "live");
-    if (!fixed) {
-      const verb = FAILED_VERB[failed.status] ?? "";
-      return { text: `${day(failed.created_at)}${verb}${titleOf(failed)}`, tone: "danger" };
-    }
+  for (let i = mine.length - 1; i >= 0; i--) {
+    const r = mine[i] as ReleaseReceipt;
+    const verb = FAILED_VERB[r.status];
+    if (!verb) continue;
+    const causes =
+      r.ticket_id === ROLLBACK_MARKER
+        ? incidents.filter(
+            (x) =>
+              x.project_id === projectId &&
+              x.severity === "p0" &&
+              x.release_sha === r.candidate_sha,
+          )
+        : [];
+    const open = causes.find((x) => x.status !== "resolved" && !closed(x.ticket_id));
+    const history = i < releasedAt || (r.created_at ?? 0) < deliveredAt;
+    const over = causes.length > 0 ? !open : closed(r.ticket_id) || history;
+    if (over) continue;
+    const title = plainTitle(ticketOf(open?.ticket_id ?? r.ticket_id)?.title ?? "");
+    return { text: `${day(r.created_at)}${verb}${title && `：${title}`}`, tone: "danger" };
   }
   if (rel && (rel.created_at ?? 0) >= (live?.updated_at ?? 0)) {
-    return { text: `${day(rel.created_at)}上线了：${titleOf(rel)}`, tone: "live" };
+    const title = plainTitle(ticketOf(rel.ticket_id)?.title || rel.note || rel.ticket_id);
+    return { text: `${day(rel.created_at)}上线了：${title}`, tone: "live" };
   }
   if (!live) return null;
   return { text: `${day(live.updated_at)}交付：${plainTitle(live.title)}`, tone: "live" };

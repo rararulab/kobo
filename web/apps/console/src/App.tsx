@@ -8,6 +8,7 @@ import { IntakeJobRow } from "@/components/intake-jobs";
 import { LoginGate } from "@/components/login-gate";
 import { OverviewView } from "@/components/overview-view";
 import { PipelineView } from "@/components/pipeline-view";
+import type { ProjectListData } from "@/components/project-list";
 import { ProjectsView } from "@/components/projects-view";
 import { ReceiptsView } from "@/components/receipts-view";
 import { SpendView } from "@/components/spend-view";
@@ -20,6 +21,7 @@ import { useRoute } from "@/hooks/use-route";
 import { useTelemetry } from "@/hooks/use-telemetry";
 import { useTheme } from "@/hooks/use-theme";
 import { eventMatches, gateMatches } from "@/lib/console";
+import { plainMessage } from "@/lib/plain-text";
 import { extractRuns, filterTickets, selectAgentAlerts, selectAgentCounts } from "@kobo/sdk";
 import { Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -29,7 +31,7 @@ const VIEW_LEADS: Record<ConsoleView, string> = {
   overview: "你的项目做到哪了，有没有事等你处理。",
   pipeline: "工厂正在规划、开发、验证或等你处理的所有工单。",
   gates: "只有你能做的决定。你回复之前，工厂会一直在这里等。",
-  projects: "每个项目的进度、花费和最近一次发布。点开看它的需求。",
+  projects: "每个项目完成了多少、花了多少。点开看它的需求。",
   spend: "智能体花了多少钱：按天、按项目、按智能体。",
   gateway: "Kobo 可调用的智能体：每个现在能不能跑，各花了多少钱。",
   incidents: "事故、金丝雀状态和事件流：工厂自己做了些什么。",
@@ -85,10 +87,10 @@ export function App() {
     setLoopTriggering(true);
     try {
       await client.triggerLoop();
-      notify("已触发工厂循环");
+      notify("工厂正在检查并推进所有项目");
       window.setTimeout(() => void refresh(), 1200);
     } catch (err) {
-      notify(`触发循环失败：${err instanceof Error ? err.message : "未知错误"}`);
+      notify(`没能让工厂推进：${err instanceof Error ? err.message : "未知错误"}`);
     } finally {
       setLoopTriggering(false);
     }
@@ -187,12 +189,9 @@ export function App() {
 
   const activeNodeName = data?.node.name ?? "local-rara";
   const connected = !error || Boolean(data);
-  const connLabel =
-    error && !data
-      ? "已断开"
-      : [activeNodeName, data?.node.timestamp ? fmtTime(data.node.timestamp) : ""]
-          .filter(Boolean)
-          .join(" · ");
+  const connLabel = [activeNodeName, data?.node.timestamp ? fmtTime(data.node.timestamp) : ""]
+    .filter(Boolean)
+    .join(" · ");
 
   const pendingGates = gates.filter((g) => g.status === "pending").length;
   const projectCounts = useMemo(() => {
@@ -212,6 +211,19 @@ export function App() {
     },
     [notify, refresh],
   );
+  const projectData: ProjectListData = {
+    projects,
+    tickets,
+    gates,
+    incidents,
+    releases: data?.ledger.releases ?? [],
+    intakeJobs,
+    requirements: data?.requirements,
+    agents: agentCounts,
+    nowSec: data?.node.timestamp ?? Math.floor(Date.now() / 1000),
+    onOpenProject: (id) => navigate({ view: "projects", ticketId: id }),
+    onOpenInbox: (pid) => navigate({ view: "gates", ticketId: "", project: pid }),
+  };
   const openIncidents = incidents.filter((i) => i.status !== "resolved").length;
 
   if (!loading && auth && !auth.authenticated) {
@@ -239,7 +251,7 @@ export function App() {
       <div className="scrollbar-slim min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col">
           {selectedTicket ? (
-            <div className="m-2 flex-1 overflow-hidden rounded-2xl border border-surface-border bg-surface shadow-[var(--surface-shadow)] sm:m-4">
+            <div className="m-2 mb-24 flex-1 overflow-hidden rounded-2xl border border-surface-border bg-surface shadow-[var(--surface-shadow)] sm:m-4 max-md:sm:mb-24">
               <TicketDetail
                 ticket={selectedTicket}
                 runs={runs}
@@ -300,7 +312,7 @@ export function App() {
                 />
               )}
 
-              <main className="flex-1 px-3 pb-10 sm:px-6">
+              <main className="flex-1 px-3 pb-24 sm:px-6 md:pb-10">
                 {loading ? (
                   <div className="grid grid-cols-1 gap-3 p-4 md:grid-cols-3">
                     <div className="h-64 rounded-xl bg-surface opacity-70" />
@@ -318,18 +330,9 @@ export function App() {
                   </div>
                 ) : view === "overview" ? (
                   <OverviewView
-                    projects={projects}
-                    tickets={tickets}
-                    gates={gates}
-                    releases={data?.ledger.releases ?? []}
-                    intakeJobs={intakeJobs}
-                    requirements={data?.requirements}
+                    data={projectData}
                     inCluster={data?.agent_connect?.in_cluster ?? false}
-                    agents={agentCounts}
                     activeRuns={activeRuns.length}
-                    nowSec={data?.node.timestamp ?? Math.floor(Date.now() / 1000)}
-                    onOpenProject={(id) => navigate({ view: "projects", ticketId: id })}
-                    onOpenInbox={(pid) => navigate({ view: "gates", ticketId: "", project: pid })}
                     onOpenAgents={() => setView("gateway")}
                     onOpenSpend={() => setView("spend")}
                     onOpenComposer={openComposer}
@@ -367,17 +370,10 @@ export function App() {
                   </>
                 ) : view === "projects" ? (
                   <ProjectsView
-                    projects={projects}
-                    tickets={tickets}
-                    gates={gates}
-                    releases={data?.ledger.releases ?? []}
-                    intakeJobs={intakeJobs}
-                    requirements={data?.requirements}
+                    data={projectData}
                     inCluster={data?.agent_connect?.in_cluster ?? false}
-                    projectCounts={projectCounts}
                     projectId={selectedTicketId}
                     client={client}
-                    onOpenProject={(id) => navigate({ view: "projects", ticketId: id })}
                     onOpenTicket={openTicket}
                     onResolved={onGateResolved}
                   />
@@ -413,7 +409,7 @@ export function App() {
                     incidents={incidents.filter(
                       (i) =>
                         (!selectedProject || i.project_id === selectedProject) &&
-                        `${i.id} ${i.summary} ${i.linked_ticket_id}`
+                        `${i.id} ${i.summary} ${plainMessage(i.summary)} ${i.ticket_id}`
                           .toLowerCase()
                           .includes(search.trim().toLowerCase()),
                     )}
@@ -470,6 +466,7 @@ export function App() {
           type="button"
           onClick={() => setComposerOpen(true)}
           aria-label="新需求"
+          title="新需求"
           className="fixed bottom-5 right-5 z-30 grid h-12 w-12 cursor-pointer place-items-center rounded-full bg-primary text-primary-foreground shadow-lg active:scale-95 md:hidden"
         >
           <Plus className="h-5 w-5" />

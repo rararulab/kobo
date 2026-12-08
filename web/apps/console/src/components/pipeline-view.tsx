@@ -6,7 +6,8 @@ import {
   StageIcon,
   TicketFlags,
 } from "@/components/status-glyphs";
-import { needsAttention } from "@/lib/console";
+import { needsAttention, plainTitle } from "@/lib/console";
+import { plainMessage, ticketRef } from "@/lib/plain-text";
 import { cn } from "@/lib/utils";
 import {
   type Project,
@@ -75,13 +76,17 @@ export function PipelineView({
           <StageIcon stage={t.stage} />
           <span className="min-w-0">
             <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-body text-foreground">{t.title}</span>
+              <span className="truncate text-body text-foreground">{plainTitle(t.title)}</span>
               <TicketFlags ticket={t} project={project} />
             </span>
             <span className="mt-0.5 flex items-center gap-1.5 text-caption text-muted-foreground">
               <PriorityBars priority={t.priority} />
-              <span className="shrink-0 font-mono">{t.id}</span>
-              {t.next_step ? <span className="truncate">· {t.next_step}</span> : null}
+              <span className="shrink-0 text-faint-foreground">{ticketRef(t)}</span>
+              {t.next_step ? (
+                <span className="truncate" title={t.next_step}>
+                  · {plainMessage(t.next_step)}
+                </span>
+              ) : null}
               {over ? (
                 <span className="shrink-0 text-[var(--state-warn)]">
                   · {formatUsd(t.spent_cents)} / {formatUsd(t.budget_cents)}

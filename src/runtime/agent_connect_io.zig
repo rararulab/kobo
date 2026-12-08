@@ -103,7 +103,7 @@ pub fn loadJsonAlloc(gpa: Allocator, state: *state_db.StateDb) ![]u8 {
     return try state.getAlloc(gpa, kv_key) orelse try gpa.dupe(u8, "null");
 }
 
-/// Enabled profiles per availability, from their recorded health and the last saved report.
+/// Enabled, supported profiles per availability, from their recorded health and the last saved report.
 pub fn countAvailability(gpa: Allocator, gw: *const gateway_mod.Gateway, now: i64) !std.EnumArray(agent_connect.Availability, u32) {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -115,14 +115,16 @@ pub fn countAvailability(gpa: Allocator, gw: *const gateway_mod.Gateway, now: i6
     for (gw.profiles.items) |*p| {
         if (!p.enabled) continue;
         const entry: ?agent_connect.Saved = for (saved) |s| {
-            if (std.mem.eql(u8, s.id, p.id)) break .{ .binary = s.binary, .state = s.state, .has_set_keys = s.set_keys.len > 0 };
+            if (std.mem.eql(u8, s.id, p.id)) break .{ .binary = s.binary, .state = s.state, .has_set_keys = s.set_keys.len > 0, .set_at = s.set_at };
         } else null;
         const kind = std.meta.stringToEnum(agent_connect.Kind, @tagName(p.kind)).?;
-        counts.getPtr(agent_connect.availability(kind, entry, .{
+        const st = agent_connect.availability(kind, entry, .{
             .reason = p.unavailable_reason,
             .cli_reason = cliReason(gw.profiles.items, p),
             .cooling = p.cooldown_until > now,
-        })).* += 1;
+            .last_ok_at = p.last_ok_at,
+        }) orelse continue;
+        counts.getPtr(st).* += 1;
     }
     return counts;
 }

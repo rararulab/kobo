@@ -3,7 +3,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { parseDollarsToCents } from "@/lib/console";
+import { parseDollarsToCents, plainTitle } from "@/lib/console";
+import { plainMessage } from "@/lib/plain-text";
 import type { HumanGate, KoboClient, Ticket } from "@kobo/sdk";
 import { formatUsd } from "@kobo/sdk";
 import { useState } from "react";
@@ -106,7 +107,7 @@ export function GateCard({
           )}
         </div>
         {ticket && !inline ? (
-          <div className="text-body font-medium text-foreground">{ticket.title}</div>
+          <div className="text-body font-medium text-foreground">{plainTitle(ticket.title)}</div>
         ) : null}
         {isBudget && ticket ? (
           <p className="text-label text-muted-foreground">
@@ -115,7 +116,7 @@ export function GateCard({
             {formatUsd(ticket.budget_cents + topUp)}。
           </p>
         ) : (
-          <MarkdownContent content={gate.prompt} />
+          <MarkdownContent content={plainMessage(gate.prompt)} />
         )}
         <div className="mt-1 flex flex-wrap items-center gap-2">
           {isBudget ? (

@@ -1,5 +1,7 @@
 import type { ConsoleView } from "@/components/top-nav";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { plainTitle } from "@/lib/console";
+import { ticketRef } from "@/lib/plain-text";
 import { STAGE_LABELS, type Ticket } from "@kobo/sdk";
 import { useEffect, useRef, useState } from "react";
 
@@ -77,12 +79,12 @@ export function CommandPalette({
       run: () => onSelectView("receipts"),
     },
     { id: "a-new", label: "操作：新需求", hint: "C", run: onOpenComposer },
-    { id: "a-loop", label: "操作：立即运行工厂循环", hint: "运行", run: onTriggerLoop },
+    { id: "a-loop", label: "操作：立即推进所有项目", hint: "运行", run: onTriggerLoop },
     { id: "a-refresh", label: "操作：刷新数据", hint: "R", run: onRefresh },
     { id: "a-theme", label: "操作：切换深色 / 浅色主题", hint: "T", run: onToggleTheme },
     ...tickets.map((t) => ({
       id: `t-${t.id}`,
-      label: `工单 ${t.id}：${t.title}`,
+      label: `工单 ${ticketRef(t)}：${plainTitle(t.title)}`,
       hint: STAGE_LABELS[t.stage],
       run: () => {
         onSelectView("pipeline");

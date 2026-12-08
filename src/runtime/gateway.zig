@@ -232,6 +232,7 @@ pub const Gateway = struct {
                 prof.cooldown_until = 0;
                 prof.unavailable_reason = "";
                 prof.unavailable_strikes = 0;
+                prof.last_ok_at = self.nowUnix();
                 try gateway_health.persist(self.gpa, self.arena.allocator(), self.state, prof, true, self.nowUnix());
                 try self.save();
                 return .{ .group = grp.name, .selected_profile_id = prof.id, .attempts = attempts, .failovers = attempts - 1, .outcome = outcome };

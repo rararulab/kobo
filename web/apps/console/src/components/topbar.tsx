@@ -35,16 +35,38 @@ const segBtn = (active: boolean) =>
       : "text-muted-foreground hover:text-foreground",
   );
 
-/** The page header under the nav: what the view is for, then its filters. */
+/** The page header under the nav: what the view is for and the live status, then any filters. */
 export function Topbar(p: TopbarProps) {
-  // Without filters the sentence and the live status share one line, as in DESIGN.md.
-  const compact = !p.showFilters && !p.showLayoutToggle;
-  const lead = <p className="min-w-0 flex-1 text-body text-muted-foreground">{p.lead}</p>;
   return (
     <div className="flex flex-col gap-3 px-3 pt-2 pb-5 sm:px-6">
-      {compact ? null : lead}
-      <div className="flex flex-wrap items-center gap-2">
-        {compact ? lead : null}
+      <div className="flex items-start gap-4">
+        <p className="min-w-0 flex-1 text-body text-muted-foreground">{p.lead}</p>
+        <button
+          type="button"
+          onClick={p.onToggleAutoRefresh}
+          title={p.autoRefresh ? "实时更新已开启，点击暂停" : "已暂停，点击恢复"}
+          className="inline-flex min-w-10 shrink-0 cursor-pointer items-center justify-end gap-1.5 text-caption leading-5 text-muted-foreground hover:text-foreground max-md:-my-2.5"
+        >
+          <span
+            className={cn(
+              "h-1.5 w-1.5 rounded-full",
+              !p.connected
+                ? "bg-[var(--state-danger)]"
+                : p.autoRefresh
+                  ? "bg-[var(--state-live)]"
+                  : "bg-faint-foreground",
+            )}
+          />
+          {!p.connected ? "已断开" : p.autoRefresh ? "在线" : "已暂停"}
+          <span className="hidden tabular-nums sm:inline">· {p.connLabel}</span>
+        </button>
+      </div>
+      <div
+        className={cn(
+          "flex flex-wrap items-center gap-2",
+          !p.showFilters && !p.showLayoutToggle && "hidden",
+        )}
+      >
         {p.showFilters && p.projects.length > 1
           ? [{ id: "", name: "全部项目" }, ...p.projects].map((proj) => (
               <button
@@ -116,25 +138,6 @@ export function Topbar(p: TopbarProps) {
             </button>
           </div>
         ) : null}
-
-        <button
-          type="button"
-          onClick={p.onToggleAutoRefresh}
-          title={p.autoRefresh ? "实时更新已开启，点击暂停" : "已暂停，点击恢复"}
-          className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-caption text-muted-foreground hover:text-foreground"
-        >
-          <span
-            className={cn(
-              "h-1.5 w-1.5 rounded-full",
-              !p.connected
-                ? "bg-[var(--state-danger)]"
-                : p.autoRefresh
-                  ? "bg-[var(--state-live)]"
-                  : "bg-faint-foreground",
-            )}
-          />
-          {p.autoRefresh ? "在线" : "已暂停"} · <span className="tabular-nums">{p.connLabel}</span>
-        </button>
       </div>
     </div>
   );

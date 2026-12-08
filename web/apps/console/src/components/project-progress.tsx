@@ -1,6 +1,8 @@
 import { StageIcon } from "@/components/status-glyphs";
 import { Badge } from "@/components/ui/badge";
+import { plainTitle } from "@/lib/console";
 import type { Progress, Requirement, RequirementState } from "@/lib/overview";
+import { ticketRef } from "@/lib/plain-text";
 import { cn } from "@/lib/utils";
 import { STAGE_LABELS, type Ticket, groupTicketsByStage } from "@kobo/sdk";
 import { ChevronRight } from "lucide-react";
@@ -39,11 +41,11 @@ export function StageCounts({ progress }: { progress: Progress }) {
       {items.map(([label, n, color]) => (
         <span
           key={label}
-          className={cn("inline-flex items-center gap-1.5", n === 0 && "opacity-50")}
+          className={cn("inline-flex items-center gap-1.5", n === 0 && "text-faint-foreground")}
         >
           <span className="h-1.5 w-1.5 rounded-full" style={{ background: color }} />
           {label}
-          <span className="tabular-nums text-foreground">{n}</span>
+          <span className={cn("tabular-nums", n > 0 && "text-foreground")}>{n}</span>
         </span>
       ))}
     </div>
@@ -69,11 +71,13 @@ function TicketRow({ t, onOpenTicket }: { t: Ticket; onOpenTicket: (id: string) 
       className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors duration-150 hover:bg-surface-hover"
     >
       <StageIcon stage={t.stage} />
-      <span className="min-w-0 flex-1 truncate text-label text-foreground">{t.title}</span>
+      <span className="min-w-0 flex-1 truncate text-label text-foreground">
+        {plainTitle(t.title)}
+      </span>
       <span className="hidden shrink-0 text-caption text-muted-foreground sm:inline">
         {STAGE_LABELS[t.stage]}
       </span>
-      <span className="shrink-0 font-mono text-caption text-faint-foreground">{t.id}</span>
+      <span className="shrink-0 text-caption text-faint-foreground">{ticketRef(t)}</span>
     </button>
   );
 }

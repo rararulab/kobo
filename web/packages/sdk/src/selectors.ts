@@ -1,4 +1,4 @@
-import { type AgentConnectReport, liveUnavailableReason } from "./agent-connect";
+import { type AgentConnectReport, agentState, isAuthReason } from "./agent-connect";
 import type {
   ActiveRunRecord,
   AgentAlert,
@@ -425,12 +425,15 @@ const LOGIN_FIX: Record<string, string> = {
 
 /** Short badge text for an agent alert. */
 export const AGENT_ALERT_LABEL: Record<AgentAlert["category"], string> = {
+  unconnected: "还没接入",
   auth: "需要登录",
   quota: "额度用完",
   missing: "未安装",
   misconfigured: "CLI 参数不兼容",
   other: "不可用",
 };
+
+const CONNECT_FIX = "在「智能体」页点「接入」";
 
 /** Agents the gateway cannot use until something changes: the console's health banner. */
 export function selectAgentAlerts(
@@ -439,34 +442,28 @@ export function selectAgentAlerts(
   connect?: AgentConnectReport | null,
 ): AgentAlert[] {
   const out: AgentAlert[] = [];
-  const saved = (p: AgentProfile) => connect?.profiles.find((c) => c.id === p.id);
-  // Login, install, and quota belong to the CLI on the node, so a profile that has not run yet
-  // shares the health of another profile using the same binary.
-  const byCli = new Map<string, string>();
   for (const p of gw.profiles) {
-    if (p.enabled && p.unavailable_reason) byCli.set(`${p.kind}|${p.bin}`, p.unavailable_reason);
-  }
-  for (const p of gw.profiles) {
-    // A "missing" reason is stale once the saved report says the image has the binary.
-    const reason = liveUnavailableReason(
-      { unavailable_reason: p.unavailable_reason || byCli.get(`${p.kind}|${p.bin}`) },
-      saved(p),
-    );
-    if (!p.enabled || !reason) continue;
+    const { state, reason } = agentState(p, gw.profiles, connect, nowSec);
+    if (state !== "unconnected" && state !== "cooling") continue;
     const sep = reason.indexOf(":");
     const head = sep > 0 ? reason.slice(0, sep) : "";
-    const category: AgentAlert["category"] =
-      head === "auth" || head === "quota" || head === "missing" || head === "misconfigured"
-        ? head
-        : "other";
+    const category: AgentAlert["category"] = !reason
+      ? "unconnected"
+      : isAuthReason(reason)
+        ? "auth"
+        : head === "quota" || head === "missing" || head === "misconfigured"
+          ? head
+          : "other";
     const fix =
-      category === "auth"
-        ? (LOGIN_FIX[p.kind] ?? "以节点用户身份重新登录该智能体 CLI")
-        : category === "missing"
-          ? `在节点的 PATH 中安装 \`${p.bin || p.kind}\``
-          : category === "misconfigured"
-            ? `节点上安装的 ${p.kind} CLI 不接受 Kobo 的参数：请更新 src/runtime/agent_cli.zig 或固定 CLI 版本`
-            : "";
+      category === "unconnected" || (category === "auth" && connect?.in_cluster)
+        ? CONNECT_FIX
+        : category === "auth"
+          ? (LOGIN_FIX[p.kind] ?? "以节点用户身份重新登录该智能体 CLI")
+          : category === "missing"
+            ? `在节点的 PATH 中安装 \`${p.bin || p.kind}\``
+            : category === "misconfigured"
+              ? `节点上安装的 ${p.kind} CLI 不接受 Kobo 的参数：请更新 src/runtime/agent_cli.zig 或固定 CLI 版本`
+              : "";
     out.push({
       profile_id: p.id,
       kind: p.kind,

@@ -11,6 +11,7 @@ import {
   type UsageRecord,
   agentDisplayName,
   agentRowRank,
+  agentState,
   agentStatusLine,
   credentialErrorText,
   formatDuration,
@@ -76,8 +77,11 @@ export function GatewayView({ gateway, connect, usage, client, onChanged }: Gate
   const rows = profiles
     .map((p) => {
       const on = enabled[p.id] ?? p.enabled;
-      const conn = selectAgentConnection(p, connect, now);
-      const line = agentStatusLine({ ...p, enabled: on }, conn, now);
+      const status = agentState({ ...p, enabled: on }, profiles, connect, now);
+      // A switched-off agent keeps its connection, so that is judged as if it were on.
+      const ifOn = agentState({ ...p, enabled: true }, profiles, connect, now);
+      const conn = selectAgentConnection(p, ifOn, connect);
+      const line = agentStatusLine(p, status, now);
       return { p, on, conn, line, rank: agentRowRank(p, line) };
     })
     .sort((a, b) => a.rank - b.rank);
@@ -90,7 +94,7 @@ export function GatewayView({ gateway, connect, usage, client, onChanged }: Gate
     const connected = conn?.label === "已接入" || conn?.label === "冷却中";
     const unsupported = isAgentUnsupported(p);
     return (
-      <div key={p.id} className="flex items-center gap-4 px-5 py-3.5">
+      <div key={p.id} className="flex items-center gap-3 px-4 py-3.5 sm:gap-4 sm:px-5">
         <BrandIcon brand={p.kind} />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-baseline gap-2">
@@ -102,11 +106,11 @@ export function GatewayView({ gateway, connect, usage, client, onChanged }: Gate
             </span>
           </div>
           <div
-            className="flex items-center gap-1.5 text-body text-muted-foreground"
+            className="flex items-start gap-1.5 text-label text-muted-foreground sm:text-body"
             title={conn ? `${conn.reason}${conn.hint ? `\n${conn.hint}` : ""}` : undefined}
           >
-            <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", TONE[line.tone])} />
-            <span className="truncate">{line.text}</span>
+            <span className={cn("mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full", TONE[line.tone])} />
+            <span>{line.text}</span>
           </div>
         </div>
         <span className="hidden w-24 shrink-0 text-right text-label tabular-nums text-muted-foreground sm:inline">
