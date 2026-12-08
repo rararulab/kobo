@@ -6,11 +6,11 @@ import { Loader2, LogOut, Moon, Play, Plus, RefreshCw, Search, Sun } from "lucid
 export type ConsoleView = "pipeline" | "gates" | "gateway" | "incidents" | "receipts";
 
 export const VIEW_TABS: { id: ConsoleView; label: string }[] = [
-  { id: "pipeline", label: "Issues" },
-  { id: "gates", label: "Inbox" },
-  { id: "gateway", label: "Agents" },
-  { id: "incidents", label: "Ops" },
-  { id: "receipts", label: "Runs" },
+  { id: "pipeline", label: "工单" },
+  { id: "gates", label: "待办" },
+  { id: "gateway", label: "智能体" },
+  { id: "incidents", label: "运维" },
+  { id: "receipts", label: "运行记录" },
 ];
 
 interface TopNavProps {
@@ -49,7 +49,7 @@ export function TopNav(p: TopNavProps) {
       </button>
 
       <nav
-        aria-label="Views"
+        aria-label="视图"
         className="scrollbar-slim mx-auto flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-xl bg-[var(--seg-track)] p-1"
       >
         {VIEW_TABS.map((t) => {
@@ -93,14 +93,14 @@ export function TopNav(p: TopNavProps) {
           className="hidden h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-label font-medium text-foreground transition-colors duration-150 hover:bg-surface-hover md:inline-flex"
         >
           <Plus className="h-4 w-4" />
-          New request
+          新需求
         </button>
         <button
           type="button"
           onClick={p.onTriggerLoop}
           disabled={p.loopTriggering}
-          title="Run the factory loop now"
-          aria-label="Run the factory loop now"
+          title="立即运行工厂循环"
+          aria-label="立即运行工厂循环"
           className={cn(iconBtn, "hidden md:grid")}
         >
           {p.loopTriggering ? (
@@ -112,8 +112,8 @@ export function TopNav(p: TopNavProps) {
         <button
           type="button"
           onClick={p.onOpenCommand}
-          title="Search and commands (⌘K)"
-          aria-label="Search and commands"
+          title="搜索与命令 (⌘K)"
+          aria-label="搜索与命令"
           className={iconBtn}
         >
           <Search className="h-4 w-4" />
@@ -121,8 +121,8 @@ export function TopNav(p: TopNavProps) {
         <button
           type="button"
           onClick={p.onRefresh}
-          title="Refresh (R)"
-          aria-label="Refresh"
+          title="刷新 (R)"
+          aria-label="刷新"
           className={cn(iconBtn, "hidden sm:grid")}
         >
           <RefreshCw className={cn("h-4 w-4", p.syncing && "animate-spin")} />
@@ -130,8 +130,8 @@ export function TopNav(p: TopNavProps) {
         <button
           type="button"
           onClick={p.onToggleTheme}
-          title="Toggle theme (T)"
-          aria-label="Toggle theme"
+          title="切换主题 (T)"
+          aria-label="切换主题"
           className={iconBtn}
         >
           {p.theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -139,8 +139,8 @@ export function TopNav(p: TopNavProps) {
         {p.authUser && p.authMode === "github-oauth" ? (
           <a
             href="/auth/logout"
-            title={`Signed in as @${p.authUser.login} — sign out`}
-            aria-label="Sign out"
+            title={`已登录为 @${p.authUser.login}，点击退出`}
+            aria-label="退出登录"
             className={cn(iconBtn, "hidden sm:grid")}
           >
             <LogOut className="h-4 w-4" />

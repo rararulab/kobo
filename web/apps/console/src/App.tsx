@@ -19,15 +19,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentHealthBanner } from "./components/agent-health-banner";
 
 const VIEW_LEADS: Record<ConsoleView, string> = {
-  pipeline: "Every issue the factory is planning, building, verifying or waiting on you for.",
-  gates: "Decisions only a human can make. The factory waits here until you answer.",
-  gateway: "The agents Kobo can run, whether each one can run right now, and what they cost.",
-  incidents: "Incidents, canary state and the event stream: what the factory did on its own.",
-  receipts: "Every agent and verify run, with its output and outcome.",
+  pipeline: "工厂正在规划、开发、验证或等你处理的所有工单。",
+  gates: "只有你能做的决定。你回复之前，工厂会一直在这里等。",
+  gateway: "Kobo 可调用的智能体：每个现在能不能跑，各花了多少钱。",
+  incidents: "事故、金丝雀状态和事件流：工厂自己做了些什么。",
+  receipts: "每一次智能体运行和验证运行，以及输出和结果。",
 };
 
 function fmtTime(ts?: number): string {
-  if (!ts) return "Live";
+  if (!ts) return "实时";
   return new Date(ts * 1000).toLocaleTimeString([], {
     hour12: false,
     hour: "2-digit",
@@ -67,10 +67,10 @@ export function App() {
     setLoopTriggering(true);
     try {
       await client.triggerLoop();
-      notify("Autonomous factory loop triggered");
+      notify("已触发工厂循环");
       window.setTimeout(() => void refresh(), 1200);
     } catch (err) {
-      notify(`Loop trigger failed: ${err instanceof Error ? err.message : "error"}`);
+      notify(`触发循环失败：${err instanceof Error ? err.message : "未知错误"}`);
     } finally {
       setLoopTriggering(false);
     }
@@ -147,7 +147,7 @@ export function App() {
   const connected = !error || Boolean(data);
   const connLabel =
     error && !data
-      ? "disconnected"
+      ? "已断开"
       : [activeNodeName, data?.node.timestamp ? fmtTime(data.node.timestamp) : ""]
           .filter(Boolean)
           .join(" · ");
@@ -205,7 +205,7 @@ export function App() {
                 loopTriggering={loopTriggering}
                 onBack={() => navigate({ ticketId: "" })}
                 onTriggerLoop={() => void handleTriggerLoop()}
-                onCopied={() => notify("Copied run output")}
+                onCopied={() => notify("已复制运行输出")}
                 client={client}
                 onNotify={notify}
                 lease={leases.find((l) => l.ticket_id === selectedTicket.id)}
@@ -239,8 +239,8 @@ export function App() {
 
               {data?.source?.mode === "snapshot" ? (
                 <output className="mx-3 mb-6 block rounded-xl border border-surface-border bg-[var(--state-warn-soft)] px-4 py-2.5 text-label text-[var(--state-warn)] sm:mx-6">
-                  Read-only: {data.source.reason}. Showing {activeNodeName}'s last pushed snapshot (
-                  {fmtTime(data.node.timestamp)}); actions fail until the live API is back.
+                  只读：{data.source.reason}。当前显示 {activeNodeName} 最近一次推送的快照（
+                  {fmtTime(data.node.timestamp)}），在线 API 恢复前，所有操作都会失败。
                 </output>
               ) : null}
 
@@ -261,12 +261,12 @@ export function App() {
                   </div>
                 ) : error && !data ? (
                   <div className="px-6 py-20 text-center">
-                    <h2 className="mb-1.5 text-sm font-semibold">Unable to reach Kobo telemetry</h2>
+                    <h2 className="mb-1.5 text-sm font-semibold">无法连接 Kobo 遥测</h2>
                     <p className="mx-auto mb-4 max-w-[46ch] text-xs text-muted-foreground">
-                      {error}. Ensure <code className="font-mono">kobo serve</code> is running on
-                      your worker node or check the Cloudflare Tunnel status.
+                      {error}。请确认工作节点上的 <code className="font-mono">kobo serve</code>{" "}
+                      正在运行，或检查 Cloudflare Tunnel 状态。
                     </p>
-                    <Button onClick={() => void refresh()}>Retry connection</Button>
+                    <Button onClick={() => void refresh()}>重新连接</Button>
                   </div>
                 ) : view === "pipeline" ? (
                   layoutMode === "board" ? (
@@ -314,7 +314,7 @@ export function App() {
                     selectedName={selectedReceipt}
                     onSelect={setSelectedReceipt}
                     onSelectTicket={openTicket}
-                    onCopied={() => notify("Copied run output")}
+                    onCopied={() => notify("已复制运行输出")}
                   />
                 )}
               </main>

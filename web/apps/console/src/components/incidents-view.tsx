@@ -50,18 +50,18 @@ export function IncidentsView({
                   selfUpgrade.frozen ? "bg-[var(--state-danger)]" : "bg-[var(--state-live)]",
                 )}
               />
-              {selfUpgrade.frozen ? "Self-upgrade is frozen" : "Self-upgrade is healthy"}
+              {selfUpgrade.frozen ? "自升级已冻结" : "自升级正常"}
             </div>
             <div className="mt-0.5 text-label text-muted-foreground">
-              Running <span className="font-mono">{shortSha(selfUpgrade.last_good_sha)}</span>, the
-              last build that passed verify.
+              当前运行 <span className="font-mono">{shortSha(selfUpgrade.last_good_sha)}</span>
+              ，即最近一次通过验证的构建。
             </div>
           </div>
           {(
             [
-              [selfUpgrade.upgrades_succeeded, "upgrades"],
-              [selfUpgrade.upgrades_rolled_back, "rolled back"],
-              [open, "open incidents"],
+              [selfUpgrade.upgrades_succeeded, "成功升级"],
+              [selfUpgrade.upgrades_rolled_back, "已回滚"],
+              [open, "未关闭事故"],
             ] as const
           ).map(([n, label]) => (
             <div key={label}>
@@ -72,10 +72,10 @@ export function IncidentsView({
         </div>
       ) : null}
 
-      <Section label="Incidents" count={incidents.length}>
+      <Section label="事故" count={incidents.length}>
         {sorted.length === 0 ? (
           <div className="px-4 py-6 text-center text-label text-muted-foreground">
-            No incidents. Every watched workflow is green.
+            没有事故，所有监控中的工作流都正常。
           </div>
         ) : (
           sorted.map((inc) => {
@@ -125,10 +125,10 @@ export function IncidentsView({
         )}
       </Section>
 
-      <Section label="Events" count={recentEvents.length} aside="live">
+      <Section label="事件" count={recentEvents.length} aside="实时">
         {recentEvents.length === 0 ? (
           <div className="px-4 py-6 text-center text-label text-muted-foreground">
-            No ledger events yet.
+            还没有账本事件。
           </div>
         ) : (
           recentEvents.map((ev) => (

@@ -112,7 +112,7 @@ function RunTimelineCard({
           {formatDuration(run.duration_ms)}
         </span>
         <Badge variant={ok ? "live" : failed ? "danger" : "default"}>
-          {run.exit_code === null ? "LOG" : `EXIT ${run.exit_code}`}
+          {run.exit_code === null ? "日志" : `退出码 ${run.exit_code}`}
         </Badge>
       </button>
 
@@ -152,7 +152,7 @@ function RunTimelineCard({
                 </span>
                 <Button variant="ghost" size="sm" onClick={() => void copyOutput()}>
                   <Copy className="h-3 w-3" />
-                  Copy
+                  复制
                 </Button>
               </div>
             </div>
@@ -164,7 +164,7 @@ function RunTimelineCard({
             ) : null}
 
             <pre className="scrollbar-slim m-0 max-h-80 overflow-auto whitespace-pre-wrap break-words px-3.5 py-3 font-mono text-[11.5px] leading-relaxed text-muted-foreground">
-              {tab === "stdout" ? run.stdout || "(empty stdout)" : run.stderr || "(empty stderr)"}
+              {tab === "stdout" ? run.stdout || "（stdout 为空）" : run.stderr || "（stderr 为空）"}
             </pre>
           </div>
         </div>
@@ -215,7 +215,7 @@ export function TicketDetail({
         <div className="flex min-w-0 items-center gap-2">
           <Button variant="ghost" size="sm" onClick={onBack}>
             <ArrowLeft className="h-3.5 w-3.5" />
-            Issues
+            工单
           </Button>
           <span className="text-faint-foreground">/</span>
           <span className="font-mono text-xs font-medium text-foreground">{ticket.id}</span>
@@ -229,7 +229,7 @@ export function TicketDetail({
               ) : (
                 <Play className="h-3.5 w-3.5 text-[var(--state-live)]" />
               )}
-              Run Loop Now
+              立即运行循环
             </Button>
           ) : null}
         </div>
@@ -254,7 +254,7 @@ export function TicketDetail({
 
             {pendingGate ? (
               <section
-                aria-label="Waiting on you"
+                aria-label="等你处理"
                 className="overflow-hidden rounded-xl border border-[var(--state-warn)]/40 bg-[var(--state-warn-soft)]"
               >
                 <GateCard
@@ -267,18 +267,19 @@ export function TicketDetail({
               </section>
             ) : null}
 
-            <section aria-label="Specification brief" className="kobo-enter">
+            <section aria-label="需求说明" className="kobo-enter">
               <h2 className="mb-2 text-micro font-medium uppercase tracking-wider text-faint-foreground">
-                Brief
+                说明
               </h2>
               <div className="rounded-xl border-[0.5px] border-surface-border bg-surface/60 px-5 py-4 shadow-[var(--surface-shadow)]">
-                <MarkdownContent content={ticket.brief || "No detailed brief provided."} />
+                <MarkdownContent content={ticket.brief || "暂无详细说明。"} />
               </div>
             </section>
 
             {lease ? (
               <p className="text-xs text-muted-foreground">
-                Worker <span className="font-mono">{lease.owner}</span> holds this ticket until{" "}
+                工作节点 <span className="font-mono">{lease.owner}</span>{" "}
+                正在处理此工单，租约到期时间{" "}
                 {new Date(lease.expires_at * 1000).toLocaleTimeString()}
               </p>
             ) : null}
@@ -286,9 +287,9 @@ export function TicketDetail({
             <FeedbackSection ticket={ticket} client={client} onNotify={onNotify} />
 
             {ticketActiveRuns.length > 0 ? (
-              <section aria-label="Live running agent">
+              <section aria-label="正在运行的智能体">
                 <h2 className="mb-2.5 text-micro font-medium uppercase tracking-wider text-[var(--state-active)]">
-                  Live Agent Output ({ticketActiveRuns.length})
+                  智能体实时输出（{ticketActiveRuns.length}）
                 </h2>
                 <div className="flex flex-col gap-3">
                   {ticketActiveRuns.map((ar) => (
@@ -298,13 +299,13 @@ export function TicketDetail({
               </section>
             ) : null}
 
-            <section aria-label="Pipeline progress">
+            <section aria-label="流水线进度">
               <div className="mb-2 flex items-center justify-between">
                 <h2 className="text-[11px] font-semibold uppercase tracking-wider text-faint-foreground">
-                  Pipeline Lifecycle
+                  流水线阶段
                 </h2>
                 <span className="font-mono text-[11px] text-muted-foreground">
-                  {stepIdx >= 0 ? `Step ${stepIdx + 1} / ${PIPELINE_STEPS.length}` : ticket.stage}
+                  {stepIdx >= 0 ? `第 ${stepIdx + 1} / ${PIPELINE_STEPS.length} 步` : ticket.stage}
                 </span>
               </div>
               <div className="grid grid-cols-7 gap-1.5">
@@ -331,7 +332,7 @@ export function TicketDetail({
                               : "text-faint-foreground",
                         )}
                       >
-                        {STAGE_LABELS[st].split(" ")[0]}
+                        {STAGE_LABELS[st]}
                       </span>
                     </div>
                   );
@@ -339,25 +340,24 @@ export function TicketDetail({
               </div>
             </section>
 
-            <section aria-label="Agent execution runs">
+            <section aria-label="智能体运行记录">
               <div className="mb-2.5 flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
                   <h2 className="text-[11px] font-semibold uppercase tracking-wider text-faint-foreground">
-                    Execution Timeline ({ticketRuns.length})
+                    运行时间线（{ticketRuns.length}）
                   </h2>
                 </div>
                 {ticketUsage.length > 0 ? (
                   <span className="font-mono text-[11px] text-faint-foreground">
-                    {ticketUsage.length} agent {ticketUsage.length === 1 ? "call" : "calls"}
+                    {ticketUsage.length} 次智能体调用
                   </span>
                 ) : null}
               </div>
 
               {ticketRuns.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-surface-border px-4 py-8 text-center text-xs text-muted-foreground">
-                  No execution run receipts captured for{" "}
-                  <code className="font-mono">{ticket.id}</code> yet.
+                  <code className="font-mono">{ticket.id}</code> 还没有运行记录。
                 </div>
               ) : (
                 <div className="flex flex-col gap-2.5">
@@ -374,9 +374,9 @@ export function TicketDetail({
             </section>
 
             {ticketEvents.length > 0 ? (
-              <section aria-label="Activity stream">
+              <section aria-label="动态">
                 <h2 className="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-faint-foreground">
-                  Activity Stream ({ticketEvents.length})
+                  动态（{ticketEvents.length}）
                 </h2>
                 <div className="divide-y divide-surface-border/60 rounded-xl border border-surface-border bg-surface/50">
                   {ticketEvents.slice(0, 20).map((ev) => (
@@ -404,30 +404,30 @@ export function TicketDetail({
         </div>
 
         <aside
-          aria-label="Issue properties"
+          aria-label="工单属性"
           className="w-full shrink-0 border-t border-surface-border bg-surface/40 p-5 lg:w-[284px] lg:border-l lg:border-t-0"
         >
           <div className="flex flex-col gap-5">
             <div>
               <h2 className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-faint-foreground">
-                Properties
+                属性
               </h2>
               <dl className="grid grid-cols-[92px_1fr] items-center gap-y-2.5 text-xs">
-                <dt className="text-muted-foreground">Status</dt>
+                <dt className="text-muted-foreground">状态</dt>
                 <dd className="flex items-center gap-1.5 font-medium text-foreground">
                   <StageIcon stage={ticket.stage} />
                   {STAGE_LABELS[ticket.stage]}
                 </dd>
 
-                <dt className="text-muted-foreground">Priority</dt>
+                <dt className="text-muted-foreground">优先级</dt>
                 <dd className="flex items-center gap-1.5 font-mono text-foreground">
                   <PriorityBars priority={ticket.priority} />P{ticket.priority}
                 </dd>
 
-                <dt className="text-muted-foreground">Project</dt>
+                <dt className="text-muted-foreground">项目</dt>
                 <dd className="font-mono text-foreground">{ticket.project_id}</dd>
 
-                <dt className="text-muted-foreground">Assignee</dt>
+                <dt className="text-muted-foreground">执行者</dt>
                 <dd className="flex items-center gap-1.5">
                   {latestUsage ? (
                     <>
@@ -441,21 +441,21 @@ export function TicketDetail({
                       </span>
                     </>
                   ) : (
-                    <span className="text-faint-foreground">Auto-routed</span>
+                    <span className="text-faint-foreground">自动分配</span>
                   )}
                 </dd>
 
-                <dt className="text-muted-foreground">Retries</dt>
+                <dt className="text-muted-foreground">重试</dt>
                 <dd className="font-mono text-foreground">{ticket.verify_retries}</dd>
 
-                <dt className="text-muted-foreground">Research</dt>
-                <dd className="font-mono text-foreground">{ticket.research_rounds} rounds</dd>
+                <dt className="text-muted-foreground">调研</dt>
+                <dd className="font-mono text-foreground">{ticket.research_rounds} 轮</dd>
               </dl>
             </div>
 
             <div className="border-t border-surface-border pt-4">
               <div className="mb-1.5 flex items-center justify-between text-xs">
-                <span className="text-muted-foreground">Budget</span>
+                <span className="text-muted-foreground">预算</span>
                 <span className="font-mono text-[11.5px] tabular-nums text-foreground">
                   {formatUsd(ticket.spent_cents)} / {formatUsd(ticket.budget_cents)}
                 </span>
@@ -474,19 +474,17 @@ export function TicketDetail({
             <div className="border-t border-surface-border pt-4">
               <div className="mb-2.5 flex items-center justify-between">
                 <h2 className="text-[11px] font-semibold uppercase tracking-wider text-faint-foreground">
-                  SHA Pinning Matrix
+                  SHA 锁定
                 </h2>
-                <Badge variant={pinned ? "live" : "default"}>
-                  {pinned ? "Pinned" : "Unpinned"}
-                </Badge>
+                <Badge variant={pinned ? "live" : "default"}>{pinned ? "已锁定" : "未锁定"}</Badge>
               </div>
               <div className="flex flex-col gap-2">
                 {(
                   [
-                    ["Candidate", ticket.candidate_sha],
-                    ["Verified", ticket.verified_sha],
-                    ["Reviewed", ticket.reviewed_sha],
-                    ["Holdout", ticket.holdout_sha],
+                    ["候选", ticket.candidate_sha],
+                    ["已验证", ticket.verified_sha],
+                    ["已评审", ticket.reviewed_sha],
+                    ["留出测试", ticket.holdout_sha],
                   ] as const
                 ).map(([label, sha]) => {
                   const matches = Boolean(
@@ -543,22 +541,22 @@ function FeedbackSection({
     try {
       await client.commentTicket({ ticket_id: ticket.id, body: text });
       setBody("");
-      onNotify(`Saved on ${ticket.id}`);
+      onNotify(`已保存到 ${ticket.id}`);
     } catch (err) {
-      onNotify(`Send failed: ${err instanceof Error ? err.message : "error"}`);
+      onNotify(`发送失败：${err instanceof Error ? err.message : "未知错误"}`);
     } finally {
       setSending(false);
     }
   }
 
   return (
-    <section aria-label="Feedback" className="flex flex-col gap-2">
+    <section aria-label="反馈" className="flex flex-col gap-2">
       <h2 className="text-micro font-medium uppercase tracking-wider text-faint-foreground">
-        Feedback
+        反馈
       </h2>
       {deps.length > 0 ? (
         <p className="text-xs text-muted-foreground">
-          Waits for: <span className="font-mono">{deps.join(", ")}</span>
+          等待：<span className="font-mono">{deps.join(", ")}</span>
         </p>
       ) : null}
       {ticket.human_feedback ? (
@@ -567,19 +565,19 @@ function FeedbackSection({
         </div>
       ) : null}
       <textarea
-        aria-label="Comment"
+        aria-label="评论"
         value={body}
         onChange={(e) => setBody(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void send();
         }}
         rows={3}
-        placeholder="Feedback for the agent, or /approve [cents] · /reject · /hold · /rework <note>  (⌘↵ to send)"
+        placeholder="给智能体的反馈，或 /approve [cents] · /reject · /hold · /rework <note>（⌘↵ 发送）"
         className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-xs"
       />
       <div>
         <Button size="sm" onClick={() => void send()} disabled={sending || !body.trim()}>
-          {sending ? "Sending…" : "Send"}
+          {sending ? "发送中…" : "发送"}
         </Button>
       </div>
     </section>

@@ -36,16 +36,16 @@ export const PIPELINE_STEPS: readonly TicketStage[] = [
 ] as const;
 
 export const STAGE_LABELS: Record<TicketStage, string> = {
-  implementing: "Implementing",
-  verifying: "Verifying",
-  reviewing: "Reviewing",
-  holdout_testing: "Holdout Testing",
-  releasing: "Releasing",
-  researching: "Researching",
-  waiting_human: "Waiting Human",
-  intake: "Intake",
-  live: "Live",
-  rejected: "Rejected",
+  implementing: "开发中",
+  verifying: "验证中",
+  reviewing: "评审中",
+  holdout_testing: "留出测试",
+  releasing: "发布中",
+  researching: "调研中",
+  waiting_human: "等你处理",
+  intake: "已接收",
+  live: "已上线",
+  rejected: "已取消",
 };
 
 export function shortSha(sha: string | undefined | null): string {
@@ -114,15 +114,15 @@ export interface BoardColumnSpec {
 }
 
 export const BOARD_COLUMNS: readonly BoardColumnSpec[] = [
-  { id: "backlog", label: "Backlog", stages: ["intake", "researching"] },
-  { id: "in_progress", label: "In Progress", stages: ["implementing"] },
+  { id: "backlog", label: "待开始", stages: ["intake", "researching"] },
+  { id: "in_progress", label: "进行中", stages: ["implementing"] },
   {
     id: "verifying",
-    label: "Review & Verify",
+    label: "评审与验证",
     stages: ["verifying", "reviewing", "holdout_testing", "releasing"],
   },
-  { id: "waiting", label: "Blocked / Human", stages: ["waiting_human", "rejected"] },
-  { id: "shipped", label: "Live", stages: ["live"] },
+  { id: "waiting", label: "阻塞 / 待人工", stages: ["waiting_human", "rejected"] },
+  { id: "shipped", label: "已上线", stages: ["live"] },
 ] as const;
 
 export function getEventMessage(ev: Pick<LedgerEvent, "message" | "payload">): string {
@@ -412,19 +412,19 @@ export function createEmptyTelemetry(nodeName: string, nowUnixSec: number): Tele
 }
 
 const LOGIN_FIX: Record<string, string> = {
-  claude: "run `claude` then `/login` (or `claude setup-token`) as the node user",
-  codex: "run `codex login` as the node user",
-  gemini: "run `gemini` and sign in as the node user",
-  agy: "sign in to agy as the node user",
+  claude: "以节点用户身份运行 `claude` 后执行 `/login`（或 `claude setup-token`）",
+  codex: "以节点用户身份运行 `codex login`",
+  gemini: "以节点用户身份运行 `gemini` 并登录",
+  agy: "以节点用户身份登录 agy",
 };
 
 /** Short badge text for an agent alert. */
 export const AGENT_ALERT_LABEL: Record<AgentAlert["category"], string> = {
-  auth: "Login needed",
-  quota: "Out of quota",
-  missing: "Not installed",
-  misconfigured: "Bad CLI flags",
-  other: "Unavailable",
+  auth: "需要登录",
+  quota: "额度用完",
+  missing: "未安装",
+  misconfigured: "CLI 参数不兼容",
+  other: "不可用",
 };
 
 /** Agents the gateway cannot use until something changes: the console's health banner. */
@@ -450,11 +450,11 @@ export function selectAgentAlerts(
         : "other";
     const fix =
       category === "auth"
-        ? (LOGIN_FIX[p.kind] ?? "re-authenticate the agent CLI as the node user")
+        ? (LOGIN_FIX[p.kind] ?? "以节点用户身份重新登录该智能体 CLI")
         : category === "missing"
-          ? `install \`${p.bin || p.kind}\` on the node's PATH`
+          ? `在节点的 PATH 中安装 \`${p.bin || p.kind}\``
           : category === "misconfigured"
-            ? `the installed ${p.kind} CLI rejects Kobo's flags: update src/runtime/agent_cli.zig or pin the CLI version`
+            ? `节点上安装的 ${p.kind} CLI 不接受 Kobo 的参数：请更新 src/runtime/agent_cli.zig 或固定 CLI 版本`
             : "";
     out.push({
       profile_id: p.id,

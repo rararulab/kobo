@@ -44,7 +44,7 @@ export function PriorityBars({ priority, className }: { priority: number; classN
   if (priority === 0) {
     return (
       <span
-        title="P0 Urgent"
+        title="P0 紧急"
         className={cn(
           "inline-flex size-4 items-center justify-center text-[var(--state-danger)]",
           className,
@@ -88,6 +88,14 @@ const KIND_DOT_COLORS: Record<TicketKind, string> = {
   bootstrap: "bg-[var(--state-warn)]",
 };
 
+const KIND_LABELS: Record<TicketKind, string> = {
+  bug: "缺陷",
+  incident: "事故",
+  feature: "功能",
+  research: "调研",
+  bootstrap: "自举",
+};
+
 export function KindPill({ kind, className }: { kind: TicketKind; className?: string }) {
   return (
     <span
@@ -97,7 +105,7 @@ export function KindPill({ kind, className }: { kind: TicketKind; className?: st
       )}
     >
       <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", KIND_DOT_COLORS[kind])} />
-      {kind}
+      {KIND_LABELS[kind] ?? kind}
     </span>
   );
 }

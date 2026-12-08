@@ -12,10 +12,10 @@ export function suggestedTopUpCents(ticket?: Ticket): number {
   return Math.ceil((over + 1000) / 500) * 500;
 }
 
-const CATEGORY_LABEL: Record<string, string> = {
-  billing_budget: "Over budget",
-  compliance_security: "Needs your sign-off",
-  research_exhausted: "Agents are stuck",
+export const CATEGORY_LABEL: Record<string, string> = {
+  billing_budget: "超出预算",
+  compliance_security: "需要你确认",
+  research_exhausted: "智能体卡住了",
 };
 
 interface GateCardProps {
@@ -46,12 +46,12 @@ export function GateCard({
       await client.resolveGate({
         gate_id: gate.id,
         approve,
-        note: approve ? "Approved in Kobo Console" : "Cancelled in Kobo Console",
+        note: approve ? "已在 Kobo 控制台批准" : "已在 Kobo 控制台取消",
         extra_budget_cents: approve ? topUp : 0,
       });
-      onResolved(approve ? `${gate.ticket_id} continues` : `${gate.ticket_id} cancelled`);
+      onResolved(approve ? `${gate.ticket_id} 继续执行` : `${gate.ticket_id} 已取消`);
     } catch (err) {
-      onResolved(`Action failed: ${err instanceof Error ? err.message : "error"}`);
+      onResolved(`操作失败：${err instanceof Error ? err.message : "未知错误"}`);
     } finally {
       setBusy(false);
     }
@@ -83,9 +83,9 @@ export function GateCard({
         ) : null}
         {isBudget && ticket ? (
           <p className="text-label text-muted-foreground">
-            Spent <span className="text-foreground">{formatUsd(ticket.spent_cents)}</span> of a{" "}
-            {formatUsd(ticket.budget_cents)} cap. Approving adds {formatUsd(topUp)}, so the cap
-            becomes {formatUsd(ticket.budget_cents + topUp)}.
+            已花费 <span className="text-foreground">{formatUsd(ticket.spent_cents)}</span>
+            ，预算上限 {formatUsd(ticket.budget_cents)}。批准后追加 {formatUsd(topUp)}，上限变为{" "}
+            {formatUsd(ticket.budget_cents + topUp)}。
           </p>
         ) : (
           <MarkdownContent content={gate.prompt} />
@@ -93,10 +93,10 @@ export function GateCard({
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <Button variant="outline" disabled={busy} onClick={() => void resolve(false)}>
-          Cancel issue
+          取消工单
         </Button>
         <Button disabled={busy} onClick={() => void resolve(true)}>
-          {isBudget ? `Add ${formatUsd(topUp)} and continue` : "Approve"}
+          {isBudget ? `追加 ${formatUsd(topUp)} 并继续` : "批准"}
         </Button>
       </div>
     </div>

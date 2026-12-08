@@ -34,7 +34,7 @@ export function GatewayView({ gateway, usage }: GatewayViewProps) {
 
   return (
     <div className="flex flex-col gap-8">
-      <Section label="Agents" count={profiles.length}>
+      <Section label="智能体" count={profiles.length}>
         {profiles.map((p) => {
           const alert = p.enabled ? alertById.get(p.id) : undefined;
           const cooling = isProfileCoolingDown(p, now);
@@ -42,15 +42,15 @@ export function GatewayView({ gateway, usage }: GatewayViewProps) {
           const passed = calls.filter((u) => u.passed).length;
           const memberOf = groups.filter((g) => g.members.includes(p.id)).map((g) => g.name);
           const [tone, status] = !p.enabled
-            ? (["off", "Off"] as const)
+            ? (["off", "已停用"] as const)
             : alert
               ? ([
                   alert.category === "quota" ? "warn" : "danger",
                   AGENT_ALERT_LABEL[alert.category],
                 ] as const)
               : cooling
-                ? (["warn", `Cooling down ${p.cooldown_until - now}s`] as const)
-                : (["live", "Ready"] as const);
+                ? (["warn", `冷却中 ${p.cooldown_until - now}s`] as const)
+                : (["live", "就绪"] as const);
           return (
             <div key={p.id} className="flex items-center gap-3.5 px-4 py-3">
               <AgentAvatar name={p.id} kind={p.kind} size="md" />
@@ -60,7 +60,7 @@ export function GatewayView({ gateway, usage }: GatewayViewProps) {
                   <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", TONE[tone])} />
                   <span className="shrink-0">{status}</span>
                   <span className="truncate" title={alert?.detail}>
-                    · {alert?.fix || `${p.kind} · ${p.model || "default model"}`}
+                    · {alert?.fix || `${p.kind} · ${p.model || "默认模型"}`}
                   </span>
                 </div>
               </div>
@@ -70,21 +70,17 @@ export function GatewayView({ gateway, usage }: GatewayViewProps) {
                 </span>
               ) : null}
               <span className="w-20 shrink-0 text-right text-label tabular-nums text-muted-foreground">
-                {calls.length > 0 ? `${passed}/${calls.length} ok` : "idle"}
+                {calls.length > 0 ? `${passed}/${calls.length} 成功` : "空闲"}
               </span>
             </div>
           );
         })}
       </Section>
 
-      <Section
-        label="Routing groups"
-        count={groups.length}
-        aside="tried in order until one answers"
-      >
+      <Section label="路由组" count={groups.length} aside="按顺序尝试，直到有一个响应">
         {groups.length === 0 ? (
           <div className="px-4 py-6 text-center text-label text-muted-foreground">
-            No routing groups configured.
+            未配置路由组。
           </div>
         ) : (
           groups.map((g) => (
@@ -96,10 +92,10 @@ export function GatewayView({ gateway, usage }: GatewayViewProps) {
         )}
       </Section>
 
-      <Section label="Recent calls" count={recentUsage.length}>
+      <Section label="最近调用" count={recentUsage.length}>
         {recentUsage.length === 0 ? (
           <div className="px-4 py-6 text-center text-label text-muted-foreground">
-            No agent calls recorded yet.
+            还没有智能体调用记录。
           </div>
         ) : (
           recentUsage.map((u) => (
@@ -118,7 +114,7 @@ export function GatewayView({ gateway, usage }: GatewayViewProps) {
                 {u.run_id}
               </span>
               <span className="hidden w-28 text-muted-foreground sm:inline">
-                {u.passed ? "passed" : u.rate_limited ? "rate limited" : `exit ${u.exit_code}`}
+                {u.passed ? "通过" : u.rate_limited ? "被限流" : `退出码 ${u.exit_code}`}
               </span>
               <span className="w-16 text-right tabular-nums text-muted-foreground">
                 {formatDuration(u.duration_ms)}

@@ -62,7 +62,7 @@ export function useTelemetry(selectedNode: string, autoRefresh: boolean) {
         setData(snap);
         setError("");
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Unable to load telemetry";
+        const msg = err instanceof Error ? err.message : "无法加载遥测数据";
         if (msg.includes("401")) {
           authRef.current = null;
         }
