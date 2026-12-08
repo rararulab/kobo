@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
+const release = @import("templates_release.zig");
 
 /// 100% Sans-I/O Multi-Language Paved-Road Golden Template & Quality Pack Generator.
 /// ZERO `std.Io`, ZERO `std.fs`, ZERO disk writes.
@@ -52,6 +53,16 @@ pub fn stackFromString(s: []const u8) ?Stack {
     return std.meta.stringToEnum(Stack, s);
 }
 
+/// The CI step that installs the stack's toolchain (runners ship none of these at our versions).
+fn toolchainStep(stack: Stack) []const u8 {
+    return switch (stack) {
+        .zig => "      - uses: goto-bus-stop/setup-zig@v2\n        with: { version: 0.16.0 }",
+        .rust => "      - uses: dtolnay/rust-toolchain@stable\n        with: { components: \"rustfmt, clippy\" }",
+        .go => "      - uses: actions/setup-go@v5\n        with: { go-version-file: go.mod }",
+        .typescript => "      - uses: actions/setup-node@v4\n        with: { node-version: 22 }\n      - run: npm install",
+    };
+}
+
 pub fn configForStack(stack: Stack) QualityPackConfig {
     return switch (stack) {
         .zig => .{ .verify_cmd = "zig build check", .holdout_cmd = "sh holdout/verify.sh" },
@@ -84,9 +95,7 @@ pub fn generateProjectBlueprint(gpa: Allocator, spec: SpawnSpec, assets: HostAss
 
     const suite = try std.fmt.allocPrint(gpa,
         \\test -f SPEC.md && test -f INVARIANTS.md && test -f AGENTS.md
-        \\test -f gitops/deployment.yaml && test -f infra/main.tf
-        \\grep -q "/healthz" gitops/deployment.yaml
-        \\grep -q "OTEL_SERVICE_NAME" gitops/deployment.yaml
+        \\test -f .github/workflows/ci.yml
         \\echo "external holdout passed for {s}"
         \\
     , .{spec.service_name});
@@ -94,7 +103,7 @@ pub fn generateProjectBlueprint(gpa: Allocator, spec: SpawnSpec, assets: HostAss
     return .{ .config = cfg, .files = files, .external_holdout_suite = suite };
 }
 
-fn addFmt(gpa: Allocator, files: *std.ArrayList(GeneratedFile), rel: []const u8, comptime fmt: []const u8, args: anytype) !void {
+pub fn addFmt(gpa: Allocator, files: *std.ArrayList(GeneratedFile), rel: []const u8, comptime fmt: []const u8, args: anytype) !void {
     const p = try gpa.dupe(u8, rel);
     errdefer gpa.free(p);
     const c = try std.fmt.allocPrint(gpa, fmt, args);
@@ -102,7 +111,7 @@ fn addFmt(gpa: Allocator, files: *std.ArrayList(GeneratedFile), rel: []const u8,
     try files.append(gpa, .{ .rel_path = p, .content = c });
 }
 
-fn addRaw(gpa: Allocator, files: *std.ArrayList(GeneratedFile), rel: []const u8, data: []const u8) !void {
+pub fn addRaw(gpa: Allocator, files: *std.ArrayList(GeneratedFile), rel: []const u8, data: []const u8) !void {
     const p = try gpa.dupe(u8, rel);
     errdefer gpa.free(p);
     const c = try gpa.dupe(u8, data);
@@ -113,11 +122,13 @@ fn addRaw(gpa: Allocator, files: *std.ArrayList(GeneratedFile), rel: []const u8,
 fn appendCommonDocs(gpa: Allocator, files: *std.ArrayList(GeneratedFile), spec: SpawnSpec, cfg: QualityPackConfig) !void {
     try addFmt(gpa, files, "SPEC.md",
         \\# {s} Living Specification ({s} Quality Pack)
-        \\- Exposes `/healthz` and `/metrics` (OpenTelemetry / Prometheus).
-        \\- Deployed declaratively via `gitops/deployment.yaml` and `infra/main.tf`.
+        \\- Exposes `/healthz` on PORT (default 8080).
+        \\- Released by merging the release-please PR (tag vX.Y.Z, image ghcr.io/rararulab/{s}:X.Y.Z).
+        \\- Deployed by Flux from rararulab/kobo-gitops: `{s}-paper` follows every release, `{s}-live` is
+        \\  promoted by a human gate.
         \\- Mechanical verification gate: `{s}`.
         \\
-    , .{ spec.service_name, @tagName(spec.stack), cfg.verify_cmd });
+    , .{ spec.service_name, @tagName(spec.stack), spec.service_name, spec.service_name, spec.service_name, cfg.verify_cmd });
 
     try addFmt(gpa, files, "INVARIANTS.md",
         \\# Mechanical Invariants ({s})
@@ -139,40 +150,6 @@ fn appendCommonDocs(gpa: Allocator, files: *std.ArrayList(GeneratedFile), spec: 
 }
 
 fn appendCommonInfra(gpa: Allocator, files: *std.ArrayList(GeneratedFile), spec: SpawnSpec, cfg: QualityPackConfig) !void {
-    try addFmt(gpa, files, "gitops/deployment.yaml",
-        \\apiVersion: apps/v1
-        \\kind: Deployment
-        \\metadata:
-        \\  name: {s}
-        \\spec:
-        \\  replicas: 2
-        \\  template:
-        \\    spec:
-        \\      securityContext:
-        \\        runAsNonRoot: true
-        \\      containers:
-        \\        - name: {s}
-        \\          env:
-        \\            - name: OTEL_SERVICE_NAME
-        \\              value: "{s}"
-        \\          livenessProbe:
-        \\            httpGet:
-        \\              path: /healthz
-        \\              port: 8080
-        \\
-    , .{ spec.service_name, spec.service_name, spec.service_name });
-
-    try addFmt(gpa, files, "infra/main.tf",
-        \\variable "cloud_provider" {{
-        \\  type    = string
-        \\  default = "kubernetes"
-        \\}}
-        \\output "service" {{
-        \\  value = "{s}"
-        \\}}
-        \\
-    , .{spec.service_name});
-
     try addFmt(gpa, files, ".github/workflows/ci.yml",
         \\name: Quality Gate
         \\on: [push, pull_request]
@@ -181,18 +158,17 @@ fn appendCommonInfra(gpa: Allocator, files: *std.ArrayList(GeneratedFile), spec:
         \\    runs-on: ubuntu-latest
         \\    steps:
         \\      - uses: actions/checkout@v4
+        \\{s}
         \\      - run: {s}
         \\      - run: {s}
         \\
-    , .{ cfg.verify_cmd, cfg.holdout_cmd });
+    , .{ toolchainStep(spec.stack), cfg.verify_cmd, cfg.holdout_cmd });
 
     try addFmt(gpa, files, "holdout/verify.sh",
         \\#!/bin/sh
         \\set -eu
         \\test -f SPEC.md && test -f INVARIANTS.md && test -f AGENTS.md
-        \\test -f gitops/deployment.yaml && test -f infra/main.tf
-        \\grep -q "/healthz" gitops/deployment.yaml
-        \\grep -q "OTEL_SERVICE_NAME" gitops/deployment.yaml
+        \\test -f .github/workflows/ci.yml
         \\echo "holdout passed for {s}"
         \\
     , .{spec.service_name});
@@ -201,6 +177,7 @@ fn appendCommonInfra(gpa: Allocator, files: *std.ArrayList(GeneratedFile), spec:
 fn appendZigFiles(gpa: Allocator, files: *std.ArrayList(GeneratedFile), spec: SpawnSpec, assets: HostAssets) !void {
     try appendZigBuildFile(gpa, files, spec);
     try appendZigSources(gpa, files, assets);
+    try release.appendZigRelease(gpa, files, spec.service_name);
 }
 
 fn appendZigBuildFile(gpa: Allocator, files: *std.ArrayList(GeneratedFile), spec: SpawnSpec) !void {
@@ -269,15 +246,7 @@ fn appendZigSources(gpa: Allocator, files: *std.ArrayList(GeneratedFile), assets
         \\}
         \\
     );
-    try addRaw(gpa, files, "src/main.zig",
-        \\const std = @import("std");
-        \\const svc = @import("service");
-        \\
-        \\pub fn main(_: std.process.Init) !void {
-        \\    svc.core.limits.assert(svc.engine.service.healthStatus().healthy);
-        \\}
-        \\
-    );
+    try addRaw(gpa, files, "src/main.zig", release.zig_main);
     try addRaw(gpa, files, "src/core/limits.zig", "pub const max_items: u32 = 4096;\n\npub inline fn assert(ok: bool) void {\n    if (!ok) @panic(\"service invariant failed\");\n}\n");
     try addRaw(gpa, files, "src/core/model.zig", "pub const HealthStatus = struct {\n    healthy: bool = true,\n    version: u32 = 1,\n};\n");
     try addRaw(gpa, files, "src/engine/service.zig",
@@ -322,4 +291,7 @@ test "Sans-I/O template generator builds pure virtual Quality Pack manifest with
     defer bp.deinit(gpa);
     try std.testing.expectEqualStrings("zig build check", bp.config.verify_cmd);
     try std.testing.expect(bp.files.items.len >= 15);
+    var has_release = false;
+    for (bp.files.items) |f| has_release = has_release or std.mem.eql(u8, f.rel_path, ".github/workflows/release.yml");
+    try std.testing.expect(has_release);
 }
