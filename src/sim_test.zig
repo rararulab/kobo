@@ -88,7 +88,7 @@ test "full-stack zero-I/O DST verifies core + engine invariants across 2,000 ran
     limits.assert(ci_watch.decideCiRun("main", "failure").blocks_self_upgrade);
     limits.assert(!ci_watch.decideCiRun("factory/META-T5", "failure").should_alert);
     limits.assert(!ci_watch.decideCiRunEvent("feat/pr", "failure", "pull_request").should_alert);
-    const gh_sync = try github.applyIssuesJson(&l, "SIM", "[{\"number\":99,\"title\":\"Fix DST edge\",\"body\":\"sim\",\"url\":\"https://example/99\"}]");
+    const gh_sync = try github.applyIssuesJson(&l, "SIM", "[{\"number\":99,\"title\":\"Fix DST edge\",\"body\":\"sim\",\"url\":\"https://example/99\",\"authorAssociation\":\"OWNER\"}]");
     limits.assert(gh_sync.tickets_created == 1 and github.hasIngestedIssue(&l, "SIM", 99));
 
     try std.testing.expect(scheduler.countStage(&l, .live) >= 1);

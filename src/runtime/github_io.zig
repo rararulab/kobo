@@ -148,15 +148,20 @@ fn fetchIssueCommentsJson(gpa: Allocator, io: Io, repo_slug: ?[]const u8, num: u
     return res.stdout;
 }
 
+/// Open issues in `gh issue list --json number,title,body,url` shape plus `authorAssociation`,
+/// which `gh issue list` cannot emit: read through the REST API (pull requests filtered out).
+const issues_jq = "[.[] | select(.pull_request == null) | {number, title, body: (.body // \"\"), url: .html_url, authorAssociation: .author_association}]";
+
 fn fetchOpenIssuesJson(gpa: Allocator, io: Io, repo_slug: ?[]const u8, label: []const u8) ![]u8 {
+    const slug: []const u8 = if (repo_slug) |s| (if (s.len > 0) s else "{owner}/{repo}") else "{owner}/{repo}";
+    const path = try std.fmt.allocPrint(gpa, "repos/{s}/issues", .{slug});
+    defer gpa.free(path);
+    const label_param = try std.fmt.allocPrint(gpa, "labels={s}", .{label});
+    defer gpa.free(label_param);
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
-    try argv.appendSlice(gpa, &.{
-        "gh",      "issue", "list",   "--state",               "open",
-        "--limit", "20",    "--json", "number,title,body,url",
-    });
-    if (label.len > 0) try argv.appendSlice(gpa, &.{ "--label", label });
-    if (repo_slug) |slug| if (slug.len > 0) try argv.appendSlice(gpa, &.{ "-R", slug });
+    try argv.appendSlice(gpa, &.{ "gh", "api", "-X", "GET", path, "-f", "state=open", "-f", "per_page=20", "--jq", issues_jq });
+    if (label.len > 0) try argv.appendSlice(gpa, &.{ "-f", label_param });
 
     const res = try std.process.run(gpa, io, .{ .argv = argv.items });
     defer gpa.free(res.stderr);
@@ -335,8 +340,10 @@ test "runtime github_io syncGitHubIssues persists ingested tickets with override
     defer store.deinit();
     _ = try store.ledger.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." });
 
-    const json = "[{\"number\":7,\"title\":\"Bug: test issue sync\",\"body\":\"details\",\"url\":\"https://github.com/rararulab/kobo/issues/7\"}]";
+    const json = "[{\"number\":7,\"title\":\"Bug: test issue sync\",\"body\":\"details\",\"url\":\"https://github.com/rararulab/kobo/issues/7\",\"authorAssociation\":\"COLLABORATOR\"}," ++
+        "{\"number\":8,\"title\":\"Drive-by\",\"body\":\"x\",\"url\":\"https://github.com/rararulab/kobo/issues/8\",\"authorAssociation\":\"CONTRIBUTOR\"}]";
     const sum = try syncGitHubIssues(&store, "META", null, "kobo:auto", json);
     try std.testing.expectEqual(@as(u32, 1), sum.tickets_created);
+    try std.testing.expectEqual(@as(u32, 1), sum.untrusted_skipped);
     try std.testing.expect(store.ledger.findTicket("META-T1") != null);
 }

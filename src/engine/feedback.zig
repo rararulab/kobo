@@ -39,6 +39,12 @@ const trusted_associations = std.StaticStringMap(void).initComptime(.{
     .{ "OWNER", {} }, .{ "MEMBER", {} }, .{ "COLLABORATOR", {} },
 });
 
+/// Whether a GitHub `authorAssociation` may steer Kobo (issue intake, comments): repo owners,
+/// org members and collaborators. Anyone else could otherwise put instructions in front of an agent.
+pub fn isTrustedAssociation(association: []const u8) bool {
+    return trusted_associations.has(association);
+}
+
 pub const Parsed = struct { cmd: Command, arg: []const u8 };
 
 pub fn parseCommand(body: []const u8) Parsed {
@@ -65,7 +71,7 @@ pub fn applyComments(l: *ledger_mod.Ledger, ticket_id: []const u8, raw_json: []c
         if (std.mem.order(u8, c.createdAt, newest) == .gt) newest = c.createdAt;
         sum.comments_seen += 1;
         if (isBotComment(c.body)) continue;
-        if (!trusted_associations.has(c.authorAssociation)) {
+        if (!isTrustedAssociation(c.authorAssociation)) {
             sum.untrusted_skipped += 1;
             continue;
         }
