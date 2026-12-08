@@ -82,6 +82,8 @@ case "$role" in
           --field-selector=status.phase!=Running,status.phase!=Pending --ignore-not-found >/dev/null 2>&1 || true
         # Still running, but no worker holds their ticket's lease any more.
         run kobo --state-dir "$STATE" sandbox gc-pods
+        # Per-profile agent connection (CLI, secret keys, home login) for the console; kv agent_connect.
+        kobo --state-dir "$STATE" agent status --save >/dev/null 2>&1 || true
       fi
       if [ -n "${KOBO_TELEMETRY_URL:-}" ]; then
         kobo --state-dir "$STATE" telemetry push --node "${KOBO_NODE_NAME:-cloud}" || true

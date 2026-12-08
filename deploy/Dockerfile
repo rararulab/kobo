@@ -16,7 +16,8 @@ RUN curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash
 RUN arch=$([ "$TARGETARCH" = "arm64" ] && echo arm64 || echo amd64) \
     && curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/v1.33.5/bin/linux/${arch}/kubectl" \
     && chmod +x /usr/local/bin/kubectl
-RUN npm install -g @anthropic-ai/claude-code @openai/codex && npm cache clean --force
+# agy (Antigravity) is not on npm: Google ships it as a native binary, so it is not in the image.
+RUN npm install -g @anthropic-ai/claude-code @openai/codex @google/gemini-cli && npm cache clean --force
 
 WORKDIR /src
 COPY build.zig build.zig.zon ./

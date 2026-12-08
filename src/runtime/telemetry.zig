@@ -7,6 +7,7 @@ const store_mod = @import("store.zig");
 const leases = @import("leases.zig");
 const platform_ops = @import("platform_ops.zig");
 const gateway_mod = @import("gateway.zig");
+const agent_connect_io = @import("agent_connect_io.zig");
 const lifecycle = @import("lifecycle.zig");
 const run_log = @import("run_log.zig");
 
@@ -51,6 +52,9 @@ pub fn buildTelemetryJsonAlloc(store: *store_mod.Store, node_name: []const u8) !
     defer gw.deinit();
     const gw_json = try gw.serializeJsonAlloc(gpa);
     defer gpa.free(gw_json);
+    // Stored by the coordinator's `kobo agent status --save`: polling never runs kubectl.
+    const connect_json = try agent_connect_io.loadJsonAlloc(gpa, &store.state);
+    defer gpa.free(connect_json);
 
     var up = try lifecycle.loadUpgradeState(gpa, &store.state);
     defer up.deinit();
@@ -80,8 +84,8 @@ pub fn buildTelemetryJsonAlloc(store: *store_mod.Store, node_name: []const u8) !
         .timestamp = store.ledger.clock_unix,
     }, .{}, w);
     try w.print(
-        ",\n  \"ledger\": {s},\n  \"gateway\": {s},\n  \"self_upgrade\": {s},\n  \"events\": {s},\n  \"usage\": {s},\n  \"active_runs\": {s},\n  \"runs\": {s},\n  \"receipts\": {s},\n  \"leases\": {s},\n  \"intake_jobs\": {s}\n}}\n",
-        .{ ledger_json, gw_json, up_json, events_arr, usage_arr, runs.active, runs.finished, runs.receipts, leases_json, intake_json },
+        ",\n  \"ledger\": {s},\n  \"gateway\": {s},\n  \"agent_connect\": {s},\n  \"self_upgrade\": {s},\n  \"events\": {s},\n  \"usage\": {s},\n  \"active_runs\": {s},\n  \"runs\": {s},\n  \"receipts\": {s},\n  \"leases\": {s},\n  \"intake_jobs\": {s}\n}}\n",
+        .{ ledger_json, gw_json, connect_json, up_json, events_arr, usage_arr, runs.active, runs.finished, runs.receipts, leases_json, intake_json },
     );
     return out.toOwnedSlice();
 }

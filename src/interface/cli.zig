@@ -25,6 +25,7 @@ const args_mod = @import("args.zig");
 const cli_project = @import("cli_project.zig");
 const cli_ops = @import("cli_ops.zig");
 const cli_holdout = @import("cli_holdout.zig");
+const cli_agent = @import("cli_agent.zig");
 const venture_io = @import("../runtime/venture_io.zig");
 const notify_io = @import("../runtime/notify_io.zig");
 const repo_sync_io = @import("../runtime/repo_sync_io.zig");
@@ -71,6 +72,7 @@ const command_table = std.StaticStringMap(CommandFn).initComptime(.{
     .{ "gate", cmdGate },
     .{ "status", cmdStatus },
     .{ "gateway", cmdGateway },
+    .{ "agent", cli_agent.cmdAgent },
     .{ "db", cmdDb },
     .{ "serve", cmdServe },
     .{ "mcp", cmdMcp },
@@ -576,7 +578,8 @@ fn printUsage(out: *Io.Writer) !void {
         \\  remote status|bootstrap|exec <host> [...]
         \\  self-upgrade [--run|--unfreeze] | daemon [--interval 300] [--out plist]
         \\  holdout list|add ... | audit | ci sync [--repo o/r] | ops ingest ... | gate list|resolve
-        \\  gateway status|dispatch | serve [--host] [--port] | mcp
+        \\  gateway status|dispatch | agent status [--json] [--save] | agent login <profile_id>
+        \\  serve [--host] [--port] | mcp
         \\
     );
 }
