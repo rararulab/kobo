@@ -23,6 +23,7 @@ pub const engine = struct {
     pub const ops = @import("engine/ops.zig");
     pub const planner = @import("engine/planner.zig");
     pub const research = @import("engine/research.zig");
+    pub const repo_sync = @import("engine/repo_sync.zig");
     pub const scheduler = @import("engine/scheduler.zig");
     pub const self_upgrade = @import("engine/self_upgrade.zig");
     pub const templates = @import("engine/templates.zig");
@@ -58,6 +59,7 @@ pub const runtime = struct {
     pub const pool = @import("runtime/pool.zig");
     pub const leases = @import("runtime/leases.zig");
     pub const platform_ops = @import("runtime/platform_ops.zig");
+    pub const repo_sync_io = @import("runtime/repo_sync_io.zig");
 };
 
 pub const interface = struct {
@@ -86,6 +88,7 @@ test {
     _ = engine.ops;
     _ = engine.planner;
     _ = engine.research;
+    _ = engine.repo_sync;
     _ = engine.scheduler;
     _ = engine.self_upgrade;
     _ = engine.templates;
@@ -119,6 +122,7 @@ test {
     _ = runtime.pool;
     _ = runtime.leases;
     _ = runtime.platform_ops;
+    _ = runtime.repo_sync_io;
     _ = interface.args;
     _ = interface.cli;
     _ = @import("interface/cli_holdout.zig");

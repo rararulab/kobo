@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const templates = @import("../engine/templates.zig");
 const venture_gitops = @import("../engine/venture_gitops.zig");
+const repo_sync = @import("../engine/repo_sync.zig");
 const store_mod = @import("store.zig");
 const bootstrap_io = @import("bootstrap_io.zig");
 
@@ -47,6 +48,7 @@ pub fn adopt(store: *store_mod.Store, opts: AdoptOptions) !AdoptResult {
         .id = pid,
         .name = name,
         .repo_path = dir,
+        .repo_slug = opts.slug,
         .verify_cmd = bp.config.verify_cmd,
         .holdout_cmd = bp.config.holdout_cmd,
         .gitops_deploy_cmd = release_cmd,
@@ -115,6 +117,32 @@ pub fn pullVentures(store: *store_mod.Store) u32 {
         if (run(store.gpa, store.io, p.repo_path, &.{ "git", "pull", "--ff-only", "-q" })) pulled += 1;
     }
     return pulled;
+}
+
+/// Ventures adopted before `repo_slug` existed learn it from their clone's `origin` remote, so CI
+/// and issue sync reach them. Kobo's own checkout (".") is the home repo and stays unset.
+pub fn backfillRepoSlugs(store: *store_mod.Store) !u32 {
+    const gpa = store.gpa;
+    var filled: u32 = 0;
+    for (store.ledger.projects.items) |*p| {
+        if (p.repo_slug.len > 0 or std.mem.eql(u8, p.repo_path, ".")) continue;
+        // Only a clone's own root: a plain dir inside Kobo's checkout would report Kobo's remote.
+        const dot_git = try std.fs.path.join(gpa, &.{ p.repo_path, ".git" });
+        defer gpa.free(dot_git);
+        Io.Dir.cwd().access(store.io, dot_git, .{}) catch continue;
+        const res = std.process.run(gpa, store.io, .{ .argv = &.{ "git", "remote", "get-url", "origin" }, .cwd = .{ .path = p.repo_path } }) catch continue;
+        defer gpa.free(res.stdout);
+        defer gpa.free(res.stderr);
+        const ok = switch (res.term) {
+            .exited => |c| c == 0,
+            else => false,
+        };
+        const slug = (if (ok) repo_sync.slugFromRemote(res.stdout) else null) orelse continue;
+        p.repo_slug = try store.ledger.dupeStr(slug);
+        filled += 1;
+    }
+    if (filled > 0) try store.save();
+    return filled;
 }
 
 /// Merges every open release-please PR of every project (Kobo itself included): releasing is part

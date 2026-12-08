@@ -24,6 +24,7 @@ const args_mod = @import("args.zig");
 const cli_project = @import("cli_project.zig");
 const cli_holdout = @import("cli_holdout.zig");
 const venture_io = @import("../runtime/venture_io.zig");
+const repo_sync_io = @import("../runtime/repo_sync_io.zig");
 
 pub const Context = struct {
     gpa: Allocator,
@@ -207,21 +208,25 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
 
     for (0..max_cycles) |cycle| {
         try ctx.out.print("=== Kobo Autonomous Loop [cycle {d}/{d}] ===\n", .{ cycle + 1, max_cycles });
-        var main_ci_red = false;
+        var cycle_arena: std.heap.ArenaAllocator = .init(ctx.gpa);
+        defer cycle_arena.deinit();
+        // Kobo's own repo (--repo, default: this checkout) syncs into --project; ventures into their own.
+        const home = argv.strOr("--project", "META");
+        var ci: repo_sync_io.CiTotals = .{};
         const ij = try platform_ops.runIntakeJobs(ctx.store);
         if (ij.done + ij.failed + ij.waiting > 0) try ctx.out.print("  intake: done={d} failed={d} waiting_for_agent={d}\n", .{ ij.done, ij.failed, ij.waiting });
+        if (argv.has("--ci-sync") or argv.has("--issue-sync")) _ = try venture_io.backfillRepoSlugs(ctx.store);
         if (argv.has("--ci-sync")) {
             _ = venture_io.pullVentures(ctx.store);
             const released = venture_io.mergeReleasePrs(ctx.store);
             if (released > 0) try ctx.out.print("  release: merged {d} release PR(s)\n", .{released});
-            const ci = try lifecycle.syncGitHubCi(ctx.store, argv.strOr("--project", "META"), argv.str("--repo"), null);
-            main_ci_red = ci.main_ci_red;
-            try ctx.out.print("  ci-sync: checked={d} failures={d} incidents_opened={d} resolved={d} main_red={s}\n", .{ ci.runs_checked, ci.failures_detected, ci.incidents_opened, ci.incidents_resolved, if (ci.main_ci_red) "true" else "false" });
+            ci = try repo_sync_io.syncAllCi(ctx.store, cycle_arena.allocator(), home, argv.str("--repo"));
+            try ctx.out.print("  ci-sync: repos={d} repo_failures={d} checked={d} failures={d} incidents_opened={d} resolved={d} main_red={s}\n", .{ ci.repos, ci.repo_failures, ci.sum.runs_checked, ci.sum.failures_detected, ci.sum.incidents_opened, ci.sum.incidents_resolved, if (ci.sum.main_ci_red) "true" else "false" });
         }
         if (argv.has("--issue-sync")) {
-            const iss = try github_io.syncGitHubIssues(ctx.store, argv.strOr("--project", "META"), argv.str("--repo"), argv.strOr("--label", "kobo:auto"), null);
-            try ctx.out.print("  issue-sync: scanned={d} created={d} dupes={d} untrusted={d}\n", .{ iss.issues_scanned, iss.tickets_created, iss.duplicates_skipped, iss.untrusted_skipped });
-            const fb = try github_io.syncIssueFeedback(ctx.store, argv.str("--repo"));
+            const iss = try repo_sync_io.syncAllIssues(ctx.store, home, argv.str("--repo"), argv.strOr("--label", "kobo:auto"));
+            try ctx.out.print("  issue-sync: repos={d} repo_failures={d} scanned={d} created={d} dupes={d} untrusted={d}\n", .{ iss.repos, iss.repo_failures, iss.issues.issues_scanned, iss.issues.tickets_created, iss.issues.duplicates_skipped, iss.issues.untrusted_skipped });
+            const fb = iss.feedback;
             try ctx.out.print("  feedback: comments={d} commands={d} notes={d} untrusted={d}\n", .{ fb.comments_seen, fb.commands_applied, fb.notes_added, fb.untrusted_skipped });
         }
         // The pool skips only the stages whose agent group is cooling down; verify/holdout/release keep moving.
@@ -231,7 +236,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         const pruned = try sandbox_mod.pruneTerminal(ctx.gpa, ctx.io, ctx.state_dir, ctx.store.ledger.tickets.items);
         if (pruned > 0) try ctx.out.print("  gc: pruned {d} sandbox(es) or parked build caches\n", .{pruned});
         if (argv.has("--issue-sync")) {
-            const lc = try github_io.syncIssueLifecycle(ctx.store, argv.str("--repo"));
+            const lc = try repo_sync_io.syncAllIssueLifecycle(ctx.store, home, argv.str("--repo"));
             if (lc.updated + lc.failed > 0) try ctx.out.print("  issues: labels updated={d} failed={d}\n", .{ lc.updated, lc.failed });
         }
 
@@ -243,7 +248,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             defer rep.deinit(ctx.gpa);
             try ctx.out.print("  audit: events={d} graduation_candidates={d} proposals_filed={d} report={s}\n", .{ rep.total_events, rep.graduation_candidates, rep.proposals_filed, rep.report_id });
         }
-        if (argv.has("--self-upgrade") and !main_ci_red) {
+        if (argv.has("--self-upgrade") and !ci.sum.main_ci_red) {
             const head = try runner.gitHeadSha(ctx.gpa, ctx.io, ".");
             defer ctx.gpa.free(head);
             var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state = &ctx.store.state, .state_dir = ctx.state_dir, .log = ctx.store.runs, .candidate_sha = head });

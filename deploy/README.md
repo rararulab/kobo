@@ -57,6 +57,11 @@ The kobo-gitops directory holds two namespaces from one image:
 Secrets (`<name>-env`, for example exchange keys, and `ghcr`) are created by hand in each
 namespace. Kobo never sees them.
 
+The coordinator syncs CI and issues for each venture from its own repo (`repo_slug`, set by
+`adopt`; older ventures learn it from their clone's `origin`). Kobo's own repo goes into `META`.
+Incidents and issue tickets land on the venture, and comments and labels go back to its issues.
+
+
 ### Database (Postgres via CloudNativePG)
 
 kobo-gitops `apps/kobo/postgres.yaml`: CNPG `Cluster kobo-pg` (PG 17, one instance) and a nightly `pg_dump`

@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const gh_engine = @import("../engine/github.zig");
 const audit_mod = @import("../engine/audit.zig");
 const feedback_mod = @import("../engine/feedback.zig");
+const limits = @import("../core/limits.zig");
 const store_mod = @import("store.zig");
 
 /// Imperative I/O Shell for GitHub Issue Sync & PR Release Automation (`gh` + `git`).
@@ -49,13 +50,14 @@ pub fn syncGitHubIssues(
     return sum;
 }
 
-/// Pulls comments on the GitHub issue behind every non-terminal `[GH#N]` ticket into the ledger.
-/// One `gh issue view` per open ticket per cycle; a failed fetch skips that ticket, never the loop.
-pub fn syncIssueFeedback(store: *store_mod.Store, repo_slug: ?[]const u8) !feedback_mod.FeedbackSummary {
+/// Pulls comments on the GitHub issue behind every non-terminal `[GH#N]` ticket of `project_id`
+/// into the ledger. One `gh issue view` per open ticket per cycle; a failed fetch skips that ticket.
+pub fn syncIssueFeedback(store: *store_mod.Store, project_id: []const u8, repo_slug: ?[]const u8) !feedback_mod.FeedbackSummary {
     var total: feedback_mod.FeedbackSummary = .{};
     var ids: std.ArrayList([]const u8) = .empty;
     defer ids.deinit(store.gpa);
     for (store.ledger.tickets.items) |t| {
+        if (!std.mem.eql(u8, t.project_id, project_id)) continue;
         if (t.stage.isTerminal() or gh_engine.extractIssueNumber(t.title) == null) continue;
         try ids.append(store.gpa, t.id);
     }
@@ -78,13 +80,16 @@ pub const LifecycleSummary = struct { updated: u32 = 0, failed: u32 = 0 };
 /// Mirrors ticket progress onto its GitHub issue: one lifecycle label (`gh_engine.lifecycleLabel`)
 /// plus a short comment each time the stage group moves. Best-effort: a failed `gh` call leaves
 /// the ticket's `issue_label` unchanged, so the next cycle retries.
-pub fn syncIssueLifecycle(store: *store_mod.Store, repo_slug: ?[]const u8) !LifecycleSummary {
+pub fn syncIssueLifecycle(store: *store_mod.Store, project_id: []const u8, repo_slug: ?[]const u8) !LifecycleSummary {
     const gpa = store.gpa;
-    const plan = try gh_engine.planIssueLifecycle(gpa, &store.ledger, 10);
+    // Planned across all projects, then narrowed: another repo's backlog must not use up this one's 10.
+    const plan = try gh_engine.planIssueLifecycle(gpa, &store.ledger, limits.max_tickets);
     defer gpa.free(plan);
     var sum: LifecycleSummary = .{};
     var labels_ensured = false;
     for (plan) |u| {
+        if (sum.updated + sum.failed >= 10) break;
+        if (!std.mem.eql(u8, store.ledger.findTicket(u.ticket_id).?.project_id, project_id)) continue;
         var ok = try editIssueLabel(gpa, store.io, repo_slug, u);
         if (!ok and !labels_ensured) {
             // First use on a repo: the labels do not exist yet.
