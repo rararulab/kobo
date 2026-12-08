@@ -14,6 +14,7 @@ import {
   type Ticket,
   type UsageRecord,
   formatDuration,
+  formatUsd,
   getEventMessage,
   isShaPinned,
   matchesTicketId,
@@ -435,7 +436,7 @@ export function TicketDetail({
               <div className="mb-1.5 flex items-center justify-between text-xs">
                 <span className="text-muted-foreground">Budget</span>
                 <span className="font-mono text-[11.5px] tabular-nums text-foreground">
-                  {ticket.spent_cents} / {ticket.budget_cents}c
+                  {formatUsd(ticket.spent_cents)} / {formatUsd(ticket.budget_cents)}
                 </span>
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-border">

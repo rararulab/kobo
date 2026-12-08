@@ -28,6 +28,8 @@ pub const Store = struct {
     /// "<table>\x00<id>" -> the row as this process last loaded or wrote it.
     saved: std.StringHashMapUnmanaged(SavedRow) = .empty,
     merge_conflicts: u32 = 0,
+    /// This node's name in telemetry (`KOBO_NODE_NAME`); set by the CLI.
+    node_name: []const u8 = "local",
 
     const SavedRow = struct { doc: []u8, version: i64 };
 

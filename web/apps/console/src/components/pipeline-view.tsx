@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import {
   type Ticket,
   type UsageRecord,
+  formatUsd,
   groupTicketsByStage,
   isShaPinned,
   matchesTicketId,
@@ -91,8 +92,8 @@ export function PipelineView({
                         </span>
                       </div>
                     ) : null}
-                    <span className="hidden w-16 text-right font-mono text-caption tabular-nums text-faint-foreground md:inline">
-                      {t.spent_cents}/{t.budget_cents}c
+                    <span className="hidden w-24 text-right font-mono text-caption tabular-nums text-faint-foreground md:inline">
+                      {formatUsd(t.spent_cents)}/{formatUsd(t.budget_cents)}
                     </span>
                     <span
                       className={cn(

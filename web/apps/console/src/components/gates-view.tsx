@@ -9,6 +9,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { formatUsd } from "@kobo/sdk";
 import type { HumanGate, KoboClient } from "@kobo/sdk";
 import { useState } from "react";
 
@@ -67,7 +68,7 @@ export function GatesView({ gates, client, onResolved }: GatesViewProps) {
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <Button disabled={busyId === g.id} onClick={() => void resolve(g.id, true, 500)}>
-                Approve (+500c)
+                Approve (+{formatUsd(500)})
               </Button>
               <Button
                 variant="destructive"

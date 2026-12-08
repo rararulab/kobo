@@ -119,7 +119,7 @@ export function Topbar({
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Filter…"
             aria-label="Filter issues and runs"
-            className="h-7 w-36 rounded-md bg-muted/50 pl-8 pr-2.5 text-caption text-foreground placeholder:text-faint-foreground transition-[width,background-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-muted/80 focus:w-52 focus:bg-surface focus:outline-none focus:ring-1 focus:ring-ring"
+            className="h-7 w-24 rounded-md bg-muted/50 pl-8 pr-2.5 text-caption text-foreground placeholder:text-faint-foreground transition-[width,background-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-muted/80 focus:w-40 sm:w-36 sm:focus:w-52 focus:bg-surface focus:outline-none focus:ring-1 focus:ring-ring"
           />
         </div>
 
