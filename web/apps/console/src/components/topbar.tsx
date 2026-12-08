@@ -37,10 +37,14 @@ const segBtn = (active: boolean) =>
 
 /** The page header under the nav: what the view is for, then its filters. */
 export function Topbar(p: TopbarProps) {
+  // Without filters the sentence and the live status share one line, as in DESIGN.md.
+  const compact = !p.showFilters && !p.showLayoutToggle;
+  const lead = <p className="min-w-0 flex-1 text-body text-muted-foreground">{p.lead}</p>;
   return (
     <div className="flex flex-col gap-3 px-3 pt-2 pb-5 sm:px-6">
-      <p className="text-body text-muted-foreground">{p.lead}</p>
+      {compact ? null : lead}
       <div className="flex flex-wrap items-center gap-2">
+        {compact ? lead : null}
         {p.showFilters && p.projects.length > 1
           ? [{ id: "", name: "全部项目" }, ...p.projects].map((proj) => (
               <button

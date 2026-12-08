@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
 
-/** Uppercase label over one rounded card of rows: the console's single list pattern. */
+/** A plain gray label over one white rounded card of hairline-divided rows (see DESIGN.md). */
 export function Section({
   label,
   count,
@@ -18,11 +18,9 @@ export function Section({
   return (
     <section aria-label={label}>
       <div className="mb-2 flex items-center gap-2 px-1">
-        <span className="text-caption font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-          {label}
-        </span>
+        <span className="text-label font-medium text-muted-foreground">{label}</span>
         {count !== undefined ? (
-          <span className="text-caption tabular-nums text-faint-foreground">{count}</span>
+          <span className="text-label tabular-nums text-faint-foreground">{count}</span>
         ) : null}
         {aside ? <span className="ml-auto text-caption text-muted-foreground">{aside}</span> : null}
       </div>

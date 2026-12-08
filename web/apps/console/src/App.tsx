@@ -6,6 +6,7 @@ import { GatewayView } from "@/components/gateway-view";
 import { IncidentsView } from "@/components/incidents-view";
 import { IntakeJobRow } from "@/components/intake-jobs";
 import { LoginGate } from "@/components/login-gate";
+import { OverviewView } from "@/components/overview-view";
 import { PipelineView } from "@/components/pipeline-view";
 import { ProjectsView } from "@/components/projects-view";
 import { ReceiptsView } from "@/components/receipts-view";
@@ -25,9 +26,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentHealthBanner } from "./components/agent-health-banner";
 
 const VIEW_LEADS: Record<ConsoleView, string> = {
+  overview: "你的项目做到哪了，有没有事等你处理。",
   pipeline: "工厂正在规划、开发、验证或等你处理的所有工单。",
   gates: "只有你能做的决定。你回复之前，工厂会一直在这里等。",
-  projects: "工厂在做的每个项目：仓库、预算、发布，以及模拟盘和实盘。",
+  projects: "每个项目的进度、花费和最近一次发布。点开看它的需求。",
   spend: "智能体花了多少钱：按天、按项目、按智能体。",
   gateway: "Kobo 可调用的智能体：每个现在能不能跑，各花了多少钱。",
   incidents: "事故、金丝雀状态和事件流：工厂自己做了些什么。",
@@ -93,7 +95,9 @@ export function App() {
       }
       const tag = document.activeElement?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.key === "1") {
+      if (e.key === "0") {
+        setView("overview");
+      } else if (e.key === "1") {
         setView("pipeline");
       } else if (e.key === "2") {
         setView("gates");
@@ -238,7 +242,7 @@ export function App() {
                 lead={VIEW_LEADS[view]}
                 showLayoutToggle={view === "pipeline"}
                 // Agents are shared across projects and have nothing to search.
-                showFilters={view !== "gateway" && view !== "projects" && view !== "spend"}
+                showFilters={!["overview", "gateway", "projects", "spend"].includes(view)}
                 layoutMode={layoutMode}
                 projects={projects}
                 selectedProject={selectedProject}
@@ -287,6 +291,25 @@ export function App() {
                     </p>
                     <Button onClick={() => void refresh()}>重新连接</Button>
                   </div>
+                ) : view === "overview" ? (
+                  <OverviewView
+                    projects={projects}
+                    tickets={tickets}
+                    gates={gates}
+                    releases={data?.ledger.releases ?? []}
+                    intakeJobs={intakeJobs}
+                    agents={{
+                      enabled: enabledAgents,
+                      available: enabledAgents - agentAlerts.length,
+                    }}
+                    activeRuns={activeRuns.length}
+                    nowSec={data?.node.timestamp ?? Math.floor(Date.now() / 1000)}
+                    onOpenProject={(id) => navigate({ view: "projects", ticketId: id })}
+                    onOpenInbox={(pid) => navigate({ view: "gates", ticketId: "", project: pid })}
+                    onOpenAgents={() => setView("gateway")}
+                    onOpenSpend={() => setView("spend")}
+                    onOpenComposer={() => setComposerOpen(true)}
+                  />
                 ) : view === "pipeline" ? (
                   <>
                     {visibleIntake.length > 0 ? (
@@ -324,6 +347,7 @@ export function App() {
                     tickets={tickets}
                     gates={gates}
                     releases={data?.ledger.releases ?? []}
+                    intakeJobs={intakeJobs}
                     projectCounts={projectCounts}
                     projectId={selectedTicketId}
                     client={client}

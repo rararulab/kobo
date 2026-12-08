@@ -1,0 +1,226 @@
+import { describe, expect, test } from "bun:test";
+import type { HumanGate, IntakeJob, Project, ReleaseReceipt, Ticket } from "@kobo/sdk";
+import {
+  type ProjectStatusInput,
+  deriveProjectStatus,
+  factorySentence,
+  latestOutcome,
+  projectRequirements,
+  shortDay,
+  ticketProgress,
+  todaySpentCents,
+  unlinkedTickets,
+} from "./overview";
+
+const tk = (id: string, stage: Ticket["stage"], extra: Partial<Ticket> = {}) =>
+  ({ id, project_id: "P", title: `title ${id}`, stage, ...extra }) as Ticket;
+
+const NOW = 20_000 * 86_400 + 3600;
+
+const base = (over: Partial<ProjectStatusInput> = {}): ProjectStatusInput => ({
+  project: { id: "P", budget_cents: 5000, spent_cents: 100 },
+  tickets: [],
+  gates: [],
+  intakeJobs: [],
+  agents: { enabled: 2, available: 2 },
+  nowSec: NOW,
+  ...over,
+});
+
+const gate = (over: Partial<HumanGate>) =>
+  ({
+    ticket_id: "",
+    status: "pending",
+    category: "billing_budget",
+    prompt: "",
+    ...over,
+  }) as HumanGate;
+
+describe("ticket progress", () => {
+  test("live counts as done, cancelled is excluded, the rest split by stage", () => {
+    const p = ticketProgress([
+      tk("a", "live"),
+      tk("b", "live"),
+      tk("c", "cancelled"),
+      tk("d", "queued"),
+      tk("e", "failed"),
+      tk("f", "implementing"),
+      tk("g", "waiting_human"),
+    ]);
+    expect(p).toEqual({ done: 2, active: 2, queued: 1, failed: 1, total: 6, pct: 33 });
+  });
+  test("nothing to do is 0%, not NaN", () => {
+    expect(ticketProgress([tk("c", "cancelled")]).pct).toBe(0);
+  });
+});
+
+describe("requirements", () => {
+  const job = (id: number, status: IntakeJob["status"], result: string, project_id = "P") =>
+    ({ id, project_id, requirement: `need ${id}\nmore`, status, result }) as IntakeJob;
+  const tickets = [
+    tk("P-T1", "live"),
+    tk("P-T2", "live"),
+    tk("P-T3", "implementing"),
+    tk("P-T4", "cancelled"),
+    tk("P-T9", "queued"),
+  ];
+
+  test("each intake becomes a requirement with its tickets, newest first", () => {
+    const reqs = projectRequirements(
+      [
+        job(1, "done", "P-T1,P-T2"),
+        job(2, "done", "P-T3"),
+        job(3, "running", ""),
+        job(4, "done", "X-T1", "X"),
+      ],
+      tickets,
+      "P",
+    );
+    expect(reqs.map((r) => [r.job.id, r.state, r.title])).toEqual([
+      [3, "planning", "need 3"],
+      [2, "active", "need 2"],
+      [1, "done", "need 1"],
+    ]);
+    expect(reqs[2]?.progress.done).toBe(2);
+    expect(unlinkedTickets(tickets, reqs).map((t) => t.id)).toEqual(["P-T4", "P-T9"]);
+  });
+  test("failed plans and fully cancelled plans say so", () => {
+    const reqs = projectRequirements(
+      [job(1, "failed", "PlannerError"), job(2, "done", "P-T4")],
+      tickets,
+      "P",
+    );
+    expect(reqs.map((r) => r.state)).toEqual(["cancelled", "plan_failed"]);
+  });
+});
+
+describe("project status", () => {
+  test("no open work is idle; open work is active", () => {
+    expect(deriveProjectStatus(base({ tickets: [tk("a", "live")] })).status).toBe("idle");
+    expect(deriveProjectStatus(base({ tickets: [tk("a", "implementing")] })).status).toBe("active");
+    expect(deriveProjectStatus(base({ intakeJobs: [{ status: "pending" }] })).status).toBe(
+      "active",
+    );
+  });
+  test("pending gates and failed tickets block, with reasons", () => {
+    const r = deriveProjectStatus(
+      base({ tickets: [tk("a", "failed")], gates: [gate({}), gate({ status: "approved" })] }),
+    );
+    expect(r).toEqual({ status: "blocked", reasons: ["1 个决定等你处理", "1 个工单失败"] });
+  });
+  test("spent budget, a reached daily cap or no healthy agent block open work only", () => {
+    const work = [tk("a", "implementing")];
+    const broke = { id: "P", budget_cents: 5000, spent_cents: 5000 };
+    expect(deriveProjectStatus(base({ project: broke, tickets: work })).reasons).toEqual([
+      "总预算已用完",
+    ]);
+    expect(deriveProjectStatus(base({ project: broke })).status).toBe("idle");
+    expect(
+      deriveProjectStatus(
+        base({ project: { ...broke, blueprint: { soft_budget: true } }, tickets: work }),
+      ).status,
+    ).toBe("active");
+    const capped = {
+      id: "V",
+      budget_cents: 0,
+      spent_cents: 0,
+      day_spent_cents: 2000,
+      spend_day: 20_000,
+    };
+    expect(deriveProjectStatus(base({ project: capped, tickets: work })).reasons).toEqual([
+      "今日花费已达上限",
+    ]);
+    expect(
+      deriveProjectStatus(base({ project: { ...capped, spend_day: 19_999 }, tickets: work }))
+        .status,
+    ).toBe("active");
+    expect(
+      deriveProjectStatus(base({ tickets: work, agents: { enabled: 2, available: 0 } })).reasons,
+    ).toEqual(["智能体都不可用"]);
+  });
+  test("no agent connected pauses open work", () => {
+    const r = deriveProjectStatus(
+      base({ tickets: [tk("a", "queued")], agents: { enabled: 0, available: 0 } }),
+    );
+    expect(r).toEqual({ status: "paused", reasons: ["还没有接入智能体"] });
+  });
+  test("holding every open ticket pauses rather than blocks", () => {
+    const held = gate({ ticket_id: "a", category: "strategic_decision", prompt: "On hold busy" });
+    const r = deriveProjectStatus(base({ tickets: [tk("a", "waiting_human")], gates: [held] }));
+    expect(r).toEqual({ status: "paused", reasons: ["你暂停了 1 个工单"] });
+    const mixed = deriveProjectStatus(
+      base({ tickets: [tk("a", "waiting_human"), tk("b", "implementing")], gates: [held] }),
+    );
+    expect(mixed.status).toBe("active");
+  });
+});
+
+describe("factory sentence", () => {
+  const agents = { enabled: 2, available: 2 };
+  const none = { pendingGates: 0, activeRuns: 0 };
+  test("no agent connected or none healthy says the factory stopped", () => {
+    expect(
+      factorySentence({ statuses: ["active"], ...none, agents: { enabled: 0, available: 0 } }),
+    ).toBe("还没有接入智能体，工厂暂停中。");
+    expect(factorySentence({ statuses: [], ...none, agents: { enabled: 2, available: 0 } })).toBe(
+      "智能体都不可用，工厂停下了。",
+    );
+  });
+  test("names what is moving and what waits for the founder", () => {
+    expect(
+      factorySentence({
+        statuses: ["active", "blocked", "idle"],
+        pendingGates: 1,
+        activeRuns: 2,
+        agents,
+      }),
+    ).toBe("1 个项目在推进，智能体正在跑 2 个任务，1 个项目受阻，1 件事等你决定。");
+    expect(factorySentence({ statuses: ["idle"], ...none, agents })).toBe(
+      "所有项目都空闲，点「新需求」让工厂开工。",
+    );
+  });
+});
+
+describe("latest outcome and spend", () => {
+  const now = new Date(2026, 11, 8, 12);
+  const sec = (d: Date) => Math.floor(d.getTime() / 1000);
+  test("shortDay", () => {
+    expect(shortDay(sec(new Date(2026, 11, 8, 1)), now)).toBe("今天");
+    expect(shortDay(sec(new Date(2026, 11, 7, 23)), now)).toBe("昨天");
+    expect(shortDay(sec(new Date(2026, 10, 30, 9)), now)).toBe("11-30");
+  });
+  test("names the newest release by its ticket, else the newest live ticket", () => {
+    const tickets = [
+      tk("P-T1", "live", { title: "登录页", updated_at: sec(new Date(2026, 11, 1)) }),
+      tk("P-T2", "live", { title: "支付", updated_at: sec(new Date(2026, 11, 5)) }),
+    ];
+    expect(latestOutcome("P", tickets, [], now)).toEqual({
+      text: "12-05 交付：支付",
+      tone: "live",
+    });
+    const rel = (status: ReleaseReceipt["status"], ticket_id: string) =>
+      ({
+        project_id: "P",
+        ticket_id,
+        status,
+        created_at: sec(new Date(2026, 11, 7)),
+        note: "",
+      }) as ReleaseReceipt;
+    expect(latestOutcome("P", tickets, [rel("released", "P-T1")], now)?.text).toBe(
+      "昨天 上线了登录页",
+    );
+    expect(latestOutcome("P", tickets, [rel("rolled_back", "P-T2")], now)).toEqual({
+      text: "昨天 回滚了支付",
+      tone: "danger",
+    });
+    expect(latestOutcome("P", [], [rel("released", "PAPER")], now)).toBeNull();
+  });
+  test("today's spend only counts projects whose day counter is today", () => {
+    const ps = [
+      { day_spent_cents: 120, spend_day: 20_000 },
+      { day_spent_cents: 999, spend_day: 19_999 },
+      {},
+    ] as Project[];
+    expect(todaySpentCents(ps, NOW)).toBe(120);
+  });
+});

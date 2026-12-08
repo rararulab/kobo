@@ -4,6 +4,7 @@ import type { AuthUser } from "@kobo/sdk";
 import { Loader2, LogOut, Moon, Play, Plus, RefreshCw, Search, Sun } from "lucide-react";
 
 export type ConsoleView =
+  | "overview"
   | "pipeline"
   | "gates"
   | "projects"
@@ -12,14 +13,16 @@ export type ConsoleView =
   | "incidents"
   | "receipts";
 
-export const VIEW_TABS: { id: ConsoleView; label: string }[] = [
-  { id: "pipeline", label: "工单" },
-  { id: "gates", label: "待办" },
+/** Founder views first; `secondary` ones are drill-down detail, set apart after a divider. */
+export const VIEW_TABS: { id: ConsoleView; label: string; secondary?: boolean }[] = [
+  { id: "overview", label: "总览" },
   { id: "projects", label: "项目" },
-  { id: "spend", label: "花费" },
   { id: "gateway", label: "智能体" },
+  { id: "gates", label: "待办" },
+  { id: "spend", label: "花费" },
   { id: "incidents", label: "运维" },
-  { id: "receipts", label: "运行记录" },
+  { id: "pipeline", label: "工单", secondary: true },
+  { id: "receipts", label: "运行记录", secondary: true },
 ];
 
 interface TopNavProps {
@@ -48,7 +51,7 @@ export function TopNav(p: TopNavProps) {
     <header className="flex h-14 shrink-0 items-center gap-3 px-3 sm:px-5">
       <button
         type="button"
-        onClick={() => p.onSelectView("pipeline")}
+        onClick={() => p.onSelectView("overview")}
         className="flex shrink-0 cursor-pointer items-center gap-2"
       >
         <span className="grid h-7 w-7 place-items-center rounded-lg bg-primary text-label font-bold text-primary-foreground">
@@ -61,20 +64,31 @@ export function TopNav(p: TopNavProps) {
         aria-label="视图"
         className="scrollbar-slim mx-auto flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-xl bg-[var(--seg-track)] p-1"
       >
-        {VIEW_TABS.map((t) => {
+        {VIEW_TABS.map((t, i) => {
           const active = p.view === t.id;
           const badge = p.badges[t.id] ?? 0;
-          return (
+          const divider = t.secondary && !VIEW_TABS[i - 1]?.secondary;
+          return [
+            divider ? (
+              <span
+                key={`${t.id}-divider`}
+                aria-hidden
+                className="mx-1 h-4 w-px shrink-0 bg-surface-border"
+              />
+            ) : null,
             <button
               key={t.id}
               type="button"
               onClick={() => p.onSelectView(t.id)}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-body transition-[background-color,color] duration-150 sm:px-4",
+                "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 transition-[background-color,color] duration-150 sm:px-4",
+                t.secondary ? "text-label" : "text-body",
                 active
                   ? "bg-surface text-foreground shadow-[var(--surface-shadow)]"
-                  : "text-muted-foreground hover:text-foreground",
+                  : t.secondary
+                    ? "text-faint-foreground hover:text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
               )}
             >
               {t.label}
@@ -90,8 +104,8 @@ export function TopNav(p: TopNavProps) {
                   {badge}
                 </span>
               ) : null}
-            </button>
-          );
+            </button>,
+          ];
         })}
       </nav>
 
