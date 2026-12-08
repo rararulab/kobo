@@ -1,3 +1,5 @@
+import type { AgentConnectReport } from "./agent-connect";
+
 export type TicketKind = "feature" | "bug" | "research" | "incident" | "maintenance" | "bootstrap";
 
 export type TicketStage =
@@ -305,6 +307,8 @@ export interface TelemetrySnapshot {
   node: NodeSummary;
   ledger: LedgerSnapshot;
   gateway: GatewaySnapshot;
+  /** Per-profile k8s connection (CLI, secret, login dir), saved once a cycle; null before the first. */
+  agent_connect?: AgentConnectReport | null;
   self_upgrade: SelfUpgradeState;
   events: LedgerEvent[];
   usage: UsageRecord[];
