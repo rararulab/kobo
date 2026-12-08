@@ -45,9 +45,6 @@ case "$role" in
       git pull --ff-only -q origin main || echo "[kobo] git pull failed; continuing on local HEAD"
       kobo --state-dir "$STATE" loop --once --ci-sync --issue-sync --audit --concurrency "${KOBO_CONCURRENCY:-2}" || true
       if [ -n "${KUBERNETES_SERVICE_HOST:-}" ]; then
-        # Legacy self-rollout to newer green main images; off under Flux (rararulab/gitops), which
-        # deploys release tags instead.
-        if [ "${KOBO_SELF_ROLLOUT:-0}" = 1 ]; then kobo-rollout || true; fi
         # Sandbox pods outlive their run only if a worker died mid-run (or hit activeDeadline).
         kubectl delete pod -l app.kubernetes.io/component=sandbox \
           --field-selector=status.phase!=Running,status.phase!=Pending --ignore-not-found >/dev/null 2>&1 || true

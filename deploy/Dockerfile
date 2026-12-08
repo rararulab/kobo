@@ -28,7 +28,6 @@ RUN zig build -Doptimize=ReleaseSafe -Dcpu=baseline -Dgit-sha=${GIT_SHA} && inst
     && rm -rf /src/.zig-cache /root/.cache/zig
 
 COPY deploy/entrypoint.sh /usr/local/bin/kobo-entrypoint
-COPY deploy/k8s/rollout.sh /usr/local/bin/kobo-rollout
 ENV KOBO_IMAGE_SHA=${GIT_SHA}
 RUN useradd -m -u 10001 kobo && mkdir -p /work && chown kobo /work
 USER kobo
