@@ -10,12 +10,14 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  AGENT_ALERT_LABEL,
   type GatewaySnapshot,
   type NodeSummary,
   type SelfUpgradeState,
   type UsageRecord,
   formatDuration,
   isProfileCoolingDown,
+  selectAgentAlerts,
   shortSha,
 } from "@kobo/sdk";
 import { Cpu, Loader2, Play, Route } from "lucide-react";
@@ -41,6 +43,9 @@ export function GatewayView({
   const profiles = gateway?.profiles ?? [];
   const groups = gateway?.groups ?? [];
   const recentUsage = usage.slice(-30).reverse();
+  const alertById = new Map(
+    (gateway ? selectAgentAlerts(gateway, now) : []).map((a) => [a.profile_id, a]),
+  );
 
   const groupMap = new Map<string, string[]>();
   for (const g of groups) {
@@ -143,6 +148,7 @@ export function GatewayView({
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {profiles.map((p) => {
             const cooling = isProfileCoolingDown(p, now);
+            const alert = p.enabled ? alertById.get(p.id) : undefined;
             const memberGroups = groupMap.get(p.id) ?? [];
             const calls = usage.filter((u) => u.profile_id === p.id);
             const passed = calls.filter((u) => u.passed).length;
@@ -164,14 +170,37 @@ export function GatewayView({
                       </div>
                     </div>
                   </div>
-                  <Badge variant={!p.enabled ? "danger" : cooling ? "warn" : "live"}>
+                  <Badge
+                    variant={
+                      !p.enabled
+                        ? "danger"
+                        : alert
+                          ? alert.category === "quota"
+                            ? "warn"
+                            : "danger"
+                          : cooling
+                            ? "warn"
+                            : "live"
+                    }
+                  >
                     {!p.enabled
                       ? "Disabled"
-                      : cooling
-                        ? `Cooldown ${p.cooldown_until - now}s`
-                        : "Ready"}
+                      : alert
+                        ? AGENT_ALERT_LABEL[alert.category]
+                        : cooling
+                          ? `Cooldown ${p.cooldown_until - now}s`
+                          : "Ready"}
                   </Badge>
                 </div>
+
+                {alert ? (
+                  <p
+                    className="line-clamp-2 text-[11px] text-muted-foreground"
+                    title={alert.detail}
+                  >
+                    {alert.fix || alert.detail}
+                  </p>
+                ) : null}
 
                 <div className="grid grid-cols-2 gap-2 rounded-lg bg-surface-raised/60 px-2.5 py-2 font-mono text-[11px]">
                   <div>

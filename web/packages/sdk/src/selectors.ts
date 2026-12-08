@@ -363,6 +363,12 @@ export function parseTelemetrySnapshot(json: string): TelemetrySnapshot {
   return normalizeTelemetrySnapshot(JSON.parse(json) as Partial<TelemetrySnapshot>);
 }
 
+/** Cents as dollars: 14810 -> "$148.10", 500 -> "$5", 0 -> "$0". */
+export function formatUsd(cents: number): string {
+  const d = cents / 100;
+  return `$${Number.isInteger(d) ? d : d.toFixed(2)}`;
+}
+
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return "—";
   if (ms < 1000) return `${ms}ms`;
@@ -410,6 +416,15 @@ const LOGIN_FIX: Record<string, string> = {
   codex: "run `codex login` as the node user",
   gemini: "run `gemini` and sign in as the node user",
   agy: "sign in to agy as the node user",
+};
+
+/** Short badge text for an agent alert. */
+export const AGENT_ALERT_LABEL: Record<AgentAlert["category"], string> = {
+  auth: "Login needed",
+  quota: "Out of quota",
+  missing: "Not installed",
+  misconfigured: "Bad CLI flags",
+  other: "Unavailable",
 };
 
 /** Agents the gateway cannot use until something changes: the console's health banner. */

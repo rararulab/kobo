@@ -4,6 +4,7 @@ import {
   createEmptyTelemetry,
   filterTickets,
   formatDurationMs,
+  formatUsd,
   getEventMessage,
   groupTicketsByStage,
   inferRunStage,
@@ -399,5 +400,14 @@ describe("selectAgentAlerts", () => {
     expect(alerts[1].retry_at).toBe(2000);
     expect(alerts[1].fix).toBe("");
     expect(alerts[2].fix).toContain("`gemini`");
+  });
+});
+
+describe("formatUsd", () => {
+  test("formats cents as dollars", () => {
+    expect(formatUsd(14810)).toBe("$148.10");
+    expect(formatUsd(500)).toBe("$5");
+    expect(formatUsd(0)).toBe("$0");
+    expect(formatUsd(5)).toBe("$0.05");
   });
 });

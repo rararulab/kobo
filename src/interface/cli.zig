@@ -101,6 +101,7 @@ pub fn executeWithEnv(gpa: Allocator, io: Io, raw_args: []const []const u8, env:
 
     var store = try store_mod.Store.initWith(gpa, io, state_dir, if (env) |m| m.get("KOBO_DATABASE_URL") else null);
     defer store.deinit();
+    if (env) |m| store.node_name = m.get("KOBO_NODE_NAME") orelse store.node_name;
 
     var ctx: Context = .{ .gpa = gpa, .io = io, .state_dir = state_dir, .store = &store, .env = env, .out = out };
     try handler(&ctx, args_mod.ArgView.init(argv[1..]));
@@ -450,7 +451,7 @@ fn cmdRemote(ctx: *Context, argv: args_mod.ArgView) !void {
 fn cmdTelemetry(ctx: *Context, argv: args_mod.ArgView) !void {
     if (argv.items.len >= 1 and std.mem.eql(u8, argv.items[0], "snapshot")) {
         const flags = args_mod.ArgView.init(argv.items[1..]);
-        const j = try telemetry_mod.buildTelemetryJsonAlloc(ctx.store, flags.strOr("--node", "local"));
+        const j = try telemetry_mod.buildTelemetryJsonAlloc(ctx.store, flags.strOr("--node", ctx.store.node_name));
         defer ctx.gpa.free(j);
         return ctx.out.writeAll(j);
     }
@@ -460,7 +461,7 @@ fn cmdTelemetry(ctx: *Context, argv: args_mod.ArgView) !void {
             return ctx.out.writeAll("Usage: kobo telemetry push --endpoint <worker_url> [--node <name>] [--token <secret>]\n");
         };
         const tok = flags.str("--token") orelse ctx.getEnv("KOBO_TELEMETRY_TOKEN");
-        const node = flags.strOr("--node", ctx.getEnv("KOBO_NODE_NAME") orelse "local");
+        const node = flags.strOr("--node", ctx.store.node_name);
         const ok = try telemetry_mod.pushTelemetry(ctx.store, ep, tok, node);
         return ctx.out.print("Telemetry push ({s} -> {s}): ok={s}\n", .{ node, ep, if (ok) "true" else "false" });
     }

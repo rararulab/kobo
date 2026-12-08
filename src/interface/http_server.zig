@@ -223,7 +223,7 @@ fn handleGateway(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteRespo
 }
 
 fn handleTelemetry(s: *store_mod.Store, _: Allocator, _: []const u8) !RouteResponse {
-    return .{ .status = .ok, .content_type = "application/json", .body = try telemetry.buildTelemetryJsonAlloc(s, "local") };
+    return .{ .status = .ok, .content_type = "application/json", .body = try telemetry.buildTelemetryJsonAlloc(s, s.node_name) };
 }
 
 fn handleNodes(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
