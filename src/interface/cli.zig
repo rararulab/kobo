@@ -211,6 +211,8 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
         if (ij.done + ij.failed + ij.waiting > 0) try ctx.out.print("  intake: done={d} failed={d} waiting_for_agent={d}\n", .{ ij.done, ij.failed, ij.waiting });
         if (argv.has("--ci-sync")) {
             _ = venture_io.pullVentures(ctx.store);
+            const released = venture_io.mergeReleasePrs(ctx.store);
+            if (released > 0) try ctx.out.print("  release: merged {d} release PR(s)\n", .{released});
             const ci = try lifecycle.syncGitHubCi(ctx.store, argv.strOr("--project", "META"), argv.str("--repo"), null);
             main_ci_red = ci.main_ci_red;
             try ctx.out.print("  ci-sync: checked={d} failures={d} incidents_opened={d} resolved={d} main_red={s}\n", .{ ci.runs_checked, ci.failures_detected, ci.incidents_opened, ci.incidents_resolved, if (ci.main_ci_red) "true" else "false" });
