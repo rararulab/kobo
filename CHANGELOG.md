@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0](https://github.com/rararulab/kobo/compare/v0.17.0...v0.18.0) (2026-12-08)
+
+
+### Features
+
+* **console:** projects overview home in magpie style ([#119](https://github.com/rararulab/kobo/issues/119)) ([bf68b68](https://github.com/rararulab/kobo/commit/bf68b6885ea2fb4a80586f11700a455605212e07))
+
 ## [0.17.0](https://github.com/rararulab/kobo/compare/v0.16.1...v0.17.0) (2026-12-08)
 
 
