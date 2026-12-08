@@ -14,6 +14,7 @@ const sandbox_mod = @import("sandbox.zig");
 const gateway_mod = @import("gateway.zig");
 const holdout_io = @import("holdout_io.zig");
 const RunLog = @import("run_log.zig").RunLog;
+const state_db = @import("state_db.zig");
 
 /// Imperative Runtime Driver: executes `StepAction`s emitted by Sans-I/O `src/engine/`
 /// inside sandboxes/worktrees/gateways and feeds `StepOutcome` back into `src/engine/`.
@@ -169,7 +170,7 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
 
         var env = try ExecEnv.prepare(store.gpa, store.io, store.runs, repo_path, state_dir, tid, impl_hooks);
         defer env.deinit(store.gpa);
-        outcome = try dispatchOrShell(store.gpa, store.io, &env, impl_hooks, impl_hooks.implement_cmd, "implement", prompt, state_dir, run_id);
+        outcome = try dispatchOrShell(store.gpa, store.io, &store.state, &env, impl_hooks, impl_hooks.implement_cmd, "implement", prompt, state_dir, run_id);
         errdefer outcome.deinit(store.gpa);
         sha = try resolveCandidateSha(store.gpa, store.io, &env, repo_path, tid, title, impl_hooks);
     }
@@ -268,7 +269,7 @@ fn execReviewStep(store: *store_mod.Store, repo_path: []const u8, state_dir: []c
             }
             audit.deinit(store.gpa);
         }
-        break :blk try dispatchOrShell(store.gpa, store.io, &env, hooks, hooks.review_cmd, "review", prompt, state_dir, run_id);
+        break :blk try dispatchOrShell(store.gpa, store.io, &store.state, &env, hooks, hooks.review_cmd, "review", prompt, state_dir, run_id);
     };
     defer if (outcome) |*o| o.deinit(store.gpa);
 
@@ -451,7 +452,7 @@ fn runPlannerOrOverride(store: *store_mod.Store, proj: *const model.Project, req
     }
     const prompt = try planner_mod.buildPlannerPrompt(store.gpa, proj, requirement);
     defer store.gpa.free(prompt);
-    var gw = try gateway_mod.Gateway.init(store.gpa, store.io, store.state_dir);
+    var gw = try gateway_mod.Gateway.init(store.gpa, store.io, store.state_dir, &store.state);
     defer gw.deinit();
     const run_id = try std.fmt.allocPrint(store.gpa, "plan-{s}-{d}", .{ proj.id, store.ledger.next_seq });
     defer store.gpa.free(run_id);
@@ -470,9 +471,9 @@ fn applyAndSave(store: *store_mod.Store, tid: []const u8, outcome: blueprint.Ste
     return res;
 }
 
-fn dispatchOrShell(gpa: Allocator, io: Io, env: *const ExecEnv, hooks: StepHooks, shell_override: ?[]const u8, group: []const u8, prompt: []const u8, state_dir: []const u8, run_id: []const u8) !runner.RunOutcome {
+fn dispatchOrShell(gpa: Allocator, io: Io, state: *state_db.StateDb, env: *const ExecEnv, hooks: StepHooks, shell_override: ?[]const u8, group: []const u8, prompt: []const u8, state_dir: []const u8, run_id: []const u8) !runner.RunOutcome {
     if (shell_override) |cmd| return env.runShell(gpa, io, hooks, cmd, run_id);
-    var gw = try gateway_mod.Gateway.init(gpa, io, state_dir);
+    var gw = try gateway_mod.Gateway.init(gpa, io, state_dir, state);
     defer gw.deinit();
     const sb_ptr: ?*const sandbox_mod.SandboxHandle = if (env.sandbox) |*s| s else null;
     const disp = try gw.dispatchWithSandbox(env.log, group, env.cwd, prompt, run_id, sb_ptr, hooks.sandbox_policy);

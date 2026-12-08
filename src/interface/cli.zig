@@ -241,12 +241,12 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
             else
                 try lifecycle.runNightlyAudit(ctx.store);
             defer rep.deinit(ctx.gpa);
-            try ctx.out.print("  audit: events={d} graduation_candidates={d} proposals_filed={d} report={s}\n", .{ rep.total_events, rep.graduation_candidates, rep.proposals_filed, rep.report_path });
+            try ctx.out.print("  audit: events={d} graduation_candidates={d} proposals_filed={d} report={s}\n", .{ rep.total_events, rep.graduation_candidates, rep.proposals_filed, rep.report_id });
         }
         if (argv.has("--self-upgrade") and !main_ci_red) {
             const head = try runner.gitHeadSha(ctx.gpa, ctx.io, ".");
             defer ctx.gpa.free(head);
-            var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir, .log = ctx.store.runs, .candidate_sha = head });
+            var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state = &ctx.store.state, .state_dir = ctx.state_dir, .log = ctx.store.runs, .candidate_sha = head });
             defer up.deinit(ctx.gpa);
             try ctx.out.print("  self-upgrade: promoted={s} rolled_back={s} frozen={s} ({s})\n", .{ if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", up.note });
             if (up.frozen) break;
@@ -256,7 +256,7 @@ fn cmdLoop(ctx: *Context, argv: args_mod.ArgView) !void {
 
 /// Skips the pool (no ticket churn, no budget burn) while every implement agent is out of quota/auth.
 fn reportUnavailableAgents(ctx: *Context) !void {
-    var gw = try gateway_mod.Gateway.init(ctx.gpa, ctx.io, ctx.state_dir);
+    var gw = try gateway_mod.Gateway.init(ctx.gpa, ctx.io, ctx.state_dir, &ctx.store.state);
     defer gw.deinit();
     const summary = gw.unavailableSummaryAlloc(ctx.gpa, "implement") catch |err| switch (err) {
         error.GroupNotFound => return,
@@ -269,17 +269,17 @@ fn reportUnavailableAgents(ctx: *Context) !void {
 
 fn cmdSelfUpgrade(ctx: *Context, argv: args_mod.ArgView) !void {
     if (argv.has("--unfreeze")) {
-        try lifecycle.unfreezeUpgradeState(ctx.gpa, ctx.io, ctx.state_dir);
+        try lifecycle.unfreezeUpgradeState(ctx.gpa, &ctx.store.state);
         return ctx.out.writeAll("Unfroze Kobo self-evolution state (consecutive_failures reset to 0).\n");
     }
     if (argv.has("--run")) {
-        var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state_dir = ctx.state_dir, .log = ctx.store.runs, .canary_cmd = argv.strOr("--canary-cmd", "./holdout/verify.sh") });
+        var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state = &ctx.store.state, .state_dir = ctx.state_dir, .log = ctx.store.runs, .canary_cmd = argv.strOr("--canary-cmd", "./holdout/verify.sh") });
         defer up.deinit(ctx.gpa);
         return ctx.out.print("Self-upgrade: promoted={s} rolled_back={s} frozen={s}\n  live: {s}\n  prev: {s}\n  note: {s}\n", .{
             if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", up.live_binary_path, up.prev_binary_path, up.note,
         });
     }
-    var owned = try lifecycle.loadUpgradeState(ctx.gpa, ctx.io, ctx.state_dir);
+    var owned = try lifecycle.loadUpgradeState(ctx.gpa, &ctx.store.state);
     defer owned.deinit();
     const st = owned.state;
     try ctx.out.print("Kobo Self-Upgrade Status (state={s})\n  frozen: {s} | consecutive_failures: {d}/{d}\n  succeeded: {d} | rolled_back: {d} | last_good_sha: {s}\n", .{
@@ -320,7 +320,7 @@ fn cmdOps(ctx: *Context, argv: args_mod.ArgView) !void {
 fn cmdAudit(ctx: *Context, _: args_mod.ArgView) !void {
     var rep = try lifecycle.runNightlyAudit(ctx.store);
     defer rep.deinit(ctx.gpa);
-    try ctx.out.print("Nightly Audit complete: scanned={d} graduation_candidates={d} report={s}\n", .{ rep.total_events, rep.graduation_candidates, rep.report_path });
+    try ctx.out.print("Nightly Audit complete: scanned={d} graduation_candidates={d} report={s}\n", .{ rep.total_events, rep.graduation_candidates, rep.report_id });
     for (rep.patterns) |p| {
         if (p.count == 0) continue;
         try ctx.out.print("  [{s}] {s} ({d}x) -> {s}\n", .{ if (p.count >= audit_mod.graduation_threshold) "GRADUATE" else "WATCH", p.event_kind, p.count, p.remediation });
@@ -469,7 +469,7 @@ fn cmdDb(ctx: *Context, argv: args_mod.ArgView) !void {
 }
 
 fn cmdGateway(ctx: *Context, argv: args_mod.ArgView) !void {
-    var gw = try gateway_mod.Gateway.init(ctx.gpa, ctx.io, ctx.state_dir);
+    var gw = try gateway_mod.Gateway.init(ctx.gpa, ctx.io, ctx.state_dir, &ctx.store.state);
     defer gw.deinit();
     if (argv.items.len == 0) return ctx.out.writeAll("Usage: kobo gateway status [--json] | dispatch <group> <prompt>\n");
     const sub = argv.items[0];

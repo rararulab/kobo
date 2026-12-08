@@ -6,32 +6,23 @@ const db_mod = @import("db.zig");
 
 /// The `runs` table: one row per subprocess run (`runner.zig`). A row is written when the run
 /// starts (`finished_at = 0`), its output tails are refreshed while it streams, and `finish`
-/// records the outcome. Runs execute on pool worker threads, so the log owns its own connection
-/// to the store's database and serializes every statement on `mutex`; the store's main
+/// records the outcome. Runs execute on pool worker threads, so the log writes through the
+/// store's side connection (`db.SideDb`, every statement under its mutex); the store's main
 /// connection is never touched from a worker.
 pub const RunLog = struct {
     gpa: Allocator,
-    io: Io,
-    db: db_mod.Db,
-    mutex: Io.Mutex = .init,
+    side: *db_mod.SideDb,
     /// This node's name, stored with each run (`KOBO_NODE_NAME`); set by the CLI.
     node: []const u8 = "local",
 
-    /// Opens a second connection: the SQLite file at `sqlite_path`, or `database_url` (Postgres).
     /// The `runs` table itself comes from `store_schema.ensure`.
-    pub fn open(gpa: Allocator, io: Io, sqlite_path: [:0]const u8, database_url: ?[]const u8) !*RunLog {
+    pub fn init(gpa: Allocator, side: *db_mod.SideDb) !*RunLog {
         const self = try gpa.create(RunLog);
-        errdefer gpa.destroy(self);
-        self.* = .{
-            .gpa = gpa,
-            .io = io,
-            .db = if (database_url) |u| try db_mod.Db.openPg(io, gpa, u) else try db_mod.Db.open(sqlite_path),
-        };
+        self.* = .{ .gpa = gpa, .side = side };
         return self;
     }
 
-    pub fn close(self: *RunLog) void {
-        self.db.close();
+    pub fn deinit(self: *RunLog) void {
         self.gpa.destroy(self);
     }
 
@@ -39,9 +30,9 @@ pub const RunLog = struct {
     /// A repeated id (`self-upgrade-build`, ...) replaces the previous run with that id.
     pub fn start(self: *RunLog, run_id: []const u8, command: []const u8, started_at: i64) void {
         limits.assert(run_id.len > 0);
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        _ = self.db.run(
+        self.side.lock();
+        defer self.side.unlock();
+        _ = self.side.db.run(
             \\INSERT INTO runs(id, command, started_at, node) VALUES(?1, ?2, ?3, ?4)
             \\ON CONFLICT(id) DO UPDATE SET command = excluded.command, started_at = excluded.started_at,
             \\  finished_at = 0, exit_code = 0, duration_ms = 0, stdout = '', stderr = '', node = excluded.node
@@ -52,9 +43,9 @@ pub const RunLog = struct {
 
     /// Refreshes a running run's output tails. Best-effort.
     pub fn progress(self: *RunLog, run_id: []const u8, stdout: []const u8, stderr: []const u8) void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        _ = self.db.run("UPDATE runs SET stdout = ?1, stderr = ?2 WHERE id = ?3 AND finished_at = 0", .{
+        self.side.lock();
+        defer self.side.unlock();
+        _ = self.side.db.run("UPDATE runs SET stdout = ?1, stderr = ?2 WHERE id = ?3 AND finished_at = 0", .{
             utf8Tail(stdout, limits.max_run_log_tail_bytes),
             utf8Tail(stderr, limits.max_run_log_tail_bytes),
             run_id,
@@ -66,9 +57,9 @@ pub const RunLog = struct {
     /// Records the outcome with a bounded, UTF-8-safe tail of each stream.
     pub fn finish(self: *RunLog, run: Finished) !void {
         limits.assert(run.run_id.len > 0 and run.finished_at > 0);
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        _ = try self.db.run(
+        self.side.lock();
+        defer self.side.unlock();
+        _ = try self.side.db.run(
             \\UPDATE runs SET finished_at = ?1, exit_code = ?2, duration_ms = ?3, stdout = ?4, stderr = ?5
             \\WHERE id = ?6
         , .{
@@ -81,7 +72,7 @@ pub const RunLog = struct {
         });
         if (prunesOnFinish(run.run_id)) {
             // Best-effort retention; `runs_by_started` keeps the scan cheap.
-            _ = self.db.run("DELETE FROM runs WHERE started_at < ?1", .{run.finished_at - limits.run_log_retention_s}) catch |err| {
+            _ = self.side.db.run("DELETE FROM runs WHERE started_at < ?1", .{run.finished_at - limits.run_log_retention_s}) catch |err| {
                 std.log.warn("run_log: prune: {s}", .{@errorName(err)});
             };
         }
@@ -90,9 +81,9 @@ pub const RunLog = struct {
     /// The newest `limit` finished runs, newest first. Rows and strings live in `arena`.
     pub fn recentFinished(self: *RunLog, arena: Allocator, limit: u32) ![]FinishedRow {
         limits.assert(limit > 0);
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        var q = try self.db.query(FinishedRow,
+        self.side.lock();
+        defer self.side.unlock();
+        var q = try self.side.db.query(FinishedRow,
             \\SELECT id, command, exit_code, duration_ms, stdout, stderr FROM runs
             \\WHERE finished_at > 0 ORDER BY started_at DESC, finished_at DESC, id DESC LIMIT ?1
         , .{limit});
@@ -104,9 +95,9 @@ pub const RunLog = struct {
     /// first; older ones were orphaned by a crash. Rows and strings live in `arena`.
     pub fn active(self: *RunLog, arena: Allocator, now: i64, limit: u32) ![]ActiveRow {
         limits.assert(limit > 0);
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        var q = try self.db.query(ActiveRow,
+        self.side.lock();
+        defer self.side.unlock();
+        var q = try self.side.db.query(ActiveRow,
             \\SELECT id, command, started_at, stdout, stderr FROM runs
             \\WHERE finished_at = 0 AND started_at >= ?1 ORDER BY started_at DESC, id LIMIT ?2
         , .{ now - orphan_after_s, limit });
@@ -248,6 +239,6 @@ test "a throttled finish prunes runs older than the retention window" {
     log.start(pruner, "prune", now);
     try log.finish(.{ .run_id = pruner, .finished_at = now, .exit_code = 0, .duration_ms = 1, .stdout = "", .stderr = "" });
 
-    try std.testing.expectEqual(@as(i64, 0), try log.db.scalarInt("SELECT count(*) FROM runs WHERE id = ?1", .{"ancient"}));
-    try std.testing.expectEqual(@as(i64, 2), try log.db.scalarInt("SELECT count(*) FROM runs", .{}));
+    try std.testing.expectEqual(@as(i64, 0), try log.side.db.scalarInt("SELECT count(*) FROM runs WHERE id = ?1", .{"ancient"}));
+    try std.testing.expectEqual(@as(i64, 2), try log.side.db.scalarInt("SELECT count(*) FROM runs", .{}));
 }

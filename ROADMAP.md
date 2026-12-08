@@ -7,7 +7,7 @@ This document defines the measurable targets that Kobo's autonomous Audit Engine
 | Metric | Current Baseline | Target | Mechanical Verification |
 | :--- | :--- | :--- | :--- |
 | **Zero-Touch Autonomous Merge Rate** | ~60% (3/5 tickets auto-merged) | **> 95%** for non-governance tickets | `kobo.db` `events` ratio of `github.pr_merged` / opened tickets |
-| **End-to-End Ticket Delivery Latency** | ~15–25 min | **< 8 min** median | `gateway.usage.jsonl` + ticket `updated_at - created_at` |
+| **End-to-End Ticket Delivery Latency** | ~15–25 min | **< 8 min** median | `usage` table + ticket `updated_at - created_at` |
 | **3-Strikes Graduation Coverage** | 6 tracked patterns | **0 ungraduated >=3x patterns** | `kobo loop --audit --issue-sync` files `kobo:proposal` automatically |
 | **UI Visual & Readability Gate** | Static build only | **100% PRs smoke-tested in real Chromium** | `.github/workflows/ui-preview.yml` (`tools/ui_preview/verify.mjs`) |
 | **Production Deploy & Rollback SLA** | Manual `wrangler deploy` | **Auto CD + < 30s auto rollback** | `.github/workflows/deploy-web.yml` + `src/engine/deploy.zig` |

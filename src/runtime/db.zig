@@ -110,6 +110,42 @@ pub const Db = union(enum) {
     }
 };
 
+/// The store's second connection, for work done off the main thread: pool workers record runs
+/// (`run_log.zig`) and gateway state (`state_db.zig`) while the store's main connection is busy
+/// or inside a transaction on another thread. Every statement runs under `mutex`. Heap-allocated
+/// so its address survives `Store` being moved.
+pub const SideDb = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    db: Db,
+    mutex: std.Io.Mutex = .init,
+
+    /// The SQLite file at `sqlite_path`, or `database_url` (Postgres) when set.
+    pub fn open(gpa: std.mem.Allocator, io: std.Io, sqlite_path: [:0]const u8, database_url: ?[]const u8) !*SideDb {
+        const self = try gpa.create(SideDb);
+        errdefer gpa.destroy(self);
+        self.* = .{
+            .gpa = gpa,
+            .io = io,
+            .db = if (database_url) |u| try Db.openPg(io, gpa, u) else try Db.open(sqlite_path),
+        };
+        return self;
+    }
+
+    pub fn close(self: *SideDb) void {
+        self.db.close();
+        self.gpa.destroy(self);
+    }
+
+    pub fn lock(self: *SideDb) void {
+        self.mutex.lockUncancelable(self.io);
+    }
+
+    pub fn unlock(self: *SideDb) void {
+        self.mutex.unlock(self.io);
+    }
+};
+
 pub fn Query(comptime Row: type) type {
     return struct {
         stmt: Stmt,

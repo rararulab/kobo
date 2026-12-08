@@ -111,7 +111,7 @@ fn toolStatus(s: *store_mod.Store, gpa: Allocator, _: ?std.json.ObjectMap) ![]u8
 }
 
 fn toolGatewayStatus(s: *store_mod.Store, gpa: Allocator, _: ?std.json.ObjectMap) ![]u8 {
-    var gw = try gateway_mod.Gateway.init(gpa, s.io, s.state_dir);
+    var gw = try gateway_mod.Gateway.init(gpa, s.io, s.state_dir, &s.state);
     defer gw.deinit();
     return gw.serializeJsonAlloc(gpa);
 }

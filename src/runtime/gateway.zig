@@ -8,9 +8,12 @@ const agent_health = @import("../engine/agent_health.zig");
 const sandbox_mod = @import("sandbox.zig");
 const agent_cli = @import("agent_cli.zig");
 const agent_usage = @import("../engine/agent_usage.zig");
+const state_db = @import("state_db.zig");
 
 /// Unified Multi-Agent Gateway:
 /// Comptime AgentAdapter table decouples CLI protocol differences from routing/failover logic.
+/// Profiles, groups and agent health persist as the `gateway` key of the state db; every attempt
+/// appends a row to its `usage` table.
 pub const AgentKind = agent_cli.AgentKind;
 pub const ApprovalMode = agent_cli.ApprovalMode;
 pub const AgentProfile = agent_cli.AgentProfile;
@@ -68,15 +71,17 @@ pub const Gateway = struct {
     arena: std.heap.ArenaAllocator,
     io: Io,
     state_dir: []const u8,
+    state: *state_db.StateDb,
     profiles: std.ArrayList(AgentProfile) = .empty,
     groups: std.ArrayList(RoutingGroup) = .empty,
 
-    pub fn init(gpa: Allocator, io: Io, state_dir: []const u8) !Gateway {
+    pub fn init(gpa: Allocator, io: Io, state_dir: []const u8, state: *state_db.StateDb) !Gateway {
         var self: Gateway = .{
             .gpa = gpa,
             .arena = std.heap.ArenaAllocator.init(gpa),
             .io = io,
             .state_dir = try gpa.dupe(u8, state_dir),
+            .state = state,
         };
         errdefer self.deinit();
 
@@ -126,22 +131,9 @@ pub const Gateway = struct {
     }
 
     pub fn loadIfExists(self: *Gateway) !bool {
-        const path = try std.fmt.allocPrint(self.gpa, "{s}/gateway.json", .{self.state_dir});
-        defer self.gpa.free(path);
-
-        var file = Io.Dir.cwd().openFile(self.io, path, .{}) catch |err| switch (err) {
-            error.FileNotFound => return false,
-            else => return err,
-        };
-        defer file.close(self.io);
-
-        const stat = try file.stat(self.io);
-        if (stat.size == 0) return false;
-        const buf = try self.gpa.alloc(u8, @intCast(stat.size));
-        defer self.gpa.free(buf);
-        const n = try file.readPositionalAll(self.io, buf, 0);
-
-        const snap = try std.json.parseFromSliceLeaky(GatewaySnapshot, self.arena.allocator(), buf[0..n], .{
+        const raw = try self.state.getAlloc(self.gpa, state_key) orelse return false;
+        defer self.gpa.free(raw);
+        const snap = try std.json.parseFromSliceLeaky(GatewaySnapshot, self.arena.allocator(), raw, .{
             .allocate = .alloc_always,
             .ignore_unknown_fields = true,
         });
@@ -157,17 +149,9 @@ pub const Gateway = struct {
     }
 
     pub fn save(self: *const Gateway) !void {
-        const path = try std.fmt.allocPrint(self.gpa, "{s}/gateway.json", .{self.state_dir});
-        defer self.gpa.free(path);
-        var out: Io.Writer.Allocating = .init(self.gpa);
-        defer out.deinit();
-        try std.json.Stringify.value(self.snapshot(), .{ .whitespace = .indent_2 }, &out.writer);
-        try out.writer.writeByte('\n');
-
-        var atomic = try Io.Dir.cwd().createFileAtomic(self.io, path, .{ .make_path = true, .replace = true });
-        defer atomic.deinit(self.io);
-        try atomic.file.writeStreamingAll(self.io, out.written());
-        try atomic.replace(self.io);
+        const json = try std.json.Stringify.valueAlloc(self.gpa, self.snapshot(), .{});
+        defer self.gpa.free(json);
+        try self.state.put(state_key, json);
     }
 
     pub fn serializeJsonAlloc(self: *const Gateway, gpa: Allocator) ![]u8 {
@@ -393,19 +377,14 @@ pub const Gateway = struct {
     }
 
     fn appendUsage(self: *const Gateway, rec: UsageRecord) !void {
-        var out: Io.Writer.Allocating = .init(self.gpa);
-        defer out.deinit();
-        try std.json.Stringify.value(rec, .{}, &out.writer);
-        try out.writer.writeByte('\n');
-
-        const path = try std.fmt.allocPrint(self.gpa, "{s}/gateway.usage.jsonl", .{self.state_dir});
-        defer self.gpa.free(path);
-        var file = try Io.Dir.cwd().createFile(self.io, path, .{ .truncate = false });
-        defer file.close(self.io);
-        const end = try file.length(self.io);
-        try file.writePositionalAll(self.io, out.written(), end);
+        const doc = try std.json.Stringify.valueAlloc(self.gpa, rec, .{});
+        defer self.gpa.free(doc);
+        try self.state.appendUsage(doc);
     }
 };
+
+/// The state db key holding the `GatewaySnapshot` JSON.
+const state_key = state_db.StateDb.gateway_key;
 
 /// Replaces an envelope's stdout with its final text (what prompts/parsers expect) and records
 /// the cost. The run log keeps the raw output.
@@ -420,6 +399,8 @@ fn unwrapCostEnvelope(gpa: Allocator, outcome: *runner.RunOutcome) !void {
 }
 
 const rate_limit_markers = [_][]const u8{ "429", "RESOURCE_EXHAUSTED", "rate limit", "Rate limit", "quota", "Quota", "Too Many Requests", "overloaded" };
+const store_mod = @import("store.zig");
+
 fn containsAny(stdout: []const u8, stderr: []const u8, needles: []const []const u8) bool {
     for (needles) |n| {
         if (std.mem.indexOf(u8, stderr, n) != null or std.mem.indexOf(u8, stdout, n) != null) return true;
@@ -435,10 +416,10 @@ test "gateway failover skips rate-limited primary, places cooldown, and succeeds
     Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
     defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
 
-    var gw = try Gateway.init(gpa, io, tmp_dir);
-    defer gw.deinit();
-    var store = try @import("store.zig").Store.init(gpa, io, tmp_dir);
+    var store = try store_mod.Store.init(gpa, io, tmp_dir);
     defer store.deinit();
+    var gw = try Gateway.init(gpa, io, tmp_dir, &store.state);
+    defer gw.deinit();
 
     const a = gw.arena.allocator();
     gw.profiles.clearRetainingCapacity();
@@ -475,10 +456,10 @@ test "gateway reads claude's billed cost, sums it over failovers, and hands on t
         \\touch "$0.ran"; echo '{"type":"result","is_error":true,"result":"tests failed","total_cost_usd":0.101}'; exit 1
     });
 
-    var gw = try Gateway.init(gpa, io, tmp_dir);
-    defer gw.deinit();
-    var store = try @import("store.zig").Store.init(gpa, io, tmp_dir);
+    var store = try store_mod.Store.init(gpa, io, tmp_dir);
     defer store.deinit();
+    var gw = try Gateway.init(gpa, io, tmp_dir, &store.state);
+    defer gw.deinit();
     const a = gw.arena.allocator();
     gw.profiles.clearRetainingCapacity();
     try gw.profiles.appendSlice(gpa, &.{
@@ -503,10 +484,10 @@ test "gateway refuses to dispatch while every agent is unavailable and reports w
     Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
     defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
 
-    var gw = try Gateway.init(gpa, io, tmp_dir);
-    defer gw.deinit();
-    var store = try @import("store.zig").Store.init(gpa, io, tmp_dir);
+    var store = try store_mod.Store.init(gpa, io, tmp_dir);
     defer store.deinit();
+    var gw = try Gateway.init(gpa, io, tmp_dir, &store.state);
+    defer gw.deinit();
     const a = gw.arena.allocator();
     gw.profiles.clearRetainingCapacity();
     try gw.profiles.appendSlice(gpa, &.{
@@ -537,10 +518,10 @@ test "gateway shares quota/auth health across profiles on the same account" {
     Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
     defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
 
-    var gw = try Gateway.init(gpa, io, tmp_dir);
-    defer gw.deinit();
-    var store = try @import("store.zig").Store.init(gpa, io, tmp_dir);
+    var store = try store_mod.Store.init(gpa, io, tmp_dir);
     defer store.deinit();
+    var gw = try Gateway.init(gpa, io, tmp_dir, &store.state);
+    defer gw.deinit();
     const a = gw.arena.allocator();
     const quota_cmd = try a.dupe(u8, "echo 'Individual quota reached. Resets in 2h' >&2; exit 3");
     gw.profiles.clearRetainingCapacity();

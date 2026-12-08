@@ -80,3 +80,34 @@ test "postgres store: stale writer merges, leases exclude, intake is claimed onc
     try std.testing.expectEqualStrings("ok", done[0].stdout);
     try std.testing.expectEqual(@as(usize, 0), (try api.runs.active(arena.allocator(), 1_030, 16)).len);
 }
+
+// The state tables (`state_db.zig`) on Postgres: upserts, the usage tail, the import marker.
+test "postgres state db: key/value upsert, usage tail, audits, usage imported once" {
+    if (pg_url.len == 0) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const dir = ".factory/test-pg-state";
+    std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+    var s = try store_mod.Store.initWith(gpa, io, dir, pg_url);
+    defer s.deinit();
+    try s.db.exec("DELETE FROM kv; DELETE FROM usage; DELETE FROM audits;");
+    const st = &s.state;
+
+    try st.put("gateway", "{\"version\":1}");
+    try st.put("gateway", "{\"version\":2}");
+    const v = (try st.getAlloc(gpa, "gateway")).?;
+    defer gpa.free(v);
+    try std.testing.expectEqualStrings("{\"version\":2}", v);
+
+    try st.appendUsage("{\"n\":1}");
+    try std.testing.expectEqual(@as(u32, 2), try st.importUsageJsonl("{\"n\":2}\n{\"n\":3}\n", "import:u", "d1"));
+    try std.testing.expectEqual(@as(u32, 0), try st.importUsageJsonl("{\"n\":2}\n{\"n\":3}\n", "import:u", "d1"));
+    const tail = try st.usageTailJsonAlloc(gpa, 2);
+    defer gpa.free(tail);
+    try std.testing.expectEqualStrings("[{\"n\":2},{\"n\":3}]", tail);
+
+    try st.putAudit(4, 10, "# a");
+    try st.putAudit(4, 20, "# b");
+    try std.testing.expectEqual(@as(i64, 20), try st.lastAuditAt());
+}
