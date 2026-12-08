@@ -1,3 +1,4 @@
+import { PrChip } from "@/components/delivery-card";
 import {
   AgentAvatar,
   KindPill,
@@ -55,64 +56,75 @@ export function PipelineView({
     const over = t.budget_cents > 0 && t.spent_cents > t.budget_cents;
     const pinned = isShaPinned(t);
     const latestUsage = findLatestAgent(t.id, usage);
+    const project = projects.find((p) => p.id === t.project_id);
 
+    // The PR link sits beside the row button, not inside it: no link nested in a button.
     return (
-      <button
+      <div
         key={t.id}
-        type="button"
-        onClick={() => onSelectTicket(t.id)}
         className={cn(
-          "grid w-full cursor-pointer grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 text-left transition-colors duration-150 hover:bg-surface-hover",
+          "flex items-center transition-colors duration-150 hover:bg-surface-hover",
           selectedTicketId === t.id && "bg-surface-selected",
         )}
       >
-        <StageIcon stage={t.stage} />
-        <span className="min-w-0">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-body text-foreground">{t.title}</span>
-            <TicketFlags ticket={t} project={projects.find((p) => p.id === t.project_id)} />
+        <button
+          type="button"
+          onClick={() => onSelectTicket(t.id)}
+          className="grid min-w-0 flex-1 cursor-pointer grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 text-left"
+        >
+          <StageIcon stage={t.stage} />
+          <span className="min-w-0">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-body text-foreground">{t.title}</span>
+              <TicketFlags ticket={t} project={project} />
+            </span>
+            <span className="mt-0.5 flex items-center gap-1.5 text-caption text-muted-foreground">
+              <PriorityBars priority={t.priority} />
+              <span className="shrink-0 font-mono">{t.id}</span>
+              {t.next_step ? <span className="truncate">· {t.next_step}</span> : null}
+              {over ? (
+                <span className="shrink-0 text-[var(--state-warn)]">
+                  · {formatUsd(t.spent_cents)} / {formatUsd(t.budget_cents)}
+                </span>
+              ) : null}
+            </span>
           </span>
-          <span className="mt-0.5 flex items-center gap-1.5 text-caption text-muted-foreground">
-            <PriorityBars priority={t.priority} />
-            <span className="shrink-0 font-mono">{t.id}</span>
-            {t.next_step ? <span className="truncate">· {t.next_step}</span> : null}
-            {over ? (
-              <span className="shrink-0 text-[var(--state-warn)]">
-                · {formatUsd(t.spent_cents)} / {formatUsd(t.budget_cents)}
-              </span>
-            ) : null}
-          </span>
-        </span>
 
-        <div className="flex items-center gap-3">
-          <span className="hidden sm:inline-flex">
-            <KindPill kind={t.kind} />
-          </span>
-          {latestUsage ? (
-            <div className="hidden items-center gap-1.5 sm:flex">
-              <AgentAvatar name={latestUsage.profile_id} kind={latestUsage.agent_kind} size="xs" />
-              <span className="max-w-[96px] truncate text-caption text-muted-foreground">
-                {latestUsage.profile_id}
-              </span>
-            </div>
-          ) : null}
-          <span
-            className={cn(
-              "hidden w-[74px] items-center justify-end gap-1 font-mono text-caption sm:inline-flex",
-              pinned ? "text-[var(--state-live)]" : "text-faint-foreground",
-            )}
-          >
-            {t.candidate_sha ? (
-              pinned ? (
-                <Check className="h-3 w-3 shrink-0" />
-              ) : (
-                <GitCommitHorizontal className="h-3 w-3 shrink-0" />
-              )
+          <div className="flex items-center gap-3">
+            <span className="hidden sm:inline-flex">
+              <KindPill kind={t.kind} />
+            </span>
+            {latestUsage ? (
+              <div className="hidden items-center gap-1.5 sm:flex">
+                <AgentAvatar
+                  name={latestUsage.profile_id}
+                  kind={latestUsage.agent_kind}
+                  size="xs"
+                />
+                <span className="max-w-[96px] truncate text-caption text-muted-foreground">
+                  {latestUsage.profile_id}
+                </span>
+              </div>
             ) : null}
-            {shortSha(t.candidate_sha)}
-          </span>
-        </div>
-      </button>
+            <span
+              className={cn(
+                "hidden w-[74px] items-center justify-end gap-1 font-mono text-caption sm:inline-flex",
+                pinned ? "text-[var(--state-live)]" : "text-faint-foreground",
+              )}
+            >
+              {t.candidate_sha ? (
+                pinned ? (
+                  <Check className="h-3 w-3 shrink-0" />
+                ) : (
+                  <GitCommitHorizontal className="h-3 w-3 shrink-0" />
+                )
+              ) : null}
+              {shortSha(t.candidate_sha)}
+            </span>
+          </div>
+        </button>
+        <PrChip ticket={t} slug={project?.repo_slug} className="pr-4" />
+      </div>
     );
   }
 

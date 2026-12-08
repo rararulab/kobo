@@ -7,12 +7,15 @@ import {
   addedBudgetFromNote,
   collapseEvents,
   dailyCapCents,
+  deliveryChain,
   formatEventTime,
   intakeTicketIds,
   isSpinning,
+  issueNumberFromTitle,
   latestRelease,
   needsAttention,
   parseDollarsToCents,
+  prHref,
   spendByProject,
   spendDays,
 } from "./console";
@@ -185,5 +188,55 @@ describe("intake and releases", () => {
     expect(latestRelease(releases, "TRADER", true)?.candidate_sha).toBe("v0.2.0");
     expect(latestRelease(releases, "TRADER", false)?.candidate_sha).toBe("abc");
     expect(latestRelease(releases, "META", false)).toBeUndefined();
+  });
+});
+
+describe("delivery trail", () => {
+  const ticket = (o: Partial<Ticket>) =>
+    ({ id: "V-T3", title: "Add auth", stage: "implementing", ...o }) as Ticket;
+
+  test("a fresh ticket has only its requirement; every later step is a dash", () => {
+    const chain = deliveryChain(ticket({}), "o/r");
+    expect(chain.map((s) => s.label)).toEqual([
+      "需求",
+      "GitHub issue",
+      "分支",
+      "PR",
+      "发布",
+      "部署",
+    ]);
+    expect(chain[0]?.value).toBe("V-T3");
+    expect(chain.slice(1).every((s) => s.value === null)).toBe(true);
+  });
+
+  test("a live ticket links its issue and merged PR and names its release", () => {
+    const chain = deliveryChain(
+      ticket({
+        stage: "live",
+        issue_url: "https://github.com/o/r/issues/12",
+        branch: "factory/V-T3",
+        pr_url: "https://github.com/o/r/pull/21",
+        pr_number: 21,
+        release_id: "REL-76",
+        deployed_version: "0123456789abcdef",
+      }),
+    );
+    expect(chain[1]).toMatchObject({ value: "#12", href: "https://github.com/o/r/issues/12" });
+    expect(chain[2]?.value).toBe("factory/V-T3");
+    expect(chain[3]).toMatchObject({
+      value: "#21",
+      href: "https://github.com/o/r/pull/21",
+      note: "已合并",
+    });
+    expect(chain[4]).toMatchObject({ value: "REL-76", note: "0123456" });
+    expect(chain[5]?.value).toBe("已上线");
+  });
+
+  test("older tickets fall back to the repo slug, [GH#N] title and PR number", () => {
+    const chain = deliveryChain(ticket({ title: "[GH#7] Fix it", pr_number: 9 }), "o/r");
+    expect(chain[1]?.href).toBe("https://github.com/o/r/issues/7");
+    expect(chain[3]).toMatchObject({ href: "https://github.com/o/r/pull/9", note: "未合并" });
+    expect(issueNumberFromTitle("no prefix")).toBeNull();
+    expect(prHref({ pr_number: 9 })).toBeNull();
   });
 });

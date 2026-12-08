@@ -8,6 +8,7 @@ import type {
   Ticket,
   TicketStage,
 } from "@kobo/sdk";
+import { shortSha } from "@kobo/sdk";
 
 /** Stages after which nothing more happens to a ticket. */
 export const TERMINAL_STAGES: ReadonlySet<TicketStage> = new Set(["live", "cancelled"]);
@@ -251,4 +252,58 @@ export function latestRelease(
     if (r && r.project_id === projectId && (r.ticket_id === PAPER_MARKER) === paper) return r;
   }
   return undefined;
+}
+
+const GITHUB = "https://github.com";
+
+/** N from a `[GH#N]` title prefix (the issue a synced ticket came from). */
+export function issueNumberFromTitle(title: string): number | null {
+  const m = /\[GH#(\d+)\]/.exec(title);
+  return m?.[1] ? Number(m[1]) : null;
+}
+
+/** The ticket's PR: its recorded URL, else one built from the repo slug and PR number. */
+export function prHref(t: Pick<Ticket, "pr_url" | "pr_number">, slug?: string): string | null {
+  if (t.pr_url) return t.pr_url;
+  return slug && t.pr_number ? `${GITHUB}/${slug}/pull/${t.pr_number}` : null;
+}
+
+export interface DeliveryStep {
+  label: string;
+  /** null: the ticket has not reached this step. */
+  value: string | null;
+  href?: string;
+  note?: string;
+}
+
+/** 需求 → GitHub issue → 分支 → PR → 发布 → 部署, as far as the ticket got. */
+export function deliveryChain(t: Ticket, slug?: string): DeliveryStep[] {
+  const titleIssue = issueNumberFromTitle(t.title);
+  const issueHref =
+    t.issue_url || (slug && titleIssue ? `${GITHUB}/${slug}/issues/${titleIssue}` : "");
+  const pr = prHref(t, slug);
+  const live = t.stage === "live";
+  const merged = live || Boolean(t.release_id);
+  const version = t.deployed_version ?? "";
+  return [
+    { label: "需求", value: t.id },
+    {
+      label: "GitHub issue",
+      value: issueHref ? `#${issueHref.split("/").pop()}` : null,
+      href: issueHref || undefined,
+    },
+    { label: "分支", value: t.branch || null },
+    {
+      label: "PR",
+      value: pr ? `#${t.pr_number || pr.split("/").pop()}` : null,
+      href: pr ?? undefined,
+      note: pr ? (merged ? "已合并" : "未合并") : undefined,
+    },
+    {
+      label: "发布",
+      value: t.release_id || null,
+      note: version ? shortSha(version) : undefined,
+    },
+    { label: "部署", value: live ? "已上线" : null },
+  ];
 }
