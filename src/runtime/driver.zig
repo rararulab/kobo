@@ -162,10 +162,10 @@ fn execImplementStep(store: *store_mod.Store, _: []const u8, repo_path: []const 
         const unlock = ScopedUnlock.enter(hooks.ledger_mutex, store.io);
         defer unlock.exit();
 
-        const hidden_dir = try holdout_io.holdoutRootAbs(store.gpa, store.io, state_dir);
-        defer store.gpa.free(hidden_dir);
+        const hidden = try holdout_io.hiddenReadPaths(store.gpa, store.io, state_dir);
+        defer for (hidden) |p| store.gpa.free(p);
         var impl_hooks = hooks;
-        impl_hooks.sandbox_policy.hidden_read_dir = hidden_dir;
+        impl_hooks.sandbox_policy.hidden_read_paths = &hidden;
 
         var env = try ExecEnv.prepare(store.gpa, store.io, store.runs, repo_path, state_dir, tid, impl_hooks);
         defer env.deinit(store.gpa);
@@ -287,6 +287,8 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
     defer store.gpa.free(run_id);
 
     const HoldoutBundle = struct { repo: runner.RunOutcome, ext: ?holdout_io.ExternalHoldoutRun, rg: ?@import("../engine/acceptance.zig").DiffAuditResult };
+    const holdouts = try store.holdoutsLoad(store.gpa, pid); // read under the ledger lock
+    defer holdouts.deinit(store.gpa);
     const bundle: HoldoutBundle = blk: {
         const unlock = ScopedUnlock.enter(hooks.ledger_mutex, store.io);
         defer unlock.exit();
@@ -298,9 +300,9 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
         const repo_out = try env.runShell(store.gpa, store.io, hooks, holdout_cmd, run_id);
         if (!repo_out.passed) break :blk .{ .repo = repo_out, .ext = null, .rg = null };
 
-        const ext = try holdout_io.runExternalHoldouts(store.gpa, store.io, env.log, state_dir, pid, tid, env.cwd, run_id);
+        const ext = try holdout_io.runExternalHoldouts(store.gpa, store.io, env.log, holdouts, state_dir, pid, tid, env.cwd, run_id);
         const need_rg = ext.passed and (kind == .bug or kind == .incident);
-        const rg = if (need_rg) try holdout_io.verifyRedGreenOnBase(store.gpa, store.io, env.log, state_dir, pid, tid, env.cwd, run_id) else null;
+        const rg = if (need_rg) try holdout_io.verifyRedGreenOnBase(store.gpa, store.io, env.log, holdouts, state_dir, tid, env.cwd, run_id) else null;
         break :blk .{ .repo = repo_out, .ext = ext, .rg = rg };
     };
     var repo_out = bundle.repo;
@@ -395,7 +397,7 @@ pub fn intakeRequirement(store: *store_mod.Store, project_id: []const u8, requir
 
     var locked: u32 = 0;
     for (applied.holdouts.items) |h| {
-        const hp = try holdout_io.writeHoldoutScript(store.gpa, store.io, store.state_dir, project_id, h.ticket_id, h.script_body);
+        const hp = try holdout_io.lockHoldout(store, project_id, h.ticket_id, h.script_body);
         defer store.gpa.free(hp);
         locked += 1;
         try store.ledger.appendEvent("acceptance.holdout_locked", agent_out.winner, project_id, h.ticket_id, hp);
@@ -436,7 +438,7 @@ pub fn resolveIncident(store: *store_mod.Store, incident_id: []const u8, regress
     const pid = (store.ledger.findIncident(incident_id) orelse return error.IncidentNotFound).project_id;
     var spec = try ops_mod.resolveIncident(&store.ledger, incident_id, regression_note);
     defer spec.deinit(store.gpa);
-    const reg_path = try holdout_io.writeHoldoutScript(store.gpa, store.io, store.state_dir, pid, spec.scenario_name, spec.script_body);
+    const reg_path = try holdout_io.lockHoldout(store, pid, spec.scenario_name, spec.script_body);
     defer store.gpa.free(reg_path);
     try store.ledger.appendEvent("acceptance.regression_locked", "sre-agent", pid, incident_id, reg_path);
     try store.save();

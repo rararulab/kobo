@@ -4,7 +4,7 @@ const db_mod = @import("db.zig");
 const schema = @import("store_schema.zig");
 
 /// One-shot copy of a whole store (`kobo db copy-to <postgres-url>`): entity rows with their
-/// versions, counters, events in order, and intake jobs. Leases are transient and skipped. The
+/// versions, counters, events in order, intake jobs and holdouts. Leases are transient and skipped. The
 /// destination must be empty, so a rerun cannot duplicate events. One destination transaction.
 pub fn copyAll(src: *db_mod.Db, dst: *db_mod.Db) !u64 {
     if (try dst.scalarInt("SELECT count(*) FROM meta", .{}) > 0) return error.DestinationNotEmpty;
@@ -20,6 +20,11 @@ pub fn copyAll(src: *db_mod.Db, dst: *db_mod.Db) !u64 {
         \\SELECT project_id, requirement, actor, status, result, created_at, updated_at FROM intake_jobs ORDER BY id
     ,
         \\INSERT INTO intake_jobs(project_id, requirement, actor, status, result, created_at, updated_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+    );
+    rows += try copyRows(src, dst, struct { project_id: []const u8, name: []const u8, script: []const u8, created_at: i64 },
+        \\SELECT project_id, name, script, created_at FROM holdouts ORDER BY project_id, name
+    ,
+        \\INSERT INTO holdouts(project_id, name, script, created_at) VALUES(?1, ?2, ?3, ?4)
     );
     try dst.commit();
     return rows;
@@ -50,11 +55,15 @@ test "copyAll moves a store into an empty one and refuses a second time" {
     defer a.deinit();
     _ = try a.ledger.registerProject(.{ .id = "P", .name = "P", .repo_path = "." });
     try a.save();
+    try a.holdoutPut("P", "suite.sh", "echo ok\n");
     var b = try store_mod.Store.init(gpa, io, dir ++ "/b");
     defer b.deinit();
     const rows = try copyAll(&a.db, &b.db);
     try std.testing.expect(rows > 2);
     try b.reload();
     try std.testing.expectEqual(@as(usize, 1), b.ledger.projects.items.len);
+    const hs = try b.holdoutsLoad(gpa, "P");
+    defer hs.deinit(gpa);
+    try std.testing.expectEqualStrings("echo ok\n", hs.find("suite.sh").?.script);
     try std.testing.expectError(error.DestinationNotEmpty, copyAll(&a.db, &b.db));
 }

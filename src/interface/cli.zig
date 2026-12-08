@@ -10,7 +10,6 @@ const store_mod = @import("../runtime/store.zig");
 const store_copy = @import("../runtime/store_copy.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
 const sandbox_mod = @import("../runtime/sandbox.zig");
-const holdout_io = @import("../runtime/holdout_io.zig");
 const github_io = @import("../runtime/github_io.zig");
 const remote_mod = @import("../runtime/remote.zig");
 const telemetry_mod = @import("../runtime/telemetry.zig");
@@ -23,6 +22,7 @@ const http_server = @import("http_server.zig");
 const mcp = @import("mcp.zig");
 const args_mod = @import("args.zig");
 const cli_project = @import("cli_project.zig");
+const cli_holdout = @import("cli_holdout.zig");
 const venture_io = @import("../runtime/venture_io.zig");
 
 pub const Context = struct {
@@ -56,7 +56,7 @@ const command_table = std.StaticStringMap(CommandFn).initComptime(.{
     .{ "daemon", cmdDaemon },
     .{ "research", cmdResearch },
     .{ "ops", cmdOps },
-    .{ "holdout", cmdHoldout },
+    .{ "holdout", cli_holdout.cmdHoldout },
     .{ "audit", cmdAudit },
     .{ "ci", cmdCi },
     .{ "issue", cmdIssue },
@@ -317,25 +317,6 @@ fn cmdOps(ctx: *Context, argv: args_mod.ArgView) !void {
     try ctx.out.print("Incident {s} dedup={s} rolled_back={s} ticket={s} occurrences={d}\n", .{ res.incident_id, if (res.deduplicated) "true" else "false", if (res.rolled_back) "true" else "false", res.ticket_id, res.occurrences });
 }
 
-fn cmdHoldout(ctx: *Context, argv: args_mod.ArgView) !void {
-    if (argv.items.len >= 2 and std.mem.eql(u8, argv.items[0], "list")) {
-        var list = try holdout_io.listProjectHoldouts(ctx.gpa, ctx.io, ctx.state_dir, argv.items[1]);
-        defer {
-            for (list.items) |s| ctx.gpa.free(s);
-            list.deinit(ctx.gpa);
-        }
-        try ctx.out.print("External isolated holdouts for {s} ({d}):\n", .{ argv.items[1], list.items.len });
-        for (list.items) |name| try ctx.out.print("  - {s}\n", .{name});
-        return;
-    }
-    if (argv.items.len >= 4 and std.mem.eql(u8, argv.items[0], "add")) {
-        const path = try holdout_io.writeHoldoutScript(ctx.gpa, ctx.io, ctx.state_dir, argv.items[1], argv.items[2], argv.items[3]);
-        defer ctx.gpa.free(path);
-        return ctx.out.print("Locked external holdout scenario at {s}\n", .{path});
-    }
-    try ctx.out.writeAll("Usage: kobo holdout list <project_id> | kobo holdout add <project_id> <name> <script_cmd>\n");
-}
-
 fn cmdAudit(ctx: *Context, _: args_mod.ArgView) !void {
     var rep = try lifecycle.runNightlyAudit(ctx.store);
     defer rep.deinit(ctx.gpa);
@@ -484,7 +465,8 @@ fn cmdDb(ctx: *Context, argv: args_mod.ArgView) !void {
         const rows = try store_copy.copyAll(&ctx.store.db, &dst.db);
         return ctx.out.print("Copied {d} rows; set KOBO_DATABASE_URL to use the new database\n", .{rows});
     }
-    return ctx.out.writeAll("Usage: kobo db stats | backup <dest.db> | copy-to <postgres-url>\n");
+    if (std.mem.eql(u8, sub, "import-holdouts")) return cli_holdout.importHoldouts(ctx);
+    return ctx.out.writeAll("Usage: kobo db stats | backup <dest.db> | copy-to <postgres-url> | import-holdouts\n");
 }
 
 fn cmdGateway(ctx: *Context, argv: args_mod.ArgView) !void {
@@ -555,7 +537,7 @@ fn printUsage(out: *Io.Writer) !void {
         \\  spawn <id> <name> <dir> [--stack zig|rust|go|typescript]
         \\  project register <id> <name> <repo> [...]
         \\  ask <pid> "<req>" [--run] | ticket create ... | tick | run
-        \\  db stats | backup <dest.db>
+        \\  db stats | backup <dest.db> | copy-to <url> | import-holdouts
         \\  loop [--once] [--ci-sync] [--issue-sync] [--audit] [--self-upgrade]
         \\  issue sync [--label kobo:auto] | pr publish <tid> [--no-merge]
         \\  remote status|bootstrap|exec <host> [...]

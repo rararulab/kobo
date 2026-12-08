@@ -15,11 +15,11 @@ pub fn cmdSpawn(ctx: *cli.Context, argv: args_mod.ArgView) !void {
     const flags = args_mod.ArgView.init(argv.items[3..]);
     const stack = templates.stackFromString(flags.strOr("--stack", "zig")) orelse .zig;
 
-    const cfg = try lifecycle.spawnQualityProject(ctx.gpa, ctx.io, dir, name, stack, ctx.state_dir, pid);
+    const cfg = try lifecycle.spawnQualityProject(ctx.gpa, ctx.io, dir, name, stack, ctx.store, pid);
     _ = try ctx.store.ledger.registerProject(.{ .id = pid, .name = name, .repo_path = dir, .verify_cmd = cfg.verify_cmd, .holdout_cmd = cfg.holdout_cmd });
     try ctx.store.save();
-    try ctx.out.print("Spawned Paved-Road {s} project {s} ({s}) at {s}\n  verify_cmd:  {s}\n  holdout_dir: {s}/holdouts/{s}\n", .{
-        @tagName(stack), pid, name, dir, cfg.verify_cmd, ctx.state_dir, pid,
+    try ctx.out.print("Spawned Paved-Road {s} project {s} ({s}) at {s}\n  verify_cmd:  {s}\n  holdouts:    kobo holdout list {s}\n", .{
+        @tagName(stack), pid, name, dir, cfg.verify_cmd, pid,
     });
 }
 

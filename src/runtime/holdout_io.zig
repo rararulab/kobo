@@ -6,8 +6,13 @@ const model = @import("../core/model.zig");
 const acceptance = @import("../engine/acceptance.zig");
 const runner = @import("runner.zig");
 const RunLog = @import("run_log.zig").RunLog;
+const store_mod = @import("store.zig");
+const store_holdouts = @import("store_holdouts.zig");
+const HoldoutList = store_holdouts.HoldoutList;
 
 /// Imperative I/O Shell for External Isolated Holdouts, Git Tamper Diff Audit, and Red-Green Base Replay.
+/// Scripts live in the store's `holdouts` table; a run writes the ones it needs to a fresh
+/// `<state_dir>/holdout-runs/<run_id>/` and deletes them afterwards.
 /// All policy decisions live in pure Sans-I/O `src/engine/acceptance.zig`.
 pub const ExternalHoldoutRun = struct {
     executed_count: u32,
@@ -22,63 +27,64 @@ pub const ExternalHoldoutRun = struct {
     }
 };
 
-pub fn holdoutRootAbs(gpa: Allocator, io: Io, state_dir: []const u8) ![]u8 {
-    if (std.fs.path.isAbsolute(state_dir)) {
-        return std.fmt.allocPrint(gpa, "{s}/holdouts", .{state_dir});
-    }
+/// Absolute `state_dir`: scripts run with the workspace as cwd, so their paths must be absolute.
+fn stateDirAbs(gpa: Allocator, io: Io, state_dir: []const u8) ![]u8 {
+    if (std.fs.path.isAbsolute(state_dir)) return gpa.dupe(u8, state_dir);
     const cwd_abs = try std.process.currentPathAlloc(io, gpa);
     defer gpa.free(cwd_abs);
-    return std.fmt.allocPrint(gpa, "{s}/{s}/holdouts", .{ cwd_abs, state_dir });
+    return std.fmt.allocPrint(gpa, "{s}/{s}", .{ cwd_abs, state_dir });
 }
 
-pub fn projectHoldoutDir(gpa: Allocator, state_dir: []const u8, project_id: []const u8) ![]u8 {
-    limits.assert(project_id.len > 0);
-    return std.fmt.allocPrint(gpa, "{s}/holdouts/{s}", .{ state_dir, project_id });
+/// Where one run's scripts are written: under the state dir, which no sandbox mounts (docker and
+/// k8s pods see only their ticket workspace), and deleted when the run ends.
+fn runDirAbs(gpa: Allocator, io: Io, state_dir: []const u8, run_id: []const u8) ![]u8 {
+    limits.assert(run_id.len > 0);
+    const abs = try stateDirAbs(gpa, io, state_dir);
+    defer gpa.free(abs);
+    return std.fmt.allocPrint(gpa, "{s}/holdout-runs/{s}", .{ abs, run_id });
 }
 
-pub fn writeHoldoutScript(
-    gpa: Allocator,
-    io: Io,
-    state_dir: []const u8,
-    project_id: []const u8,
-    scenario_name: []const u8,
-    script_body: []const u8,
-) ![]u8 {
+pub const hidden_read_path_count = 4;
+
+/// Host paths a seatbelt implementer (reads allowed by default, unlike docker/k8s which mount only
+/// the workspace) must not read: the SQLite store holding the scripts, its WAL, and the run dirs.
+pub fn hiddenReadPaths(gpa: Allocator, io: Io, state_dir: []const u8) ![hidden_read_path_count][]u8 {
+    const abs = try stateDirAbs(gpa, io, state_dir);
+    defer gpa.free(abs);
+    const suffixes = [hidden_read_path_count][]const u8{ "/kobo.db", "/kobo.db-wal", "/kobo.db-shm", "/holdout-runs" };
+    var out: [hidden_read_path_count][]u8 = undefined;
+    for (suffixes, 0..) |suffix, i| {
+        errdefer for (out[0..i]) |p| gpa.free(p);
+        out[i] = try std.fmt.allocPrint(gpa, "{s}{s}", .{ abs, suffix });
+    }
+    return out;
+}
+
+/// Locks a scenario into the store; returns its stored name (`<sanitized>.sh`), caller frees.
+pub fn lockHoldout(store: *store_mod.Store, project_id: []const u8, scenario_name: []const u8, script_body: []const u8) ![]u8 {
     limits.assert(project_id.len > 0 and scenario_name.len > 0);
-    const dir = try projectHoldoutDir(gpa, state_dir, project_id);
-    defer gpa.free(dir);
-    try Io.Dir.cwd().createDirPath(io, dir);
-
-    const safe_name = try acceptance.sanitizeScenarioName(gpa, scenario_name);
-    defer gpa.free(safe_name);
-    const script_path = try std.fmt.allocPrint(gpa, "{s}/{s}.sh", .{ dir, safe_name });
-    errdefer gpa.free(script_path);
-
-    const content = try acceptance.wrapShellScript(gpa, script_body);
-    defer gpa.free(content);
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = script_path, .data = content });
-    return script_path;
+    const safe_name = try acceptance.sanitizeScenarioName(store.gpa, scenario_name);
+    defer store.gpa.free(safe_name);
+    const name = try std.fmt.allocPrint(store.gpa, "{s}.sh", .{safe_name});
+    errdefer store.gpa.free(name);
+    const content = try acceptance.wrapShellScript(store.gpa, script_body);
+    defer store.gpa.free(content);
+    try store.holdoutPut(project_id, name, content);
+    return name;
 }
 
-pub fn listProjectHoldouts(gpa: Allocator, io: Io, state_dir: []const u8, project_id: []const u8) !std.ArrayList([]u8) {
-    var names: std.ArrayList([]u8) = .empty;
-    errdefer {
-        for (names.items) |n| gpa.free(n);
-        names.deinit(gpa);
-    }
+/// Writes one script into `run_dir`; returns its absolute path. Caller frees (and deletes the file).
+fn materialize(gpa: Allocator, io: Io, run_dir: []const u8, h: store_holdouts.Holdout) ![]u8 {
+    limits.assert(h.name.len > 0 and std.mem.indexOfScalar(u8, h.name, '/') == null);
+    const path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ run_dir, h.name });
+    errdefer gpa.free(path);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = h.script });
+    return path;
+}
 
-    const dir_path = try projectHoldoutDir(gpa, state_dir, project_id);
-    defer gpa.free(dir_path);
-
-    var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return names;
-    defer dir.close(io);
-
-    var it = dir.iterate();
-    while (try it.next(io)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".sh")) continue;
-        try names.append(gpa, try gpa.dupe(u8, entry.name));
-    }
-    return names;
+fn freshDir(io: Io, path: []const u8) !void {
+    Io.Dir.cwd().deleteTree(io, path) catch {};
+    try Io.Dir.cwd().createDirPath(io, path);
 }
 
 pub fn auditWorkspaceDiff(gpa: Allocator, io: Io, workspace_dir: []const u8, kind: model.TicketKind) !acceptance.DiffAuditResult {
@@ -104,35 +110,31 @@ pub fn runExternalHoldouts(
     gpa: Allocator,
     io: Io,
     log: *RunLog,
+    holdouts: HoldoutList,
     state_dir: []const u8,
     project_id: []const u8,
     ticket_id: []const u8,
     workspace_dir: []const u8,
     run_id: []const u8,
 ) !ExternalHoldoutRun {
-    var all_scripts = try listProjectHoldouts(gpa, io, state_dir, project_id);
-    defer {
-        for (all_scripts.items) |s| gpa.free(s);
-        all_scripts.deinit(gpa);
-    }
-
     const ticket_file = try std.fmt.allocPrint(gpa, "{s}.sh", .{ticket_id});
     defer gpa.free(ticket_file);
-    const holdout_dir_abs = try holdoutRootAbs(gpa, io, state_dir);
-    defer gpa.free(holdout_dir_abs);
-    const proj_dir_abs = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ holdout_dir_abs, project_id });
-    defer gpa.free(proj_dir_abs);
+    const run_dir = try runDirAbs(gpa, io, state_dir, run_id);
+    defer gpa.free(run_dir);
+    try freshDir(io, run_dir);
+    defer Io.Dir.cwd().deleteTree(io, run_dir) catch {};
 
     var executed: u32 = 0;
     var last_ref: []u8 = try gpa.dupe(u8, "");
     errdefer gpa.free(last_ref);
 
-    for (all_scripts.items) |fname| {
-        if (!acceptance.shouldRunScenario(fname, ticket_file)) continue;
+    for (holdouts.items) |h| {
+        if (!acceptance.shouldRunScenario(h.name, ticket_file)) continue;
         executed += 1;
 
-        const script_abs = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ proj_dir_abs, fname });
+        const script_abs = try materialize(gpa, io, run_dir, h);
         defer gpa.free(script_abs);
+        defer Io.Dir.cwd().deleteFile(io, script_abs) catch {};
         const sub_run_id = try std.fmt.allocPrint(gpa, "{s}-ext-{d}", .{ run_id, executed });
         defer gpa.free(sub_run_id);
 
@@ -141,13 +143,13 @@ pub fn runExternalHoldouts(
             .{ .key = "FACTORY_PROJECT_ID", .value = project_id },
             .{ .key = "FACTORY_TICKET_ID", .value = ticket_id },
         };
-        var out = try runner.runArgv(gpa, io, &.{ "/bin/sh", script_abs }, workspace_dir, log, sub_run_id, fname, &env);
+        var out = try runner.runArgv(gpa, io, &.{ "/bin/sh", script_abs }, workspace_dir, log, sub_run_id, h.name, &env);
         defer out.deinit(gpa);
 
         gpa.free(last_ref);
         last_ref = try gpa.dupe(u8, out.run_ref);
         if (!out.passed) {
-            const msg = try std.fmt.allocPrint(gpa, "External holdout '{s}' failed (exit={d})", .{ fname, out.exit_code });
+            const msg = try std.fmt.allocPrint(gpa, "External holdout '{s}' failed (exit={d})", .{ h.name, out.exit_code });
             return .{ .executed_count = executed, .passed = false, .summary = msg, .run_ref = last_ref };
         }
     }
@@ -159,18 +161,15 @@ pub fn verifyRedGreenOnBase(
     gpa: Allocator,
     io: Io,
     log: *RunLog,
+    holdouts: HoldoutList,
     state_dir: []const u8,
-    project_id: []const u8,
     ticket_id: []const u8,
     workspace_dir: []const u8,
     run_id: []const u8,
 ) !acceptance.DiffAuditResult {
-    const holdout_root = try holdoutRootAbs(gpa, io, state_dir);
-    defer gpa.free(holdout_root);
-    const ticket_script = try std.fmt.allocPrint(gpa, "{s}/{s}/{s}.sh", .{ holdout_root, project_id, ticket_id });
-    defer gpa.free(ticket_script);
-
-    Io.Dir.cwd().access(io, ticket_script, .{}) catch {
+    const ticket_file = try std.fmt.allocPrint(gpa, "{s}.sh", .{ticket_id});
+    defer gpa.free(ticket_file);
+    const holdout = holdouts.find(ticket_file) orelse {
         return .{ .passed = true, .summary = try gpa.dupe(u8, "No dedicated ticket holdout for Red-Green check") };
     };
 
@@ -204,6 +203,12 @@ pub fn verifyRedGreenOnBase(
 
     const rg_run_id = try std.fmt.allocPrint(gpa, "{s}-base-red", .{run_id});
     defer gpa.free(rg_run_id);
+    const run_dir = try runDirAbs(gpa, io, state_dir, rg_run_id);
+    defer gpa.free(run_dir);
+    try freshDir(io, run_dir);
+    defer Io.Dir.cwd().deleteTree(io, run_dir) catch {};
+    const ticket_script = try materialize(gpa, io, run_dir, holdout);
+    defer gpa.free(ticket_script);
     var base_out = try runner.runArgv(gpa, io, &.{ "/bin/sh", ticket_script }, base_dir, log, rg_run_id, "red-green-base", &.{});
     defer base_out.deinit(gpa);
     return acceptance.evaluateRedGreen(gpa, ticket_id, base_out.passed);
@@ -234,21 +239,50 @@ test "runtime holdout_io detects git tamper and verifies Red-Green falsification
     defer gpa.free(s3.stdout);
     defer gpa.free(s3.stderr);
 
-    var store = try @import("store.zig").Store.init(gpa, io, state_dir);
-    defer store.deinit();
     var tamper = try auditWorkspaceDiff(gpa, io, clone_dir, .feature);
     defer tamper.deinit(gpa);
     try std.testing.expect(!tamper.passed);
 
-    const p_fake = try writeHoldoutScript(gpa, io, state_dir, "P1", "P1-T1", "test -f app.txt");
-    defer gpa.free(p_fake);
-    var rg_fake = try verifyRedGreenOnBase(gpa, io, store.runs, state_dir, "P1", "P1-T1", clone_dir, "rg-1");
+    var store = try store_mod.Store.init(gpa, io, state_dir);
+    defer store.deinit();
+    gpa.free(try lockHoldout(&store, "P1", "P1-T1", "test -f app.txt"));
+    gpa.free(try lockHoldout(&store, "P1", "P1-T2", "grep -q fixed app.txt"));
+    const hs = try store.holdoutsLoad(gpa, "P1");
+    defer hs.deinit(gpa);
+
+    var rg_fake = try verifyRedGreenOnBase(gpa, io, store.runs, hs, state_dir, "P1-T1", clone_dir, "rg-1");
     defer rg_fake.deinit(gpa);
     try std.testing.expect(!rg_fake.passed);
-
-    const p_real = try writeHoldoutScript(gpa, io, state_dir, "P1", "P1-T2", "grep -q fixed app.txt");
-    defer gpa.free(p_real);
-    var rg_real = try verifyRedGreenOnBase(gpa, io, store.runs, state_dir, "P1", "P1-T2", clone_dir, "rg-2");
+    var rg_real = try verifyRedGreenOnBase(gpa, io, store.runs, hs, state_dir, "P1-T2", clone_dir, "rg-2");
     defer rg_real.deinit(gpa);
     try std.testing.expect(rg_real.passed);
+    try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, state_dir ++ "/holdout-runs/rg-2-base-red", .{}));
+}
+
+test "runtime holdout_io runs a ticket's scripts from the store and leaves none on disk" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const base = ".factory/test-holdout-run";
+    const ws = base ++ "/ws";
+    const state_dir = base ++ "/state";
+    Io.Dir.cwd().deleteTree(io, base) catch {};
+    defer Io.Dir.cwd().deleteTree(io, base) catch {};
+    try Io.Dir.cwd().createDirPath(io, ws);
+
+    var store = try store_mod.Store.init(gpa, io, state_dir);
+    defer store.deinit();
+    gpa.free(try lockHoldout(&store, "P1", "suite", "test \"$FACTORY_PROJECT_ID\" = P1 && echo suite >> ran.txt"));
+    gpa.free(try lockHoldout(&store, "P1", "P1-T1", "test \"$FACTORY_TICKET_ID\" = P1-T1 && echo t1 >> ran.txt"));
+    gpa.free(try lockHoldout(&store, "P1", "P1-T9", "exit 1")); // another ticket's: skipped
+    const hs = try store.holdoutsLoad(gpa, "P1");
+    defer hs.deinit(gpa);
+
+    var run = try runExternalHoldouts(gpa, io, store.runs, hs, state_dir, "P1", "P1-T1", ws, "h-1");
+    defer run.deinit(gpa);
+    try std.testing.expect(run.passed);
+    try std.testing.expectEqual(@as(u32, 2), run.executed_count);
+    const ran = try Io.Dir.cwd().readFileAlloc(io, ws ++ "/ran.txt", gpa, .limited(1024));
+    defer gpa.free(ran);
+    try std.testing.expectEqualStrings("t1\nsuite\n", ran);
+    try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, state_dir ++ "/holdout-runs/h-1", .{}));
 }

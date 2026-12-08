@@ -34,6 +34,7 @@ pub const runtime = struct {
     pub const store_queues = @import("runtime/store_queues.zig");
     pub const run_log = @import("runtime/run_log.zig");
     pub const store_copy = @import("runtime/store_copy.zig");
+    pub const store_holdouts = @import("runtime/store_holdouts.zig");
     pub const pg_db = @import("runtime/pg_db.zig");
     pub const runner = @import("runtime/runner.zig");
     pub const worktree = @import("runtime/worktree.zig");
@@ -87,6 +88,7 @@ test {
     _ = runtime.store_queues;
     _ = runtime.run_log;
     _ = runtime.store_copy;
+    _ = runtime.store_holdouts;
     _ = runtime.pg_db;
     _ = @import("runtime/pg_store_test.zig");
     _ = runtime.runner;
@@ -107,6 +109,7 @@ test {
     _ = runtime.platform_ops;
     _ = interface.args;
     _ = interface.cli;
+    _ = @import("interface/cli_holdout.zig");
     _ = interface.http_server;
     _ = interface.mcp;
     _ = @import("sim_test.zig");

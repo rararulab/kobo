@@ -17,8 +17,8 @@ pub fn spawnQualityProject(
     target_dir: []const u8,
     service_name: []const u8,
     stack: templates.Stack,
-    state_dir: ?[]const u8,
-    project_id: ?[]const u8,
+    store: *store_mod.Store,
+    project_id: []const u8,
 ) !templates.QualityPackConfig {
     limits.assert(target_dir.len > 0);
     limits.assert(service_name.len > 0);
@@ -33,12 +33,7 @@ pub fn spawnQualityProject(
         if (std.fs.path.dirname(full)) |parent| try Io.Dir.cwd().createDirPath(io, parent);
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = full, .data = f.content });
     }
-    if (state_dir) |sd| {
-        if (project_id) |pid| {
-            const hp = try holdout_io.writeHoldoutScript(gpa, io, sd, pid, "suite", bp.external_holdout_suite);
-            gpa.free(hp);
-        }
-    }
+    gpa.free(try holdout_io.lockHoldout(store, project_id, "suite", bp.external_holdout_suite));
     return bp.config;
 }
 
@@ -72,7 +67,7 @@ pub fn runSelfBootstrap(store: *store_mod.Store, out: *Io.Writer) !void {
         .gitops_deploy_cmd = "echo '[gitops] reconciled META'",
         .gitops_rollback_cmd = "echo '[gitops] rolled back META'",
     });
-    _ = try spawnQualityProject(store.gpa, store.io, venture_dir, "opc-venture-1", .zig, store.state_dir, "V1");
+    _ = try spawnQualityProject(store.gpa, store.io, venture_dir, "opc-venture-1", .zig, store, "V1");
     _ = try store.ledger.registerProject(.{
         .id = "V1",
         .name = "OPC Child Venture #1",
@@ -153,9 +148,14 @@ test "runtime bootstrap_io materializes Zig Quality Pack and external holdout su
 
     const target_dir = base ++ "/svc";
     const state_dir = base ++ "/state";
-    const cfg = try spawnQualityProject(gpa, io, target_dir, "edge-svc", .zig, state_dir, "P1");
+    var store = try store_mod.Store.init(gpa, io, state_dir);
+    defer store.deinit();
+    const cfg = try spawnQualityProject(gpa, io, target_dir, "edge-svc", .zig, &store, "P1");
     try std.testing.expect(cfg.verify_cmd.len > 0);
     try Io.Dir.cwd().access(io, target_dir ++ "/SPEC.md", .{});
     try Io.Dir.cwd().access(io, target_dir ++ "/src/tools/lint.zig", .{});
-    try Io.Dir.cwd().access(io, state_dir ++ "/holdouts/P1/suite.sh", .{});
+    const hs = try store.holdoutsLoad(gpa, "P1");
+    defer hs.deinit(gpa);
+    try std.testing.expect(hs.find("suite.sh") != null);
+    try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, state_dir ++ "/holdouts", .{}));
 }
