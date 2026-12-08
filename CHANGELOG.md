@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.0](https://github.com/rararulab/kobo/compare/v0.18.0...v0.19.0) (2026-12-08)
+
+
+### Features
+
+* connect agents from the console ([#121](https://github.com/rararulab/kobo/issues/121)) ([9fe07a8](https://github.com/rararulab/kobo/commit/9fe07a8b2cda9f3b0cd5f8945aaed6eab4806a95))
+
 ## [0.18.0](https://github.com/rararulab/kobo/compare/v0.17.0...v0.18.0) (2026-12-08)
 
 
