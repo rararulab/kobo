@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/rararulab/kobo/compare/v0.5.0...v0.6.0) (2026-12-08)
+
+
+### Features
+
+* **console:** URLs for every view, decisions where you are, a real new-request dialog ([#81](https://github.com/rararulab/kobo/issues/81)) ([d0c03f9](https://github.com/rararulab/kobo/commit/d0c03f9ccc5e2011ebffb4ba840a06fafd1cc413))
+
 ## [0.5.0](https://github.com/rararulab/kobo/compare/v0.4.0...v0.5.0) (2026-12-08)
 
 
