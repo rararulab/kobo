@@ -18,7 +18,11 @@ const limits = @import("../core/limits.zig");
 /// - a refusal (`error.HostileGitConfig`) when the config uses `include` / `includeIf` (its
 ///   content could change between the listing and the command) or a filter name `-c` cannot
 ///   carry. Commits also pass `--no-verify`.
-pub const git_env = [_][]const u8{ "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0" };
+/// The tamper audit diffs the workspace against a base sha read from the host repo, so the
+/// commit graph it walks must be the real one: replace refs, an `info/grafts` file and a
+/// commit-graph file (all model-writable) could each give the base a forged ancestry and an
+/// empty diff, so all three are ignored.
+pub const git_env = [_][]const u8{ "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null" };
 
 pub const hardening_flags = [_][]const u8{
     "--no-pager",
@@ -43,6 +47,8 @@ pub const hardening_flags = [_][]const u8{
     // receive-pack (the refresh push) runs this when the repo has alternates; `true` lists none.
     "-c",
     "core.alternateRefsCommand=true",
+    "-c",
+    "core.commitGraph=false",
 };
 
 const filter_vars = [_][]const u8{ "clean", "smudge", "process" };
@@ -107,6 +113,17 @@ pub const config_list_args = [_][]const u8{ "config", "--list", "--name-only", "
 pub const status_args = [_][]const u8{ "status", "--porcelain", "--ignore-submodules=all" };
 pub const add_all_args = [_][]const u8{ "add", "-A" };
 pub const head_args = [_][]const u8{ "rev-parse", "--verify", "HEAD" };
+
+/// A full lowercase hex object id (sha1 or sha256). A base sha handed to git in the workspace is
+/// always one, so it can never parse as an option or a revision expression.
+pub fn isFullSha(s: []const u8) bool {
+    if (s.len != 40 and s.len != 64) return false;
+    for (s) |c| switch (c) {
+        '0'...'9', 'a'...'f' => {},
+        else => return false,
+    };
+    return true;
+}
 
 /// `commit` with the factory identity; `--no-verify` on top of the null hooks path.
 pub fn commitArgs(message: []const u8) [9][]const u8 {
@@ -229,6 +246,14 @@ test "filter names come from the config listing; includes and unusable names are
     try std.testing.expectError(error.HostileGitConfig, filterNames(a, "includeIf.gitdir:/w/.path\x00"));
     try std.testing.expectError(error.HostileGitConfig, filterNames(a, "filter.a=b.clean\x00"));
     try std.testing.expectEqual(@as(usize, 0), (try filterNames(a, "filter.clean\x00")).len);
+}
+
+test "only a full hex object id counts as a base sha" {
+    try std.testing.expect(isFullSha("5b54701d12866c2008aff11f8beda44cdaa98050"));
+    try std.testing.expect(isFullSha("a" ** 64));
+    for ([_][]const u8{ "", "HEAD", "origin/HEAD", "5b54701", "--output=/tmp/x" ++ "0" ** 25, "5B54701D12866C2008AFF11F8BEDA44CDAA98050" }) |bad| {
+        try std.testing.expect(!isFullSha(bad));
+    }
 }
 
 test "porcelain status lines reduce to their last path" {

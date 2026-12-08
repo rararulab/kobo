@@ -68,14 +68,17 @@ pub fn lockHoldout(store: *store_mod.Store, project_id: []const u8, scenario_nam
 }
 
 /// `strict`: the workspace is a sandbox clone (see `git_ws.zig`). Git there runs hardened; a
-/// refused git config fails the audit.
-pub fn auditWorkspaceDiff(gpa: Allocator, io: Io, workspace_dir: []const u8, kind: model.TicketKind, strict: bool) !acceptance.DiffAuditResult {
+/// refused git config fails the audit. `base` comes from the host repo (`git_ws.hostBase`),
+/// never the workspace; null (a host without commits) fails the audit closed.
+pub fn auditWorkspaceDiff(gpa: Allocator, io: Io, workspace_dir: []const u8, base: ?git_ws.Base, kind: model.TicketKind, strict: bool) !acceptance.DiffAuditResult {
     limits.assert(workspace_dir.len > 0);
     if (acceptance.ticketMayModifyProtected(kind)) {
         return .{ .passed = true, .summary = try gpa.dupe(u8, "Maintenance/bootstrap ticket exempt from tamper guard") };
     }
-    const paths = git_ws.changedPathsAlloc(gpa, io, workspace_dir, strict) catch |err| switch (err) {
+    const b = base orelse return .{ .passed = false, .summary = try gpa.dupe(u8, "Host repo has no base commit; tamper guard failed closed") };
+    const paths = git_ws.changedPathsAlloc(gpa, io, workspace_dir, b, strict) catch |err| switch (err) {
         error.HostileGitConfig => return .{ .passed = false, .summary = try gpa.dupe(u8, "Workspace git config refused (include, gitfile or unusable filter); tamper guard failed closed") },
+        error.BaseUnavailable => return .{ .passed = false, .summary = try gpa.dupe(u8, "Workspace history does not reach the host's base commit; tamper guard failed closed") },
         error.NotAGitRepo => return .{ .passed = true, .summary = try gpa.dupe(u8, "Non-git workspace; skipped diff audit") },
         else => |e| return e,
     };
@@ -168,7 +171,7 @@ pub fn verifyRedGreenOnBase(
     sr: ScriptRunner,
     state_dir: []const u8,
     ticket_id: []const u8,
-    workspace_dir: []const u8,
+    base: ?git_ws.Base,
     run_id: []const u8,
 ) !acceptance.DiffAuditResult {
     const ticket_file = try std.fmt.allocPrint(gpa, "{s}.sh", .{ticket_id});
@@ -182,10 +185,9 @@ pub fn verifyRedGreenOnBase(
     Io.Dir.cwd().deleteTree(io, base_dir) catch {};
     defer Io.Dir.cwd().deleteTree(io, base_dir) catch {};
 
-    const prepared = git_ws.cloneAtOriginHead(gpa, io, workspace_dir, base_dir, sr.sandbox != null) catch {
-        return .{ .passed = true, .summary = try gpa.dupe(u8, "Base checkout unavailable; skipped Red-Green check") };
-    };
-    if (!prepared) return .{ .passed = true, .summary = try gpa.dupe(u8, "No origin/HEAD in workspace; skipped Red-Green check") };
+    const b = base orelse return .{ .passed = true, .summary = try gpa.dupe(u8, "Host repo has no base commit; skipped Red-Green check") };
+    const prepared = git_ws.checkoutBase(gpa, io, b, base_dir) catch false;
+    if (!prepared) return .{ .passed = true, .summary = try gpa.dupe(u8, "Base checkout unavailable; skipped Red-Green check") };
 
     const rg_run_id = try std.fmt.allocPrint(gpa, "{s}-base-red", .{run_id});
     defer gpa.free(rg_run_id);
@@ -219,7 +221,9 @@ test "runtime holdout_io detects git tamper and verifies Red-Green falsification
     defer gpa.free(s3.stdout);
     defer gpa.free(s3.stderr);
 
-    var tamper = try auditWorkspaceDiff(gpa, io, clone_dir, .feature, true);
+    const host_base = (try git_ws.hostBase(gpa, io, origin_dir)).?;
+    defer gpa.free(host_base.sha);
+    var tamper = try auditWorkspaceDiff(gpa, io, clone_dir, host_base, .feature, true);
     defer tamper.deinit(gpa);
     try std.testing.expect(!tamper.passed);
 
@@ -230,10 +234,10 @@ test "runtime holdout_io detects git tamper and verifies Red-Green falsification
     const hs = try store.holdoutsLoad(gpa, "P1");
     defer hs.deinit(gpa);
 
-    var rg_fake = try verifyRedGreenOnBase(gpa, io, store.runs, hs, .{}, state_dir, "P1-T1", clone_dir, "rg-1");
+    var rg_fake = try verifyRedGreenOnBase(gpa, io, store.runs, hs, .{}, state_dir, "P1-T1", host_base, "rg-1");
     defer rg_fake.deinit(gpa);
     try std.testing.expect(!rg_fake.passed);
-    var rg_real = try verifyRedGreenOnBase(gpa, io, store.runs, hs, .{}, state_dir, "P1-T2", clone_dir, "rg-2");
+    var rg_real = try verifyRedGreenOnBase(gpa, io, store.runs, hs, .{}, state_dir, "P1-T2", host_base, "rg-2");
     defer rg_real.deinit(gpa);
     try std.testing.expect(rg_real.passed);
     try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, state_dir ++ "/holdout-runs/rg-2-base-red", .{}));
@@ -303,7 +307,9 @@ test "runtime holdout_io runs model-written scripts through the ticket sandbox, 
     try Io.Dir.cwd().access(io, ran_path, .{});
 
     // The base replay runs beside the workspace, inside the sandbox root, and is removed after.
-    var rg = try verifyRedGreenOnBase(gpa, io, store.runs, hs, sr, state_dir, "S-T1", sb.workspace_dir, "rg-s");
+    const host_base = (try git_ws.hostBase(gpa, io, host)).?;
+    defer gpa.free(host_base.sha);
+    var rg = try verifyRedGreenOnBase(gpa, io, store.runs, hs, sr, state_dir, "S-T1", host_base, "rg-s");
     defer rg.deinit(gpa);
     try std.testing.expect(rg.passed);
     const base_dir = try std.fmt.allocPrint(gpa, "{s}/red-green-rg-s", .{sb.root_dir});
