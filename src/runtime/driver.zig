@@ -404,7 +404,7 @@ fn execReleaseStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
 
     const log_tail = if (outcome.stdout.len > 3000) outcome.stdout[outcome.stdout.len - 3000 ..] else outcome.stdout;
     const cents = try budget_io.chargeShell(store.gpa, store.io, &store.state, .from(pid, "release", run_id, outcome));
-    const res = try applyAndSave(store, hooks, tid, .{ .release = .{ .passed = outcome.passed, .exit_code = outcome.exit_code, .failure_summary = log_tail, .cost_cents = cents } });
+    const res = try applyAndSave(store, hooks, tid, .{ .release = .{ .passed = outcome.passed, .exit_code = outcome.exit_code, .failure_summary = log_tail, .cost_cents = cents, .log = outcome.stdout } });
     return res;
 }
 

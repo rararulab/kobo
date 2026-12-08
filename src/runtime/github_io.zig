@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const gh_engine = @import("../engine/github.zig");
 const audit_mod = @import("../engine/audit.zig");
 const feedback_mod = @import("../engine/feedback.zig");
+const delivery = @import("../engine/delivery.zig");
 const limits = @import("../core/limits.zig");
 const store_mod = @import("store.zig");
 
@@ -193,6 +194,7 @@ pub fn publishTicketPr(
         return makeOutcome(store.gpa, true, false, false, false, plan.head_sha, "", "gh pr create/view failed");
     };
     defer store.gpa.free(pr_url);
+    try delivery.recordPr(&store.ledger, ticket, pr_url);
     try store.ledger.appendEvent("github.pr_opened", "github-io", proj.id, ticket.id, pr_url);
 
     var ci_green = true;

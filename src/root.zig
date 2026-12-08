@@ -21,6 +21,7 @@ pub const engine = struct {
     pub const agent_context = @import("engine/agent_context.zig");
     pub const review = @import("engine/review.zig");
     pub const github = @import("engine/github.zig");
+    pub const delivery = @import("engine/delivery.zig");
     pub const ops = @import("engine/ops.zig");
     pub const planner = @import("engine/planner.zig");
     pub const research = @import("engine/research.zig");
@@ -116,6 +117,7 @@ test {
     _ = engine.cost;
     _ = engine.budget;
     _ = engine.spend;
+    _ = engine.delivery;
     _ = runtime.db;
     _ = runtime.store;
     _ = runtime.store_schema;
