@@ -154,12 +154,13 @@ fn applyTicketAction(l: *ledger_mod.Ledger, ticket_id: []const u8, op: Op, req: 
     }
 }
 
-/// Failed or parked tickets go back to implementing with fresh retry counters. A parked ticket's
-/// gate is approved, which is exactly that transition (`Ledger.resolveHumanGate`).
+/// Failed, parked or in-flight tickets go back to implementing with fresh retry counters: for a
+/// ticket past implementing this is "rework" (the founder saw something wrong in its candidate).
+/// A parked ticket's gate is approved, which is exactly that transition (`Ledger.resolveHumanGate`).
 fn retry(l: *ledger_mod.Ledger, ticket_id: []const u8, actor: []const u8, note: []const u8) !void {
     const t = l.findTicket(ticket_id).?;
     switch (t.stage) {
-        .failed => {
+        .failed, .researching, .verifying, .reviewing, .holdout, .releasing => {
             t.stage = .implementing;
             t.verify_retries = 0;
             t.research_rounds = 0;
@@ -278,6 +279,15 @@ test "ticket actions: retry restarts a failed or parked ticket with fresh counte
     _ = try act(gpa, &l, "{\"ticket_id\":\"P-T1\",\"action\":\"retry\"}");
     try std.testing.expectEqual(model.Stage.implementing, t.stage);
     try std.testing.expectEqual(model.GateStatus.approved, l.gates.items[0].status);
+
+    // In flight past implementing: retry is rework, back to implementing with fresh counters.
+    t.stage = .reviewing;
+    t.verify_retries = 1;
+    _ = try act(gpa, &l, "{\"ticket_id\":\"P-T1\",\"action\":\"retry\"}");
+    try std.testing.expectEqual(model.Stage.implementing, t.stage);
+    try std.testing.expectEqual(@as(u32, 0), t.verify_retries);
+    // Already implementing: nothing to retry.
+    try std.testing.expectError(error.InvalidTransition, act(gpa, &l, "{\"ticket_id\":\"P-T1\",\"action\":\"retry\"}"));
 }
 
 test "ticket actions: hold parks behind a gate and resume approves it" {
