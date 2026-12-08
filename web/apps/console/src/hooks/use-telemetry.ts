@@ -26,7 +26,9 @@ export function useTelemetry(selectedNode: string, autoRefresh: boolean) {
     return data.ledger.tickets.some((t) => ACTIVE_STAGES.has(t.stage));
   }, [data]);
 
-  const pollIntervalMs = hasLiveActivity ? 2000 : 5000;
+  // While the event stream is up, the ledger pushes changes and polling is only a fallback.
+  const [streaming, setStreaming] = useState(false);
+  const pollIntervalMs = streaming ? 30000 : hasLiveActivity ? 2000 : 5000;
 
   const refresh = useCallback(
     async (forceAuthCheck = false) => {
@@ -85,8 +87,27 @@ export function useTelemetry(selectedNode: string, autoRefresh: boolean) {
     return () => window.clearInterval(id);
   }, [autoRefresh, auth?.authenticated, pollIntervalMs, refresh]);
 
+  // Refresh as soon as the ledger changes (debounced: a step writes several events at once).
+  useEffect(() => {
+    if (!autoRefresh || !auth?.authenticated || typeof EventSource === "undefined") return;
+    const es = new EventSource("/api/v1/stream");
+    let timer = 0;
+    es.onopen = () => setStreaming(true);
+    es.onerror = () => setStreaming(false);
+    es.onmessage = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void refresh(false), 400);
+    };
+    return () => {
+      window.clearTimeout(timer);
+      es.close();
+      setStreaming(false);
+    };
+  }, [autoRefresh, auth?.authenticated, refresh]);
+
   return {
     client,
+    streaming,
     auth,
     nodes,
     data,

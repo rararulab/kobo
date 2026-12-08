@@ -370,6 +370,23 @@ async function proxyGet(env: Env, pathname: string): Promise<Response> {
   });
 }
 
+/** Live ledger events (Server-Sent Events) from kobo serve, streamed through unbuffered. */
+async function proxyStream(request: Request, env: Env): Promise<Response> {
+  if (!env.KOBO_UPSTREAM_URL) return json({ error: "no upstream configured" }, 503);
+  const headers = new Headers({ accept: "text/event-stream" });
+  if (env.KOBO_UPSTREAM_TOKEN) headers.set("authorization", `Bearer ${env.KOBO_UPSTREAM_TOKEN}`);
+  const lastId = request.headers.get("last-event-id");
+  if (lastId) headers.set("last-event-id", lastId);
+  const res = await fetch(`${env.KOBO_UPSTREAM_URL.replace(/\/$/, "")}/api/v1/stream`, {
+    headers,
+    signal: request.signal,
+  });
+  return new Response(res.body, {
+    status: res.status,
+    headers: { "content-type": "text/event-stream", "cache-control": "no-store" },
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
@@ -411,6 +428,9 @@ export default {
           return await handleTelemetryGet(request, env);
         }
         if (request.method === "GET" && TICKET_DETAIL.test(path)) return await proxyGet(env, path);
+        if (request.method === "GET" && path === "/api/v1/stream") {
+          return await proxyStream(request, env);
+        }
         if (request.method === "POST" && MUTATION_PATHS.has(path)) {
           return await proxyMutation(request, env, path, user.login);
         }

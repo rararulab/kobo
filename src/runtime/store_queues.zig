@@ -138,3 +138,55 @@ pub fn statsAlloc(db: *db_mod.Db, gpa: Allocator) ![]u8 {
     }
     return out.toOwnedSlice(gpa);
 }
+
+pub const SseBatch = struct { text: []u8, last_id: i64 };
+
+/// Events after `after_id` as Server-Sent Event frames (`id: N`, `data: <event JSON>`), oldest
+/// first, at most `limit`. `after_id < 0` (a new subscriber) sends nothing and returns the current
+/// last id, so a stream starts at "now". Caller frees `text`.
+pub fn eventsSseAlloc(db: *db_mod.Db, gpa: Allocator, after_id: i64, limit: u32) !SseBatch {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    if (after_id < 0) {
+        var head = try db.prepare("SELECT coalesce(max(id), 0) FROM events");
+        defer head.deinit();
+        _ = try head.step();
+        return .{ .text = try out.toOwnedSlice(gpa), .last_id = head.columnInt(0) };
+    }
+    var st = try db.prepare("SELECT id, doc FROM events WHERE id > ?1 ORDER BY id LIMIT ?2");
+    defer st.deinit();
+    try st.bindInt(1, after_id);
+    try st.bindInt(2, limit);
+    var last = after_id;
+    var n: u32 = 0;
+    while (try st.step()) : (n += 1) {
+        limits.assert(n < limit);
+        last = st.columnInt(0);
+        const doc = st.columnText(1);
+        limits.assert(std.mem.indexOfScalar(u8, doc, '\n') == null); // one SSE data line
+        try out.print(gpa, "id: {d}\ndata: {s}\n\n", .{ last, doc });
+    }
+    return .{ .text = try out.toOwnedSlice(gpa), .last_id = last };
+}
+
+test "eventsSseAlloc starts a new subscriber at the end and resumes from an event id" {
+    const store_mod = @import("store.zig");
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const dir = ".factory/test-events-sse";
+    std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+    var s = try store_mod.Store.init(gpa, io, dir);
+    defer s.deinit();
+    _ = try s.ledger.registerProject(.{ .id = "P", .name = "P", .repo_path = "." });
+    try s.save();
+    const head = try s.eventsSseAlloc(gpa, -1, 10);
+    defer gpa.free(head.text);
+    try std.testing.expect(head.text.len == 0 and head.last_id == 1);
+    _ = try s.ledger.createTicket("P", "T", "T", .feature, 2, null);
+    try s.save();
+    const next = try s.eventsSseAlloc(gpa, head.last_id, 10);
+    defer gpa.free(next.text);
+    try std.testing.expectEqual(@as(i64, 2), next.last_id);
+    try std.testing.expect(std.mem.startsWith(u8, next.text, "id: 2\ndata: {") and std.mem.endsWith(u8, next.text, "}\n\n"));
+}
