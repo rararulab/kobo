@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.2](https://github.com/rararulab/kobo/compare/v0.19.1...v0.19.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* overview progress, project descriptions and agent metrics ([#125](https://github.com/rararulab/kobo/issues/125)) ([4df7c08](https://github.com/rararulab/kobo/commit/4df7c085ae3b632b9866e1b29b12f522d3d390a2))
+
 ## [0.19.1](https://github.com/rararulab/kobo/compare/v0.19.0...v0.19.1) (2026-12-08)
 
 
