@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/rararulab/kobo/compare/v0.9.0...v0.9.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* sandbox holdouts, refresh retries onto main, trusted issue authors, per-profile agent homes ([#90](https://github.com/rararulab/kobo/issues/90)) ([19a5cbd](https://github.com/rararulab/kobo/commit/19a5cbdd8a3b412f34a6674de8898631b49b4837))
+
 ## [0.9.0](https://github.com/rararulab/kobo/compare/v0.8.0...v0.9.0) (2026-12-08)
 
 
