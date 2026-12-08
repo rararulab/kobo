@@ -1,4 +1,5 @@
 const std = @import("std");
+const limits = @import("limits.zig");
 
 pub const TicketKind = enum {
     feature,
@@ -105,6 +106,8 @@ pub const Project = struct {
     repo_path: []const u8,
     /// GitHub "owner/name" for per-project CI and issue sync; "" = not on GitHub (or Kobo itself).
     repo_slug: []const u8 = "",
+    /// One line on what the project is (`validDescription`); "" = none.
+    description: []const u8 = "",
     cloud_target: []const u8 = "multi-cloud-gitops",
     budget_cents: u64 = 100_000,
     spent_cents: u64 = 0,
@@ -133,6 +136,13 @@ pub const Project = struct {
     blueprint: BlueprintConfig = .{},
     created_at: i64 = 0,
 };
+
+/// One line of UTF-8 within `max_project_description_bytes`; "" (no description) is valid.
+pub fn validDescription(s: []const u8) bool {
+    if (s.len > limits.max_project_description_bytes or !std.unicode.utf8ValidateSlice(s)) return false;
+    for (s) |c| if (std.ascii.isControl(c)) return false;
+    return true;
+}
 
 pub const Ticket = struct {
     id: []const u8,

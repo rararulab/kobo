@@ -47,6 +47,7 @@ const routes = [_]Route{
     .{ .method = .GET, .path = "/api/v1/telemetry", .handler = handleTelemetry },
     .{ .method = .GET, .path = "/api/v1/nodes", .handler = handleNodes },
     .{ .method = .GET, .path = "/api/v1/spend", .handler = handleSpend },
+    .{ .method = .GET, .path = "/api/v1/intake", .handler = handleIntakeList },
     .{ .method = .GET, .path = "/", .handler = handleUiIndex },
     .{ .method = .POST, .path = "/api/v1/intake", .mutating = true, .handler = handleIntake },
     .{ .method = .POST, .path = "/api/v1/tickets", .mutating = true, .handler = handleCreateTicket },
@@ -54,6 +55,7 @@ const routes = [_]Route{
     .{ .method = .POST, .path = "/api/v1/tickets/comment", .mutating = true, .handler = handleComment },
     .{ .method = .POST, .path = "/api/v1/tickets/actions", .mutating = true, .handler = handleTicketAction },
     .{ .method = .POST, .path = "/api/v1/gates/resolve", .mutating = true, .handler = handleGateResolve },
+    .{ .method = .POST, .path = "/api/v1/projects/description", .mutating = true, .handler = handleDescribeProject },
     .{ .method = .POST, .path = "/api/v1/loop/trigger", .mutating = true, .handler = handleLoopTrigger },
     .{ .method = .POST, .path = "/api/v1/agents/credentials", .mutating = true, .handler = handleAgentCredentials },
     .{ .method = .POST, .path = "/api/v1/agents/enabled", .mutating = true, .handler = handleAgentEnabled },
@@ -265,6 +267,19 @@ fn handleIntake(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteRes
     return .{ .status = .accepted, .content_type = "application/json", .body = resp };
 }
 
+/// `?project=<id>`: one project's planner requests (the telemetry blob has the newest 20 of all).
+fn handleIntakeList(s: *store_mod.Store, gpa: Allocator, query: []const u8) !RouteResponse {
+    const key = "project=";
+    if (!std.mem.startsWith(u8, query, key)) return jsonResponse(gpa, .bad_request, "{\"error\":\"project is required\"}\n");
+    const raw = try gpa.dupe(u8, query[key.len..]);
+    defer gpa.free(raw);
+    const body = platform_ops.projectIntakeJsonAlloc(s, gpa, std.Uri.percentDecodeInPlace(raw)) catch |err| switch (err) {
+        error.ProjectNotFound => return jsonResponse(gpa, .not_found, "{\"error\":\"project not found\"}\n"),
+        else => |e| return e,
+    };
+    return .{ .status = .ok, .content_type = "application/json", .body = body };
+}
+
 /// `GET /api/v1/tickets/:id`: the ticket, its newest 200 events (the telemetry blob carries
 /// only the newest 80 events across all tickets).
 fn handleTicketDetail(s: *store_mod.Store, gpa: Allocator, id: []const u8) !RouteResponse {
@@ -283,6 +298,10 @@ fn handleCreateTicket(s: *store_mod.Store, gpa: Allocator, body: []const u8) !Ro
 
 fn handleComment(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
     return applyOp(s, gpa, .comment, body, .ok);
+}
+
+fn handleDescribeProject(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
+    return applyOp(s, gpa, .describe_project, body, .ok);
 }
 
 /// `{ticket_id, action, ...}`: cancel | retry | hold | resume | set_priority | edit | set_budget.
@@ -445,6 +464,21 @@ test "http router serves routes and enforces optional Bearer auth on mutating en
     };
     for (cases) |c| {
         var r = try routeRequest(&s, gpa, .POST, "/api/v1/tickets/actions", c.body);
+        defer r.deinit(gpa);
+        try std.testing.expectEqual(c.status, r.status);
+    }
+
+    var described = try routeRequest(&s, gpa, .POST, "/api/v1/projects/description", "{\"project_id\":\"META\",\"description\":\"The factory\"}");
+    defer described.deinit(gpa);
+    try std.testing.expectEqual(http.Status.ok, described.status);
+    try std.testing.expectEqualStrings("The factory", s.ledger.findProjectConst("META").?.description);
+    const lists = [_]struct { target: []const u8, status: http.Status }{
+        .{ .target = "/api/v1/intake?project=%4DETA", .status = .ok },
+        .{ .target = "/api/v1/intake?project=NOPE", .status = .not_found },
+        .{ .target = "/api/v1/intake", .status = .bad_request },
+    };
+    for (lists) |c| {
+        var r = try routeRequest(&s, gpa, .GET, c.target, "");
         defer r.deinit(gpa);
         try std.testing.expectEqual(c.status, r.status);
     }

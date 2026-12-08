@@ -43,6 +43,8 @@ export interface Project {
   cloud_target: string;
   /** GitHub "owner/name"; empty when the project is not on GitHub. */
   repo_slug?: string;
+  /** One line on what the project is; empty or absent when nobody wrote one. */
+  description?: string;
   /** Toolchain: "zig", "rust", "go", "ts"; empty when unknown. */
   stack?: string;
   /** Comma-separated repo paths the project's agents must read. */
@@ -319,6 +321,8 @@ export interface TelemetrySnapshot {
   leases: TicketLease[];
   /** Newest planner requests ("Ask Planner"), pending until an agent runs them. */
   intake_jobs: IntakeJob[];
+  /** Per-project counts over all planner requests; absent from older nodes. */
+  requirements?: RequirementCounts[];
   /** Set by the worker when the live API is down and this is the node's last pushed snapshot. */
   source?: { mode: "snapshot"; reason: string };
 }
@@ -333,6 +337,15 @@ export interface TicketLease {
   ticket_id: string;
   owner: string;
   expires_at: number;
+}
+
+export interface RequirementCounts {
+  project_id: string;
+  total: number;
+  /** Planned, and every ticket that was not cancelled is live. */
+  done: number;
+  /** Waiting for the planner, or being planned. */
+  planning: number;
 }
 
 export interface IntakeJob {

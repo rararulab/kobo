@@ -72,6 +72,14 @@ export function App() {
     window.setTimeout(() => setToastMsg((cur) => (cur === msg ? "" : cur)), 3200);
   }, []);
 
+  // A request needs a project: with none, the overview shows how to add one.
+  const noProjects = data !== null && data.ledger.projects.length === 0;
+  const openComposer = useCallback(() => {
+    if (!noProjects) return setComposerOpen(true);
+    setView("overview");
+    notify("先添加一个项目，才能提新需求");
+  }, [noProjects, notify, setView]);
+
   const handleTriggerLoop = useCallback(async () => {
     if (loopTriggering) return;
     setLoopTriggering(true);
@@ -113,7 +121,7 @@ export function App() {
         setLayoutMode("list");
       } else if (e.key.toLowerCase() === "c") {
         e.preventDefault();
-        setComposerOpen(true);
+        openComposer();
       } else if (e.key.toLowerCase() === "r") {
         void refresh();
       } else if (e.key.toLowerCase() === "t") {
@@ -127,7 +135,17 @@ export function App() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [refresh, selectedTicketId, toggleTheme, view, setView, navigate, composerOpen, cmdOpen]);
+  }, [
+    refresh,
+    selectedTicketId,
+    toggleTheme,
+    view,
+    setView,
+    navigate,
+    composerOpen,
+    cmdOpen,
+    openComposer,
+  ]);
 
   const tickets = data?.ledger.tickets ?? [];
   const projects = data?.ledger.projects ?? [];
@@ -212,7 +230,7 @@ export function App() {
         authMode={auth?.mode}
         onSelectView={setView}
         onOpenCommand={() => setCmdOpen(true)}
-        onOpenComposer={() => setComposerOpen((v) => !v)}
+        onOpenComposer={openComposer}
         onTriggerLoop={() => void handleTriggerLoop()}
         onRefresh={() => void refresh()}
         onToggleTheme={toggleTheme}
@@ -305,6 +323,8 @@ export function App() {
                     gates={gates}
                     releases={data?.ledger.releases ?? []}
                     intakeJobs={intakeJobs}
+                    requirements={data?.requirements}
+                    inCluster={data?.agent_connect?.in_cluster ?? false}
                     agents={agentCounts}
                     activeRuns={activeRuns.length}
                     nowSec={data?.node.timestamp ?? Math.floor(Date.now() / 1000)}
@@ -312,7 +332,7 @@ export function App() {
                     onOpenInbox={(pid) => navigate({ view: "gates", ticketId: "", project: pid })}
                     onOpenAgents={() => setView("gateway")}
                     onOpenSpend={() => setView("spend")}
-                    onOpenComposer={() => setComposerOpen(true)}
+                    onOpenComposer={openComposer}
                   />
                 ) : view === "pipeline" ? (
                   <>
@@ -352,6 +372,8 @@ export function App() {
                     gates={gates}
                     releases={data?.ledger.releases ?? []}
                     intakeJobs={intakeJobs}
+                    requirements={data?.requirements}
+                    inCluster={data?.agent_connect?.in_cluster ?? false}
                     projectCounts={projectCounts}
                     projectId={selectedTicketId}
                     client={client}
@@ -437,7 +459,7 @@ export function App() {
         onOpenChange={setCmdOpen}
         onSelectView={setView}
         onSelectTicket={openTicket}
-        onOpenComposer={() => setComposerOpen(true)}
+        onOpenComposer={openComposer}
         onTriggerLoop={() => void handleTriggerLoop()}
         onRefresh={() => void refresh()}
         onToggleTheme={toggleTheme}

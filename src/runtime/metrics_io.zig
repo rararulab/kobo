@@ -4,26 +4,19 @@ const limits = @import("../core/limits.zig");
 const metrics = @import("../engine/metrics.zig");
 const spend = @import("../engine/spend.zig");
 const store_mod = @import("store.zig");
+const agent_connect_io = @import("agent_connect_io.zig");
 const gateway_mod = @import("gateway.zig");
 const housekeeping = @import("housekeeping.zig");
 
-/// `GET /metrics`: gathers what the ledger alone does not hold (agent cooldowns from the gateway,
+/// `GET /metrics`: gathers what the ledger alone does not hold (agent availability from the gateway,
 /// the last loop cycle from `kv`, today's spend from `usage`) and renders `engine/metrics.zig`.
 pub fn renderAlloc(s: *store_mod.Store, gpa: Allocator) ![]u8 {
     s.syncClock();
     const now = s.ledger.clock_unix;
     limits.assert(now > 0);
 
-    var available: u32 = 0;
-    var cooling: u32 = 0;
-    {
-        var gw = try gateway_mod.Gateway.init(gpa, s.io, s.state_dir, &s.state);
-        defer gw.deinit();
-        for (gw.profiles.items) |p| {
-            if (!p.enabled) continue;
-            if (p.cooldown_until > now) cooling += 1 else available += 1;
-        }
-    }
+    var gw = try gateway_mod.Gateway.init(gpa, s.io, s.state_dir, &s.state);
+    defer gw.deinit();
 
     var report = spend.Spend.init(gpa, now, 1);
     defer report.deinit();
@@ -34,8 +27,7 @@ pub fn renderAlloc(s: *store_mod.Store, gpa: Allocator) ![]u8 {
 
     return metrics.renderAlloc(gpa, &s.ledger, .{
         .now = now,
-        .agents_available = available,
-        .agents_cooling = cooling,
+        .agents = try agent_connect_io.countAvailability(gpa, &gw, now),
         .last_loop_at = try housekeeping.lastLoopCycleAt(&s.db),
         .spend_today = today,
     });
@@ -55,7 +47,8 @@ test "/metrics gathers agents, the last loop cycle and today's spend from the st
     {
         var gw = try gateway_mod.Gateway.init(gpa, io, dir, &s.state);
         defer gw.deinit();
-        gw.profiles.items[0].cooldown_until = now + 600;
+        gw.findProfile("codex-impl").?.cooldown_until = now + 600;
+        gw.findProfile("claude-impl").?.unavailable_reason = "auth: Not logged in";
         try gw.save();
     }
     try housekeeping.recordLoopCycle(&s.db, now - 30);
@@ -78,10 +71,33 @@ test "/metrics gathers agents, the last loop cycle and today's spend from the st
 
     const body = try renderAlloc(&s, gpa);
     defer gpa.free(body);
-    try std.testing.expect(std.mem.indexOf(u8, body, "factory_agents{state=\"available\"} 5\nfactory_agents{state=\"cooling\"} 1\n") != null);
+    // No saved report yet: both agy profiles (unsupported) and the logged-out claude are out.
+    try std.testing.expect(std.mem.indexOf(u8, body, "factory_agents{state=\"available\"} 2\nfactory_agents{state=\"cooling\"} 1\nfactory_agents{state=\"not_connected\"} 3\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "factory_spend_today_cents{project=\"M\"} 77\n") != null);
     const age_at = std.mem.indexOf(u8, body, "\nfactory_loop_last_cycle_age_seconds ").? + 1;
     const age_line = body[age_at..][0..std.mem.indexOfScalar(u8, body[age_at..], '\n').?];
     const age = try std.fmt.parseInt(i64, age_line["factory_loop_last_cycle_age_seconds ".len..], 10);
     try std.testing.expect(age >= 30 and age < 90);
+
+    // A saved report: the image has no gemini, and codex has no credentials.
+    const none: agent_connect_io.ProfileReport = .{
+        .id = "",
+        .kind = "gemini",
+        .bin = "gemini",
+        .binary = false,
+        .secret_name = "",
+        .secret = .absent,
+        .home = "",
+        .home_login = false,
+        .credentials = .none,
+        .state = .unconnected,
+        .unavailable_reason = "",
+        .cooldown_until = 0,
+    };
+    var profiles = [_]agent_connect_io.ProfileReport{none} ** 3;
+    for (&profiles, [_][]const u8{ "gemini-impl", "gemini-plan", "codex-impl" }) |*p, id| p.id = id;
+    try agent_connect_io.save(gpa, &s.state, .{ .checked_at = now, .in_cluster = true, .profiles = &profiles });
+    const unconnected = try renderAlloc(&s, gpa);
+    defer gpa.free(unconnected);
+    try std.testing.expect(std.mem.indexOf(u8, unconnected, "factory_agents{state=\"available\"} 0\nfactory_agents{state=\"cooling\"} 0\nfactory_agents{state=\"not_connected\"} 6\n") != null);
 }

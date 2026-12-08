@@ -1,5 +1,7 @@
 import { GateCard } from "@/components/gate-card";
+import { NoProjects } from "@/components/no-projects";
 import { Dot, ProjectInitial, STATUS_DOT } from "@/components/overview-view";
+import { ProjectDescription } from "@/components/project-description";
 import {
   ProgressBar,
   RequirementRow,
@@ -10,7 +12,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Section } from "@/components/ui/section";
 import { dailyCapCents, formatEventTime, latestRelease } from "@/lib/console";
-import { projectRequirements, shortDay, ticketProgress, unlinkedTickets } from "@/lib/overview";
+import {
+  mergeIntakeJobs,
+  projectRequirements,
+  requirementCounts,
+  shortDay,
+  ticketProgress,
+  unlinkedTickets,
+} from "@/lib/overview";
 import { cn } from "@/lib/utils";
 import {
   type HumanGate,
@@ -18,11 +27,12 @@ import {
   type KoboClient,
   type Project,
   type ReleaseReceipt,
+  type RequirementCounts,
   type Ticket,
   formatUsd,
 } from "@kobo/sdk";
 import { ArrowLeft, ExternalLink } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 const RELEASE_STATUS_LABEL: Record<string, string> = {
   queued: "排队中",
@@ -37,8 +47,10 @@ interface ProjectsViewProps {
   tickets: Ticket[];
   gates: HumanGate[];
   releases: ReleaseReceipt[];
-  /** Planner requests: the project detail groups tickets under the 需求 they came from. */
+  /** The newest planner requests of all projects; the detail page fetches its project's rest. */
   intakeJobs: IntakeJob[];
+  requirements?: RequirementCounts[];
+  inCluster: boolean;
   /** Per project id: open (not live, cancelled or failed) issues, and all issues. */
   projectCounts: Record<string, { active: number; total: number }>;
   /** Project shown in detail; empty for the list. */
@@ -90,13 +102,14 @@ export function ProjectsView(p: ProjectsViewProps) {
   const project = p.projects.find((x) => x.id === p.projectId);
   if (p.projectId) {
     return project ? (
-      <ProjectDetail {...p} project={project} />
+      <ProjectDetail key={project.id} {...p} project={project} />
     ) : (
       <div className="px-6 py-20 text-center text-label text-muted-foreground">
         没有项目 <span className="font-mono">{p.projectId}</span>。
       </div>
     );
   }
+  if (p.projects.length === 0) return <NoProjects inCluster={p.inCluster} />;
   return (
     <Section label="项目" count={p.projects.length}>
       {p.projects.map((proj) => {
@@ -155,11 +168,39 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** All of the project's requests: fetched when the page opens and whenever their counts change. */
+function useProjectIntake(
+  client: KoboClient,
+  projectId: string,
+  recent: IntakeJob[],
+  counts: RequirementCounts,
+) {
+  const [full, setFull] = useState<IntakeJob[]>([]);
+  const [settled, setSettled] = useState(false);
+  const version = `${counts.total}/${counts.done}/${counts.planning}`;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` is the refetch trigger
+  useEffect(() => {
+    let live = true;
+    client
+      .fetchProjectIntake(projectId)
+      .then((jobs) => live && setFull(jobs))
+      .catch(() => {}) // the newest requests still show, and the section says it is partial
+      .finally(() => live && setSettled(true));
+    return () => {
+      live = false;
+    };
+  }, [client, projectId, version]);
+  return { jobs: mergeIntakeJobs(full, recent), settled };
+}
+
 function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
   const proj = p.project;
   const own = p.tickets.filter((t) => t.project_id === proj.id);
   const progress = ticketProgress(own);
-  const reqs = projectRequirements(p.intakeJobs, own, proj.id);
+  const counts = requirementCounts(p.requirements, p.intakeJobs, own, proj.id);
+  const { jobs, settled } = useProjectIntake(p.client, proj.id, p.intakeJobs, counts);
+  const reqs = projectRequirements(jobs, own, proj.id);
+  const partial = settled && reqs.length < counts.total;
   const others = unlinkedTickets(own, reqs);
   const paper = latestRelease(p.releases, proj.id, true);
   const promoteGates = p.gates.filter(
@@ -184,6 +225,7 @@ function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
           </span>
           {proj.stack ? <Badge>{proj.stack}</Badge> : null}
         </h1>
+        <ProjectDescription project={proj} client={p.client} onSaved={p.onResolved} />
         {proj.repo_slug ? <RepoLink slug={proj.repo_slug} /> : null}
         <div className="mt-3 flex max-w-xl flex-col gap-1.5">
           <ProgressBar progress={progress} />
@@ -194,8 +236,8 @@ function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
       {reqs.length > 0 ? (
         <Section
           label="需求"
-          count={reqs.length}
-          aside={`${reqs.filter((r) => r.state === "done").length} 个已完成`}
+          count={Math.max(reqs.length, counts.total)}
+          aside={`${counts.done} 个已完成${partial ? ` · 只列出最近 ${reqs.length} 个` : ""}`}
         >
           {reqs.map((r) => (
             <RequirementRow

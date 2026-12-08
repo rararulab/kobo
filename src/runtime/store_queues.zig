@@ -1,11 +1,12 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
+const requirements = @import("../engine/requirements.zig");
 const db_mod = @import("db.zig");
 const schema = @import("store_schema.zig");
 
-/// SQL for the two non-ledger tables (`leases`, `intake_jobs`). Only `store.zig` calls these, so
-/// every query against kobo.db lives in the store files.
+/// SQL for the two non-ledger tables (`leases`, `intake_jobs`). Only `store.zig` and
+/// `platform_ops.zig` call these, so every query against kobo.db lives in the store files.
 pub fn leaseAcquire(db: *db_mod.Db, ticket_id: []const u8, owner: []const u8, now: i64, ttl_s: i64) !bool {
     limits.assert(ttl_s > 0);
     return try db.run(
@@ -78,6 +79,31 @@ pub fn intakeRecentJsonAlloc(db: *db_mod.Db, gpa: Allocator) ![]u8 {
         \\  'actor', actor, 'status', status, 'result', result, 'created_at', created_at) ORDER BY id DESC), '[]')::text
         \\FROM (SELECT * FROM intake_jobs ORDER BY id DESC LIMIT 20) j
     ), .{});
+}
+
+/// One project's newest `max_project_intake_jobs` jobs as a JSON array, newest first. Each
+/// `requirement` is cut to `max_intake_title_chars`: the console shows its first line.
+pub fn intakeProjectJsonAlloc(db: *db_mod.Db, gpa: Allocator, project_id: []const u8) ![]u8 {
+    return db.scalarTextAlloc(gpa, db.pick(
+        \\SELECT coalesce(json_group_array(json_object('id', id, 'project_id', project_id, 'requirement', substr(requirement, 1, ?2),
+        \\  'actor', actor, 'status', status, 'result', result, 'created_at', created_at)), '[]')
+        \\FROM (SELECT * FROM intake_jobs WHERE project_id = ?1 ORDER BY id DESC LIMIT ?3)
+    ,
+        \\SELECT coalesce(json_agg(json_build_object('id', id, 'project_id', project_id, 'requirement', substr(requirement, 1, ?2::int),
+        \\  'actor', actor, 'status', status, 'result', result, 'created_at', created_at) ORDER BY id DESC), '[]')::text
+        \\FROM (SELECT * FROM intake_jobs WHERE project_id = ?1 ORDER BY id DESC LIMIT ?3) j
+    ), .{ project_id, limits.max_intake_title_chars, limits.max_project_intake_jobs });
+}
+
+/// Feeds the newest `max_intake_count_rows` jobs to `tally`.
+pub fn intakeTally(db: *db_mod.Db, tally: *requirements.Tally) !void {
+    const Row = struct { project_id: []const u8, status: []const u8, result: []const u8 };
+    var q = try db.query(Row, "SELECT project_id, status, result FROM intake_jobs ORDER BY id DESC LIMIT ?1", .{limits.max_intake_count_rows});
+    defer q.deinit();
+    for (0..limits.max_intake_count_rows) |_| {
+        const row = try q.next() orelse return;
+        tally.add(row.project_id, row.status, row.result);
+    }
 }
 
 /// One entity's newest `limit` events, oldest first, as a JSON array (uses `events_by_entity`).

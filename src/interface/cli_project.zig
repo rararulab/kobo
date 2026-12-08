@@ -26,11 +26,13 @@ pub fn cmdSpawn(ctx: *cli.Context, argv: args_mod.ArgView) !void {
 
 const usage =
     \\Usage: kobo project register <id> <name> <repo_path> [--verify <cmd>] [--holdout <cmd>] [--budget <cents>] [--daily-cap <cents, 0 = none>] [--soft-budget] [--runner <kind>] [--docs <a.md,b.md>] [--stack <zig|rust|go|ts>]
-    \\         [--auto-merge-releases=false] [--promote-after-days <n>] [--auto-approve-plans]
+    \\         [--auto-merge-releases=false] [--promote-after-days <n>] [--auto-approve-plans] [--description <one line>]
     \\       kobo project auto-approve-plans <id> on|off
-    \\       kobo project adopt <owner/repo> [--id <ID>] [--create] [--gitops <owner/repo>]
+    \\       kobo project adopt <owner/repo> [--id <ID>] [--create] [--gitops <owner/repo>] [--description <one line>]
     \\
 ;
+
+const bad_description = std.fmt.comptimePrint("--description must be one line of at most {d} bytes\n", .{limits.max_project_description_bytes});
 
 pub fn cmdProject(ctx: *cli.Context, argv: args_mod.ArgView) !void {
     const sub = if (argv.items.len > 0) argv.items[0] else "";
@@ -46,6 +48,7 @@ pub fn cmdProject(ctx: *cli.Context, argv: args_mod.ArgView) !void {
         .holdout_cmd = flags.strOr("--holdout", "./holdout/verify.sh"),
         .gitops_deploy_cmd = flags.strOr("--deploy", "./tools/pr_release.sh"),
         .cloud_target = flags.strOr("--cloud", "multi-cloud-gitops"),
+        .description = flags.strOr("--description", ""),
         .agent_docs = flags.strOr("--docs", ""),
         .stack = flags.strOr("--stack", ""),
         .budget_cents = flags.intOr(u64, "--budget", 5000),
@@ -54,6 +57,7 @@ pub fn cmdProject(ctx: *cli.Context, argv: args_mod.ArgView) !void {
         .daily_cap_cents = flags.int(u64, "--daily-cap"),
     };
     if (proj.promote_after_days < 1 or proj.promote_after_days > limits.max_promote_days) return ctx.out.writeAll("--promote-after-days must be 1..365\n");
+    if (!model.validDescription(proj.description)) return ctx.out.writeAll(bad_description);
     proj.blueprint.soft_budget = flags.has("--soft-budget");
     proj.blueprint.auto_approve_plans = flags.has("--auto-approve-plans");
     if (flags.str("--runner")) |r| proj.blueprint.implementer_runner = model.runnerKindFromString(r) orelse .agy;
@@ -78,10 +82,13 @@ fn setAutoApprovePlans(ctx: *cli.Context, pid: []const u8, value: []const u8) !v
 
 fn adopt(ctx: *cli.Context, argv: args_mod.ArgView) !void {
     const flags = args_mod.ArgView.init(argv.items[2..]);
+    const description = flags.strOr("--description", "");
+    if (!model.validDescription(description)) return ctx.out.writeAll(bad_description);
     const res = try venture_io.adopt(ctx.store, .{
         .slug = argv.items[1],
         .id = flags.str("--id"),
         .create = flags.has("--create"),
+        .description = description,
         .gitops_slug = flags.strOr("--gitops", "rararulab/kobo-gitops"),
     });
     defer ctx.gpa.free(res.project_id);

@@ -5,7 +5,9 @@ import {
   deriveProjectStatus,
   factorySentence,
   latestOutcome,
+  mergeIntakeJobs,
   projectRequirements,
+  requirementCounts,
   shortDay,
   ticketProgress,
   todaySpentCents,
@@ -21,7 +23,7 @@ const base = (over: Partial<ProjectStatusInput> = {}): ProjectStatusInput => ({
   project: { id: "P", budget_cents: 5000, spent_cents: 100 },
   tickets: [],
   gates: [],
-  intakeJobs: [],
+  planning: 0,
   agents: { enabled: 2, connected: 2, available: 2 },
   nowSec: NOW,
   ...over,
@@ -84,6 +86,28 @@ describe("requirements", () => {
     expect(reqs[2]?.progress.done).toBe(2);
     expect(unlinkedTickets(tickets, reqs).map((t) => t.id)).toEqual(["P-T4", "P-T9"]);
   });
+  test("counts come from the snapshot, or from its newest jobs on an older node", () => {
+    const jobs = [job(1, "done", "P-T1,P-T2"), job(2, "done", "P-T3"), job(3, "pending", "")];
+    const sent = { project_id: "P", total: 40, done: 31, planning: 2 };
+    expect(requirementCounts([sent], jobs, tickets, "P")).toEqual(sent);
+    expect(requirementCounts(undefined, jobs, tickets, "P")).toEqual({
+      project_id: "P",
+      total: 3,
+      done: 1,
+      planning: 1,
+    });
+  });
+  test("the live snapshot's copy of a job wins over the fetched list", () => {
+    const merged = mergeIntakeJobs(
+      [job(2, "running", ""), job(1, "done", "P-T1")],
+      [job(3, "pending", ""), job(2, "done", "P-T3")],
+    );
+    expect(projectRequirements(merged, tickets, "P").map((r) => [r.job.id, r.state])).toEqual([
+      [3, "planning"],
+      [2, "active"],
+      [1, "done"],
+    ]);
+  });
   test("failed plans and fully cancelled plans say so", () => {
     const reqs = projectRequirements(
       [job(1, "failed", "PlannerError"), job(2, "done", "P-T4")],
@@ -98,9 +122,7 @@ describe("project status", () => {
   test("no open work is idle; open work is active", () => {
     expect(deriveProjectStatus(base({ tickets: [tk("a", "live")] })).status).toBe("idle");
     expect(deriveProjectStatus(base({ tickets: [tk("a", "implementing")] })).status).toBe("active");
-    expect(deriveProjectStatus(base({ intakeJobs: [{ status: "pending" }] })).status).toBe(
-      "active",
-    );
+    expect(deriveProjectStatus(base({ planning: 1 })).status).toBe("active");
   });
   test("pending gates and failed tickets block, with reasons", () => {
     const r = deriveProjectStatus(

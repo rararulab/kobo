@@ -1,4 +1,4 @@
-import { Button } from "@/components/ui/button";
+import { NoProjects } from "@/components/no-projects";
 import {
   type AgentAvailability,
   PROJECT_STATUS_LABEL,
@@ -7,7 +7,7 @@ import {
   deriveProjectStatus,
   factorySentence,
   latestOutcome,
-  projectRequirements,
+  requirementCounts,
   ticketProgress,
   todaySpentCents,
 } from "@/lib/overview";
@@ -17,6 +17,7 @@ import {
   type IntakeJob,
   type Project,
   type ReleaseReceipt,
+  type RequirementCounts,
   type Ticket,
   formatUsd,
 } from "@kobo/sdk";
@@ -29,6 +30,9 @@ interface OverviewViewProps {
   gates: HumanGate[];
   releases: ReleaseReceipt[];
   intakeJobs: IntakeJob[];
+  /** Counts over all requests; `intakeJobs` has only the newest. */
+  requirements?: RequirementCounts[];
+  inCluster: boolean;
   agents: AgentAvailability;
   /** Agent runs in flight right now. */
   activeRuns: number;
@@ -102,6 +106,7 @@ interface Row {
   proj: Project;
   tickets: Ticket[];
   status: ProjectStatusResult;
+  reqs: RequirementCounts;
   pending: number;
 }
 
@@ -114,15 +119,17 @@ export function OverviewView(p: OverviewViewProps) {
     .map((proj) => {
       const tickets = p.tickets.filter((t) => t.project_id === proj.id);
       const gates = p.gates.filter((g) => g.project_id === proj.id);
+      const reqs = requirementCounts(p.requirements, p.intakeJobs, tickets, proj.id);
       const status = deriveProjectStatus({
         project: proj,
         tickets,
         gates,
-        intakeJobs: p.intakeJobs.filter((j) => j.project_id === proj.id),
+        planning: reqs.planning,
         agents: p.agents,
         nowSec: p.nowSec,
       });
-      return { proj, tickets, status, pending: gates.filter((g) => g.status === "pending").length };
+      const pending = gates.filter((g) => g.status === "pending").length;
+      return { proj, tickets, status, reqs, pending };
     })
     .sort((a, b) => STATUS_RANK[a.status.status] - STATUS_RANK[b.status.status]);
   const shown = showAll ? rows : rows.slice(0, COLLAPSE_AFTER);
@@ -199,26 +206,19 @@ export function OverviewView(p: OverviewViewProps) {
         <div className="mb-2 flex items-center gap-2 px-1 text-label">
           <span className="font-medium text-muted-foreground">项目</span>
           <span className="tabular-nums text-faint-foreground">{rows.length}</span>
-          <button
-            type="button"
-            onClick={p.onOpenComposer}
-            className="ml-auto inline-flex cursor-pointer items-center gap-1 text-muted-foreground hover:text-foreground"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            新需求
-          </button>
+          {rows.length > 0 ? (
+            <button
+              type="button"
+              onClick={p.onOpenComposer}
+              className="ml-auto inline-flex cursor-pointer items-center gap-1 text-muted-foreground hover:text-foreground"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              新需求
+            </button>
+          ) : null}
         </div>
         {rows.length === 0 ? (
-          <div className="rounded-2xl border border-surface-border bg-surface px-6 py-16 text-center">
-            <p className="mb-1 text-body font-medium text-foreground">还没有项目</p>
-            <p className="mb-4 text-label text-muted-foreground">
-              点“新需求”开始：说清楚想要什么，工厂会拆成小任务一件件做完。
-            </p>
-            <Button onClick={p.onOpenComposer}>
-              <Plus className="h-4 w-4" />
-              新需求
-            </Button>
-          </div>
+          <NoProjects inCluster={p.inCluster} />
         ) : (
           <div className="divide-y divide-border overflow-hidden rounded-2xl border border-surface-border bg-surface">
             {shown.map((r) => (
@@ -242,11 +242,8 @@ export function OverviewView(p: OverviewViewProps) {
 }
 
 /** "3 个需求，2 个已完成" when the work came from planner requests, else plain counts. */
-function progressFact(row: Row, intakeJobs: IntakeJob[]): string {
-  const reqs = projectRequirements(intakeJobs, row.tickets, row.proj.id);
-  if (reqs.length > 0) {
-    return `${reqs.length} 个需求，${reqs.filter((r) => r.state === "done").length} 个已完成`;
-  }
+function progressFact(row: Row): string {
+  if (row.reqs.total > 0) return `${row.reqs.total} 个需求，${row.reqs.done} 个已完成`;
   const pr = ticketProgress(row.tickets);
   if (pr.total === 0) return "还没有任务";
   const parts: [string, number][] = [
@@ -267,7 +264,7 @@ function ProjectRow(p: OverviewViewProps & Row) {
   const progress = ticketProgress(p.tickets);
   const outcome = latestOutcome(proj.id, p.tickets, p.releases);
   // Why it is stuck leads when there is a why; the progress summary then moves to the third line.
-  const progressText = progressFact(p, p.intakeJobs);
+  const progressText = progressFact(p);
   const reasons = status.reasons.join("，");
   const detail = [reasons ? progressText : "", outcome ? `最近：${outcome.text}` : ""]
     .filter(Boolean)
@@ -283,7 +280,14 @@ function ProjectRow(p: OverviewViewProps & Row) {
         <div className="flex min-w-0 flex-1 basis-64 items-center gap-3.5">
           <ProjectInitial name={name} />
           <div className="min-w-0 flex-1">
-            <div className="truncate text-title-sm font-medium text-foreground">{name}</div>
+            <div className="truncate text-title-sm font-medium text-foreground">
+              <span>{name}</span>
+              {proj.description ? (
+                <span className="ml-2 text-label font-normal text-muted-foreground">
+                  {proj.description}
+                </span>
+              ) : null}
+            </div>
             <div className="flex min-w-0 items-center gap-1.5 text-label text-muted-foreground">
               <Dot color={STATUS_DOT[status.status]} />
               <span className="shrink-0">{PROJECT_STATUS_LABEL[status.status]}</span>

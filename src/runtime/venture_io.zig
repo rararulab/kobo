@@ -17,6 +17,8 @@ pub const AdoptOptions = struct {
     slug: []const u8, // owner/name
     id: ?[]const u8 = null,
     create: bool = false,
+    /// One line on what it is; "" keeps the one it has.
+    description: []const u8 = "",
     gitops_slug: []const u8 = default_gitops_slug,
 };
 
@@ -56,6 +58,7 @@ pub fn adopt(store: *store_mod.Store, opts: AdoptOptions) !AdoptResult {
         .name = name,
         .repo_path = dir,
         .repo_slug = opts.slug,
+        .description = opts.description,
         .verify_cmd = bp.config.verify_cmd,
         .holdout_cmd = bp.config.holdout_cmd,
         .gitops_deploy_cmd = release_cmd,

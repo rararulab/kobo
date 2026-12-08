@@ -30,6 +30,10 @@ pub const max_holdouts_per_project: u32 = 4096;
 pub const max_holdout_script_bytes: u32 = 256 * 1024;
 pub const max_budget_cents: u64 = 100_000_000; // $1,000,000 hard sanity ceiling
 pub const max_promote_days: u32 = 365; // paper soak before a live promotion gate
+pub const max_project_description_bytes: u32 = 300; // one line, about 100 Chinese characters
+pub const max_intake_count_rows: u32 = 16_384; // newest planner requests one telemetry snapshot counts
+pub const max_project_intake_jobs: u32 = 2048; // newest planner requests `GET /api/v1/intake` lists
+pub const max_intake_title_chars: u32 = 300; // of each listed request's text
 pub const max_spend_scan_rows: u32 = 200_000; // usage rows one `GET /api/v1/spend` may read
 
 /// Always-on assertion (never stripped in ReleaseSafe / ReleaseFast).

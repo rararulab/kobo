@@ -137,9 +137,19 @@ export function credentialValueError(value: string): string | null {
   return null;
 }
 
+const POD_EXEC = "kubectl -n kobo exec -it deploy/kobo-worker --";
+const STATE_DIR = "/work/repo/.factory";
+
+/** Adopts a GitHub repo as a project; on k8s from Kobo's checkout, where its templates are. */
+export function projectAdoptCommand(inCluster: boolean): string {
+  const adopt = "project adopt owner/repo";
+  if (!inCluster) return `kobo ${adopt}`;
+  return `${POD_EXEC} sh -c 'cd /work/repo && kobo --state-dir ${STATE_DIR} ${adopt}'`;
+}
+
 /** The one command that opens a login shell for a subscription account. */
 export function agentLoginCommand(profileId: string): string {
-  return `kubectl -n kobo exec -it deploy/kobo-worker -- kobo --state-dir /work/repo/.factory agent login ${profileId}`;
+  return `${POD_EXEC} kobo --state-dir ${STATE_DIR} agent login ${profileId}`;
 }
 
 const API_ERRORS: Record<string, string> = {

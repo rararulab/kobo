@@ -47,3 +47,21 @@ describe("@kobo/sdk KoboClient.fetchSpend", () => {
     expect(seen).toBe("/api/v1/spend?days=14");
   });
 });
+
+describe("@kobo/sdk KoboClient projects", () => {
+  test("lists one project's requests and posts its description", async () => {
+    const seen: [string, string][] = [];
+    const client = new KoboClient({
+      fetchImpl: async (url, init) => {
+        seen.push([String(url), String(init?.body ?? "")]);
+        return new Response('{"jobs":[{"id":7}]}', { status: 200 });
+      },
+    });
+    expect((await client.fetchProjectIntake("A B")).map((j) => j.id)).toEqual([7]);
+    await client.describeProject("P", "记账");
+    expect(seen).toEqual([
+      ["/api/v1/intake?project=A%20B", ""],
+      ["/api/v1/projects/description", '{"project_id":"P","description":"记账"}'],
+    ]);
+  });
+});

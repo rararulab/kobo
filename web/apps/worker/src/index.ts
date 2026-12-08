@@ -310,6 +310,7 @@ async function handleTelemetryGet(request: Request, env: Env): Promise<Response>
 }
 
 const MUTATION_PATHS = new Set([
+  "/api/v1/projects/description",
   "/api/v1/intake",
   "/api/v1/tickets",
   "/api/v1/tickets/comment",
@@ -321,6 +322,7 @@ const MUTATION_PATHS = new Set([
 ]);
 
 const ACTOR_PATHS = new Set([
+  "/api/v1/projects/description",
   "/api/v1/tickets/comment",
   "/api/v1/tickets/actions",
   "/api/v1/intake",
@@ -437,7 +439,7 @@ export default {
           return await handleTelemetryGet(request, env);
         }
         if (request.method === "GET" && TICKET_DETAIL.test(path)) return await proxyGet(env, path);
-        if (request.method === "GET" && path === "/api/v1/spend") {
+        if (request.method === "GET" && (path === "/api/v1/spend" || path === "/api/v1/intake")) {
           return await proxyGet(env, `${path}${url.search}`);
         }
         if (request.method === "GET" && path === "/api/v1/stream") {

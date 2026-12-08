@@ -19,6 +19,7 @@ pub const CreateTicketReq = struct {
 };
 pub const ResolveGateReq = struct { gate_id: []const u8, approve: bool, note: []const u8 = "Resolved via platform", extra_budget_cents: u64 = 0 };
 pub const CommentReq = struct { ticket_id: []const u8, body: []const u8, actor: []const u8 = "platform" };
+pub const DescribeProjectReq = struct { project_id: []const u8, description: []const u8, actor: []const u8 = "platform" };
 pub const IntakeReq = struct { project_id: []const u8, requirement: []const u8, actor: []const u8 = "" };
 
 /// `POST /api/v1/tickets/actions` body. Each action reads only its own optional fields.
@@ -37,6 +38,7 @@ pub const Op = enum {
     create_ticket,
     resolve_gate,
     comment,
+    describe_project,
     // Founder steering of one ticket (`ticket_actions`).
     cancel_ticket,
     retry_ticket,
@@ -92,6 +94,16 @@ pub fn apply(gpa: Allocator, l: *ledger_mod.Ledger, op: Op, body: []const u8) ![
             if (std.mem.trim(u8, p.value.body, " \t\r\n").len == 0) return error.InvalidRequest;
             try feedback.applyPlatformComment(l, p.value.ticket_id, p.value.actor, p.value.body);
             return l.findTicket(p.value.ticket_id).?.id;
+        },
+        .describe_project => {
+            var p = try std.json.parseFromSlice(DescribeProjectReq, gpa, body, parse_opts);
+            defer p.deinit();
+            const proj = l.findProject(p.value.project_id) orelse return error.ProjectNotFound;
+            const text = std.mem.trim(u8, p.value.description, " \t\r\n");
+            if (!model.validDescription(text)) return error.InvalidRequest;
+            proj.description = try l.dupeStr(text);
+            try l.appendEvent("project.updated", p.value.actor, proj.id, proj.id, try l.fmtStr("description: {s}", .{text}));
+            return proj.id;
         },
         .cancel_ticket, .retry_ticket, .hold_ticket, .resume_ticket, .set_priority, .edit_ticket, .set_budget => {
             var p = try std.json.parseFromSlice(TicketActionReq, gpa, body, parse_opts);
@@ -150,7 +162,7 @@ fn applyTicketAction(l: *ledger_mod.Ledger, ticket_id: []const u8, op: Op, req: 
             t.budget_cents = b;
             try l.appendEvent("ticket.budget_changed", actor, t.project_id, ticket_id, msg);
         },
-        .create_ticket, .resolve_gate, .comment => unreachable,
+        .create_ticket, .resolve_gate, .comment, .describe_project => unreachable,
     }
 }
 
@@ -224,6 +236,31 @@ test "commands create, comment, and reject invalid input without I/O" {
     try std.testing.expectError(error.InvalidRequest, parseIntake(gpa, &l, "{\"project_id\":\"NOPE\",\"requirement\":\"x\"}"));
     var ok = try parseIntake(gpa, &l, "{\"project_id\":\"P\",\"requirement\":\"x\"}");
     ok.deinit();
+}
+
+test "describe_project sets, clears and validates the description; registering again keeps it" {
+    const gpa = std.testing.allocator;
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "P", .name = "P", .repo_path = ".", .description = "from the CLI" });
+    const p = l.findProject("P").?;
+    try std.testing.expectEqualStrings("from the CLI", p.description);
+    _ = try apply(gpa, &l, .describe_project, "{\"project_id\":\"P\",\"description\":\" 记账小工具 \",\"actor\":\"boss\"}");
+    try std.testing.expectEqualStrings("记账小工具", p.description);
+    _ = try l.registerProject(.{ .id = "P", .name = "P", .repo_path = "." }); // what a re-adopt does
+    try std.testing.expectEqualStrings("记账小工具", p.description);
+
+    try std.testing.expectError(error.InvalidRequest, apply(gpa, &l, .describe_project, "{\"project_id\":\"P\",\"description\":\"a\\nb\"}"));
+    const long = "{\"project_id\":\"P\",\"description\":\"" ++ "x" ** (limits.max_project_description_bytes + 1) ++ "\"}";
+    try std.testing.expectError(error.InvalidRequest, apply(gpa, &l, .describe_project, long));
+    try std.testing.expectError(error.ProjectNotFound, apply(gpa, &l, .describe_project, "{\"project_id\":\"NOPE\",\"description\":\"x\"}"));
+    _ = try apply(gpa, &l, .describe_project, "{\"project_id\":\"P\",\"description\":\"\"}");
+    try std.testing.expectEqualStrings("", p.description);
+
+    // A row stored before the field existed.
+    const old = try std.json.parseFromSlice(model.Project, gpa, "{\"id\":\"O\",\"name\":\"O\",\"repo_path\":\".\"}", .{});
+    defer old.deinit();
+    try std.testing.expectEqualStrings("", old.value.description);
 }
 
 fn testLedger(gpa: Allocator) !ledger_mod.Ledger {

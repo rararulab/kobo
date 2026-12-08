@@ -10,6 +10,7 @@ pub const engine = struct {
     pub const acceptance = @import("engine/acceptance.zig");
     pub const agent_health = @import("engine/agent_health.zig");
     pub const agent_connect = @import("engine/agent_connect.zig");
+    pub const requirements = @import("engine/requirements.zig");
     pub const agent_credentials = @import("engine/agent_credentials.zig");
     pub const audit = @import("engine/audit.zig");
     pub const blueprint = @import("engine/blueprint.zig");
@@ -103,6 +104,7 @@ test {
     _ = engine.lease_policy;
     _ = engine.agent_health;
     _ = engine.agent_connect;
+    _ = engine.requirements;
     _ = engine.agent_credentials;
     _ = engine.feedback;
     _ = engine.row_merge;
