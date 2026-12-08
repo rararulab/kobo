@@ -103,6 +103,39 @@ pub fn loadJsonAlloc(gpa: Allocator, state: *state_db.StateDb) ![]u8 {
     return try state.getAlloc(gpa, kv_key) orelse try gpa.dupe(u8, "null");
 }
 
+/// Enabled profiles per availability, from their recorded health and the last saved report.
+pub fn countAvailability(gpa: Allocator, gw: *const gateway_mod.Gateway, now: i64) !std.EnumArray(agent_connect.Availability, u32) {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const raw = try loadJsonAlloc(arena.allocator(), gw.state);
+    const report = try std.json.parseFromSliceLeaky(?Report, arena.allocator(), raw, .{ .ignore_unknown_fields = true });
+    const saved: []const ProfileReport = if (report) |r| r.profiles else &.{};
+
+    var counts: std.EnumArray(agent_connect.Availability, u32) = .initFill(0);
+    for (gw.profiles.items) |*p| {
+        if (!p.enabled) continue;
+        const entry: ?agent_connect.Saved = for (saved) |s| {
+            if (std.mem.eql(u8, s.id, p.id)) break .{ .binary = s.binary, .state = s.state, .has_set_keys = s.set_keys.len > 0 };
+        } else null;
+        const kind = std.meta.stringToEnum(agent_connect.Kind, @tagName(p.kind)).?;
+        counts.getPtr(agent_connect.availability(kind, entry, .{
+            .reason = p.unavailable_reason,
+            .cli_reason = cliReason(gw.profiles.items, p),
+            .cooling = p.cooldown_until > now,
+        })).* += 1;
+    }
+    return counts;
+}
+
+/// The last recorded reason among enabled profiles running the same CLI as `prof`.
+fn cliReason(profiles: []const agent_cli.AgentProfile, prof: *const agent_cli.AgentProfile) []const u8 {
+    var reason: []const u8 = "";
+    for (profiles) |p| {
+        if (p.enabled and p.unavailable_reason.len > 0 and p.kind == prof.kind and std.mem.eql(u8, p.bin, prof.bin)) reason = p.unavailable_reason;
+    }
+    return reason;
+}
+
 /// kv `agent_credentials:<profile id>`: the key names the API wrote to the profile's secret
 /// (`agent_credentials.Record`). Kobo may write those secrets but not read them, so status counts
 /// a recorded key as present while the secret itself is unreadable.

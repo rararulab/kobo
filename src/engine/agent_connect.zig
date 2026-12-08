@@ -114,6 +114,74 @@ fn credentialsOf(kind: Kind, secret: SecretState, shared: SecretState, home_logi
     return .none;
 }
 
+/// Whether an enabled profile can take work, as `/metrics` counts it. Same rules as the console
+/// (`selectAgentCounts` in `web/packages/sdk/src/agent-credentials.ts`), except that a running
+/// cooldown with no recorded reason (a failed task) also counts as cooling.
+pub const Availability = enum { available, cooling, not_connected };
+
+/// What the last saved status report says about a profile.
+pub const Saved = struct { binary: bool, state: State, has_set_keys: bool };
+
+pub const Health = struct {
+    /// The profile's `unavailable_reason`: "<auth|quota|missing|misconfigured>: <detail>".
+    reason: []const u8,
+    /// The reason of another enabled profile on the same CLI, for one that has not failed itself.
+    cli_reason: []const u8 = "",
+    cooling: bool,
+};
+
+/// `saved` is null before the first report.
+pub fn availability(kind: Kind, saved: ?Saved, h: Health) Availability {
+    if (kind == .agy) return .not_connected; // not on npm, so never in the image
+    if (saved) |s| {
+        if (s.state == .unconnected) return .not_connected;
+        if (s.state == .unknown and !s.has_set_keys and isAuthReason(liveReason(saved, h.reason))) return .not_connected;
+    }
+    const reason = liveReason(saved, if (h.reason.len > 0) h.reason else h.cli_reason);
+    if (std.mem.startsWith(u8, reason, "auth:") or std.mem.startsWith(u8, reason, "missing:")) return .not_connected;
+    return if (reason.len > 0 or h.cooling) .cooling else .available;
+}
+
+/// A "missing" reason is stale once the report says the image has the binary.
+fn liveReason(saved: ?Saved, reason: []const u8) []const u8 {
+    const has_binary = if (saved) |s| s.binary else false;
+    return if (has_binary and std.mem.startsWith(u8, reason, "missing")) "" else reason;
+}
+
+/// Mirrors `isAuthReason` in `web/packages/sdk/src/agent-connect.ts`.
+fn isAuthReason(reason: []const u8) bool {
+    if (std.mem.startsWith(u8, reason, "auth")) return true;
+    for ([_][]const u8{ "unauthorized", "unauthorised", "not logged in" }) |m| {
+        if (std.ascii.indexOfIgnoreCase(reason, m) != null) return true;
+    }
+    var words = std.mem.tokenizeAny(u8, reason, " \t\r\n:;,.()[]{}\"'/=-");
+    while (words.next()) |w| if (std.mem.eql(u8, w, "401")) return true;
+    return false;
+}
+
+test "agent connect: availability follows the saved report and known auth failures" {
+    const unknown: Saved = .{ .binary = true, .state = .unknown, .has_set_keys = false };
+    const connected: Saved = .{ .binary = true, .state = .connected, .has_set_keys = true };
+    const cases = [_]struct { kind: Kind = .claude, saved: ?Saved = null, h: Health, want: Availability }{
+        .{ .h = .{ .reason = "", .cooling = false }, .want = .available },
+        .{ .h = .{ .reason = "", .cooling = true }, .want = .cooling },
+        .{ .h = .{ .reason = "auth: Not logged in", .cooling = false }, .want = .not_connected },
+        .{ .h = .{ .reason = "missing: agent binary not found", .cooling = false }, .want = .not_connected },
+        .{ .kind = .agy, .h = .{ .reason = "", .cooling = false }, .want = .not_connected },
+        // Production: no RBAC to read secrets, and the CLI said it is not logged in.
+        .{ .saved = unknown, .h = .{ .reason = "auth: Not logged in", .cooling = true }, .want = .not_connected },
+        .{ .saved = unknown, .h = .{ .reason = "quota: API Error: 401 x", .cooling = true }, .want = .not_connected },
+        .{ .saved = unknown, .h = .{ .reason = "quota: id 14012", .cooling = true }, .want = .cooling },
+        .{ .saved = unknown, .h = .{ .reason = "", .cli_reason = "auth: Not logged in", .cooling = false }, .want = .not_connected },
+        .{ .saved = unknown, .h = .{ .reason = "", .cooling = false }, .want = .available },
+        .{ .saved = .{ .binary = false, .state = .unconnected, .has_set_keys = false }, .h = .{ .reason = "", .cooling = false }, .want = .not_connected },
+        .{ .saved = connected, .h = .{ .reason = "missing: agent binary not found", .cooling = false }, .want = .available },
+        .{ .saved = connected, .h = .{ .reason = "quota: Resets in 2h", .cooling = true }, .want = .cooling },
+        .{ .saved = connected, .h = .{ .reason = "auth: token revoked", .cooling = false }, .want = .not_connected },
+    };
+    for (cases) |c| try std.testing.expectEqual(c.want, availability(c.kind, c.saved, c.h));
+}
+
 test "agent connect: login files follow account dirs inside the home only" {
     var buf: [max_login_rel_len]u8 = undefined;
     try std.testing.expectEqualStrings(".claude/.credentials.json", loginFileRel(&buf, .claude, "", "/home/kobo").?);

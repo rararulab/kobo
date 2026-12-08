@@ -1,19 +1,19 @@
 //! `GET /metrics`: Prometheus text exposition (format 0.0.4) of the ledger plus the few numbers the
-//! runtime gathers (agent cooldowns, the last loop cycle, today's spend). 100% Sans-I/O.
+//! runtime gathers (agent availability, the last loop cycle, today's spend). 100% Sans-I/O.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const Ledger = @import("../core/ledger.zig").Ledger;
+const agent_connect = @import("agent_connect.zig");
 
 pub const ProjectCents = struct { project_id: []const u8, cents: u64 };
 
 pub const Inputs = struct {
     now: i64,
-    /// Enabled agent profiles out of / in a cooldown.
-    agents_available: u32 = 0,
-    agents_cooling: u32 = 0,
+    /// Enabled agent profiles per state.
+    agents: std.EnumArray(agent_connect.Availability, u32) = .initFill(0),
     /// When the last `kobo loop` cycle finished; 0 = never (rendered as +Inf seconds ago).
     last_loop_at: i64 = 0,
     /// Spend since UTC midnight per project, from the usage table.
@@ -32,7 +32,7 @@ pub fn renderAlloc(gpa: Allocator, l: *const Ledger, in: Inputs) ![]u8 {
     try renderGates(gpa, &out, l);
 
     try out.appendSlice(gpa, "# TYPE factory_agents gauge\n");
-    try out.print(gpa, "factory_agents{{state=\"available\"}} {d}\nfactory_agents{{state=\"cooling\"}} {d}\n", .{ in.agents_available, in.agents_cooling });
+    for (std.enums.values(agent_connect.Availability)) |st| try out.print(gpa, "factory_agents{{state=\"{s}\"}} {d}\n", .{ @tagName(st), in.agents.get(st) });
     try out.appendSlice(gpa, "# TYPE factory_loop_last_cycle_age_seconds gauge\n");
     if (in.last_loop_at > 0) {
         try out.print(gpa, "factory_loop_last_cycle_age_seconds {d}\n", .{@max(in.now - in.last_loop_at, 0)});
@@ -102,10 +102,14 @@ fn centsFor(rows: []const ProjectCents, project_id: []const u8) u64 {
     return 0;
 }
 
+/// Usage rows without a project: `kobo gateway dispatch` by hand, and rows written before usage
+/// recorded the project. Their spend is real. The parentheses keep it apart from project ids.
+const unattributed = "(unattributed)";
+
 fn printProject(gpa: Allocator, out: *std.ArrayList(u8), project_id: []const u8, cents: u64) !void {
     try out.appendSlice(gpa, "factory_spend_today_cents{project=\"");
     // Label values escape backslash, quote and newline.
-    for (project_id) |c| switch (c) {
+    for (if (project_id.len > 0) project_id else unattributed) |c| switch (c) {
         '\\' => try out.appendSlice(gpa, "\\\\"),
         '"' => try out.appendSlice(gpa, "\\\""),
         '\n' => try out.appendSlice(gpa, "\\n"),
@@ -132,10 +136,9 @@ test "metrics render stages, ages, stuck tickets, gates, agents, loop age and sp
 
     const body = try renderAlloc(gpa, &l, .{
         .now = t0 + 7 * 3600,
-        .agents_available = 3,
-        .agents_cooling = 1,
+        .agents = .init(.{ .available = 3, .cooling = 1, .not_connected = 2 }),
         .last_loop_at = t0 + 7 * 3600 - 42,
-        .spend_today = &.{ .{ .project_id = "P", .cents = 120 }, .{ .project_id = "gone\"x", .cents = 5 } },
+        .spend_today = &.{ .{ .project_id = "P", .cents = 120 }, .{ .project_id = "gone\"x", .cents = 5 }, .{ .project_id = "", .cents = 9 } },
     });
     defer gpa.free(body);
     const want = [_][]const u8{
@@ -151,10 +154,12 @@ test "metrics render stages, ages, stuck tickets, gates, agents, loop age and sp
         "factory_gates_pending_by_category{category=\"billing_budget\"} 0\n",
         "factory_agents{state=\"available\"} 3\n",
         "factory_agents{state=\"cooling\"} 1\n",
+        "factory_agents{state=\"not_connected\"} 2\n",
         "factory_loop_last_cycle_age_seconds 42\n",
         "factory_spend_today_cents{project=\"P\"} 120\n",
         "factory_spend_today_cents{project=\"Q\"} 0\n",
         "factory_spend_today_cents{project=\"gone\\\"x\"} 5\n",
+        "factory_spend_today_cents{project=\"(unattributed)\"} 9\n",
     };
     for (want) |w| {
         if (std.mem.indexOf(u8, body, w) == null) {
