@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.0](https://github.com/rararulab/kobo/compare/v0.14.1...v0.15.0) (2026-12-08)
+
+
+### Features
+
+* **delivery:** trace a ticket to its pr and release ([#111](https://github.com/rararulab/kobo/issues/111)) ([0929ea5](https://github.com/rararulab/kobo/commit/0929ea5e64d839a6489d2d897630e897153bfd6e))
+
 ## [0.14.1](https://github.com/rararulab/kobo/compare/v0.14.0...v0.14.1) (2026-12-08)
 
 
