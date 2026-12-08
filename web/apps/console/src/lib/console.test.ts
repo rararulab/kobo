@@ -39,9 +39,10 @@ describe("console routes", () => {
       "#/projects/TRADER",
     );
   });
-  test("unknown or empty hashes land on issues", () => {
-    expect(parseRoute("").view).toBe("pipeline");
-    expect(parseRoute("#/nope").view).toBe("pipeline");
+  test("unknown or empty hashes land on the projects overview", () => {
+    expect(parseRoute("").view).toBe("overview");
+    expect(parseRoute("#/nope").view).toBe("overview");
+    expect(parseRoute("#/issues").view).toBe("pipeline");
   });
 });
 

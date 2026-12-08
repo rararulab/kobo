@@ -124,7 +124,18 @@ const MOCK_TELEMETRY = {
     incidents: [],
     research: [],
     knowledge: [],
-    releases: [],
+    releases: [
+      {
+        release_id: "REL-1",
+        project_id: "META",
+        ticket_id: "META-T1",
+        candidate_sha: "097a18f1111111",
+        active_sha: "097a18f1111111",
+        status: "released",
+        note: "",
+        created_at: nowSec - 86400,
+      },
+    ],
   },
   gateway: {
     version: 1,
@@ -247,6 +258,27 @@ const MOCK_TELEMETRY = {
     },
   ],
   receipts: [],
+  leases: [],
+  intake_jobs: [
+    {
+      id: 2,
+      project_id: "META",
+      requirement: "自动化生产部署：推送后自动上线，失败自动回滚\n细节见 GH#8",
+      actor: "founder",
+      status: "done",
+      result: "META-T3,META-T5",
+      created_at: nowSec - 7200,
+    },
+    {
+      id: 1,
+      project_id: "META",
+      requirement: "修好 CI 里不稳定的等待",
+      actor: "founder",
+      status: "done",
+      result: "META-T1",
+      created_at: nowSec - 172800,
+    },
+  ],
 };
 
 const MIME = {
@@ -322,7 +354,13 @@ async function main() {
     });
 
     await page.goto(baseUrl, { waitUntil: "networkidle" });
-    await page.getByText("META-T3").first().waitFor({ timeout: 10000 });
+    // The landing page is the projects overview: live strip, one row per project.
+    await page.getByText("实时 · 工厂正在做什么").waitFor({ timeout: 10000 });
+    await page.getByText("Kobo Factory", { exact: true }).first().waitFor({ timeout: 5000 });
+    await page.getByText("2 个需求，1 个已完成").waitFor({ timeout: 5000 });
+    await page.getByText("可用智能体", { exact: true }).waitFor({ timeout: 5000 });
+    await page.getByRole("button", { name: /待你处理 1/ }).waitFor({ timeout: 5000 });
+    await page.getByText(/上线了/).first().waitFor({ timeout: 5000 });
 
     const assertCleanDom = async (label) => {
       const text = await page.locator("body").innerText();
@@ -338,6 +376,18 @@ async function main() {
       }
     };
 
+    await assertCleanDom("overview-light");
+    await page.screenshot({ path: path.join(outDir, "overview-light.png") });
+
+    // A project row opens its detail: requirements, each with its tickets by stage.
+    await page.getByText("Kobo Factory", { exact: true }).first().click();
+    await page.getByText("自动化生产部署：推送后自动上线，失败自动回滚").first().waitFor({ timeout: 5000 });
+    await assertCleanDom("project-detail-light");
+    await page.screenshot({ path: path.join(outDir, "project-detail-light.png"), fullPage: true });
+
+    // The ticket list is the secondary 工单 tab.
+    await page.getByRole("button", { name: "工单", exact: true }).first().click();
+    await page.getByText("META-T3").first().waitFor({ timeout: 5000 });
     await assertCleanDom("board-dark");
     await page.screenshot({ path: path.join(outDir, "board-dark.png") });
 
@@ -352,6 +402,13 @@ async function main() {
     await page.getByRole("button", { name: "切换主题" }).click();
     await assertCleanDom("board-light");
     await page.screenshot({ path: path.join(outDir, "board-light.png") });
+    await page.getByRole("button", { name: "总览", exact: true }).first().click();
+    await page.getByText("实时 · 工厂正在做什么").waitFor({ timeout: 5000 });
+    await assertCleanDom("overview-dark");
+    await page.screenshot({ path: path.join(outDir, "overview-dark.png") });
+    await page.getByRole("button", { name: "项目", exact: true }).first().click();
+    await page.getByText("每日 不限").first().waitFor({ timeout: 5000 });
+    await page.screenshot({ path: path.join(outDir, "projects-dark.png") });
     await page.getByRole("button", { name: "切换主题" }).click();
 
     // Check Agents & Runtimes view
@@ -370,6 +427,11 @@ async function main() {
     const mobilePage = await mobileCtx.newPage();
     mobilePage.on("pageerror", (err) => errors.push(`mobile pageerror: ${err.message}`));
     await mobilePage.goto(baseUrl, { waitUntil: "networkidle" });
+    await mobilePage.getByText("2 个需求，1 个已完成").waitFor({ timeout: 10000 });
+    const mobileOverflow = await mobilePage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (mobileOverflow > 2) throw new Error(`[mobile-overview] Horizontal overflow (${mobileOverflow}px)`);
+    await mobilePage.screenshot({ path: path.join(outDir, "mobile-overview-light.png"), fullPage: true });
+    await mobilePage.goto(`${baseUrl}/#/issues`, { waitUntil: "networkidle" });
     await mobilePage.getByText("META-T3").first().waitFor({ timeout: 10000 });
     await mobilePage.screenshot({ path: path.join(outDir, "mobile-board-dark.png") });
     await mobileCtx.close();

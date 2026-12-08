@@ -1,24 +1,28 @@
 import { GateCard } from "@/components/gate-card";
-import { StageIcon } from "@/components/status-glyphs";
+import { Dot, ProjectInitial, STATUS_DOT } from "@/components/overview-view";
+import {
+  ProgressBar,
+  RequirementRow,
+  StageCounts,
+  TicketsByStage,
+} from "@/components/project-progress";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Section } from "@/components/ui/section";
 import { dailyCapCents, formatEventTime, latestRelease } from "@/lib/console";
+import { projectRequirements, shortDay, ticketProgress, unlinkedTickets } from "@/lib/overview";
 import { cn } from "@/lib/utils";
 import {
   type HumanGate,
+  type IntakeJob,
   type KoboClient,
   type Project,
   type ReleaseReceipt,
-  STAGE_LABELS,
   type Ticket,
   formatUsd,
-  shortSha,
 } from "@kobo/sdk";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import type { ReactNode } from "react";
-
-const RECENT_TICKETS = 10;
 
 const RELEASE_STATUS_LABEL: Record<string, string> = {
   queued: "排队中",
@@ -33,6 +37,8 @@ interface ProjectsViewProps {
   tickets: Ticket[];
   gates: HumanGate[];
   releases: ReleaseReceipt[];
+  /** Planner requests: the project detail groups tickets under the 需求 they came from. */
+  intakeJobs: IntakeJob[];
   /** Per project id: open (not live, cancelled or failed) issues, and all issues. */
   projectCounts: Record<string, { active: number; total: number }>;
   /** Project shown in detail; empty for the list. */
@@ -58,7 +64,7 @@ function RepoLink({ slug }: { slug?: string }) {
   );
 }
 
-function BudgetBar({ spent, budget }: { spent: number; budget: number }) {
+export function BudgetBar({ spent, budget }: { spent: number; budget: number }) {
   const pct = budget > 0 ? Math.min(100, (spent / budget) * 100) : 0;
   return (
     <div className="flex items-center gap-2">
@@ -96,42 +102,44 @@ export function ProjectsView(p: ProjectsViewProps) {
       {p.projects.map((proj) => {
         const counts = p.projectCounts[proj.id] ?? { active: 0, total: 0 };
         const release = latestRelease(p.releases, proj.id, false);
+        const name = proj.name || proj.id;
         return (
-          <div key={proj.id} className="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3.5">
-            <div className="flex min-w-0 flex-1 basis-56 flex-col gap-0.5">
-              <button
-                type="button"
-                onClick={() => p.onOpenProject(proj.id)}
-                className="flex cursor-pointer items-center gap-2 text-left text-body font-medium text-foreground hover:underline"
-              >
-                {proj.name || proj.id}
-                <span className="font-mono text-caption font-normal text-faint-foreground">
-                  {proj.id}
-                </span>
-                {proj.stack ? <Badge>{proj.stack}</Badge> : null}
-              </button>
-              <RepoLink slug={proj.repo_slug} />
+          <button
+            key={proj.id}
+            type="button"
+            onClick={() => p.onOpenProject(proj.id)}
+            className="flex w-full cursor-pointer flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-surface-hover sm:px-5"
+          >
+            <div className="flex min-w-0 flex-1 basis-64 items-center gap-3.5">
+              <ProjectInitial name={name} />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-title-sm font-medium text-foreground">{name}</div>
+                <div className="flex min-w-0 items-center gap-1.5 text-label text-muted-foreground">
+                  <Dot color={counts.active > 0 ? STATUS_DOT.active : STATUS_DOT.idle} />
+                  <span className="shrink-0">
+                    {counts.active > 0 ? `在做 ${counts.active} 个任务` : "空闲"}
+                  </span>
+                  {proj.repo_slug ? (
+                    <span className="truncate text-faint-foreground">· {proj.repo_slug}</span>
+                  ) : null}
+                </div>
+              </div>
             </div>
             <BudgetBar spent={proj.spent_cents} budget={proj.budget_cents} />
-            <span className="w-20 text-caption tabular-nums text-muted-foreground">
-              {capLabel(proj)}
+            <span className="shrink-0 rounded-full bg-[var(--seg-track)] px-2.5 py-1 text-caption tabular-nums text-muted-foreground">
+              每日 {capLabel(proj)}
             </span>
-            <span className="w-28 text-caption tabular-nums text-muted-foreground">
-              进行中 {counts.active}
-              <span className="text-faint-foreground"> / 共 {counts.total}</span>
-            </span>
-            <span className="w-40 truncate text-caption text-muted-foreground">
+            <span className="w-32 truncate text-caption text-muted-foreground">
               {release ? (
                 <>
-                  <span className="font-mono">{shortSha(release.candidate_sha)}</span>{" "}
+                  {release.created_at ? `${shortDay(release.created_at)} ` : ""}
                   {RELEASE_STATUS_LABEL[release.status] ?? release.status}
-                  {release.created_at ? ` · ${formatEventTime(release.created_at)}` : ""}
                 </>
               ) : (
                 <span className="text-faint-foreground">还没有发布</span>
               )}
             </span>
-          </div>
+          </button>
         );
       })}
     </Section>
@@ -149,10 +157,10 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
   const proj = p.project;
-  const recent = p.tickets
-    .filter((t) => t.project_id === proj.id)
-    .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))
-    .slice(0, RECENT_TICKETS);
+  const own = p.tickets.filter((t) => t.project_id === proj.id);
+  const progress = ticketProgress(own);
+  const reqs = projectRequirements(p.intakeJobs, own, proj.id);
+  const others = unlinkedTickets(own, reqs);
   const paper = latestRelease(p.releases, proj.id, true);
   const promoteGates = p.gates.filter(
     (g) => g.project_id === proj.id && g.category === "promote_live" && g.status === "pending",
@@ -176,8 +184,41 @@ function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
           </span>
           {proj.stack ? <Badge>{proj.stack}</Badge> : null}
         </h1>
-        <RepoLink slug={proj.repo_slug} />
+        {proj.repo_slug ? <RepoLink slug={proj.repo_slug} /> : null}
+        <div className="mt-3 flex max-w-xl flex-col gap-1.5">
+          <ProgressBar progress={progress} />
+          <StageCounts progress={progress} />
+        </div>
       </div>
+
+      {reqs.length > 0 ? (
+        <Section
+          label="需求"
+          count={reqs.length}
+          aside={`${reqs.filter((r) => r.state === "done").length} 个已完成`}
+        >
+          {reqs.map((r) => (
+            <RequirementRow
+              key={r.job.id}
+              req={r}
+              onOpenTicket={p.onOpenTicket}
+              defaultOpen={r.state !== "done"}
+            />
+          ))}
+        </Section>
+      ) : null}
+
+      <Section label={reqs.length > 0 ? "其他工单" : "工单"} count={others.length}>
+        {others.length === 0 ? (
+          <div className="px-4 py-8 text-center text-label text-muted-foreground">
+            {own.length === 0 ? "还没有工单。" : "所有工单都归在上面的需求里。"}
+          </div>
+        ) : (
+          <div className="px-2 py-2">
+            <TicketsByStage tickets={others} onOpenTicket={p.onOpenTicket} />
+          </div>
+        )}
+      </Section>
 
       {isVenture ? (
         <Section label="模拟盘 / 实盘">
@@ -217,28 +258,6 @@ function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
           <Row label="自动合并发布">{(proj.auto_merge_releases ?? true) ? "是" : "否"}</Row>
           {isVenture ? <Row label="上线前模拟">{proj.promote_after_days ?? 3} 天</Row> : null}
         </dl>
-      </Section>
-
-      <Section label="最近工单" count={recent.length}>
-        {recent.length === 0 ? (
-          <div className="px-4 py-8 text-center text-label text-muted-foreground">还没有工单。</div>
-        ) : (
-          recent.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => p.onOpenTicket(t.id)}
-              className="flex w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 hover:bg-surface-hover"
-            >
-              <StageIcon stage={t.stage} />
-              <span className="min-w-0 flex-1 truncate text-body text-foreground">{t.title}</span>
-              <span className="hidden shrink-0 text-caption text-muted-foreground sm:inline">
-                {STAGE_LABELS[t.stage]}
-              </span>
-              <span className="shrink-0 font-mono text-caption text-faint-foreground">{t.id}</span>
-            </button>
-          ))
-        )}
       </Section>
     </div>
   );

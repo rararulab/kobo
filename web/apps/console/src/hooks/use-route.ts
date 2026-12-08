@@ -2,7 +2,7 @@ import type { ConsoleView } from "@/components/top-nav";
 import { useCallback, useEffect, useState } from "react";
 
 /** Where the console is, kept in the URL hash so back/forward, reload and shared links work:
- *  `#/issues`, `#/issues/META-T3`, `#/inbox`, `#/agents`, `#/ops`, `#/runs`, `#/spend`,
+ *  `#/overview` (the default), `#/issues`, `#/issues/META-T3`, `#/inbox`, `#/agents`, `#/ops`, `#/runs`, `#/spend`,
  *  `#/projects`, `#/projects/TRADER`, plus `?project=META`. */
 export interface Route {
   view: ConsoleView;
@@ -12,6 +12,7 @@ export interface Route {
 }
 
 const SLUGS: Record<ConsoleView, string> = {
+  overview: "overview",
   pipeline: "issues",
   gates: "inbox",
   projects: "projects",
@@ -29,7 +30,7 @@ export function parseRoute(hash: string): Route {
   const [path = "", query = ""] = hash.replace(/^#\/?/, "").split("?");
   const [slug = "", ticketId = ""] = path.split("/").map(decodeURIComponent);
   const project = new URLSearchParams(query).get("project") ?? "";
-  return { view: VIEWS[slug] ?? "pipeline", ticketId: ticketId, project };
+  return { view: VIEWS[slug] ?? "overview", ticketId: ticketId, project };
 }
 
 export function formatRoute(r: Route): string {

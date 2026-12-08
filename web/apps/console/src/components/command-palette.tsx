@@ -45,6 +45,7 @@ export function CommandPalette({
   }, [open]);
 
   const actions: CommandAction[] = [
+    { id: "v-overview", label: "视图：项目总览", hint: "0", run: () => onSelectView("overview") },
     {
       id: "v-pipeline",
       label: "视图：工单与看板",
