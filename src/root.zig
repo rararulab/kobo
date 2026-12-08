@@ -51,6 +51,7 @@ pub const runtime = struct {
     pub const pg_db = @import("runtime/pg_db.zig");
     pub const runner = @import("runtime/runner.zig");
     pub const worktree = @import("runtime/worktree.zig");
+    pub const intake_io = @import("runtime/intake_io.zig");
     pub const remote = @import("runtime/remote.zig");
     pub const sandbox = @import("runtime/sandbox.zig");
     pub const gateway = @import("runtime/gateway.zig");
@@ -126,6 +127,7 @@ test {
     _ = @import("runtime/pool_test.zig");
     _ = runtime.runner;
     _ = runtime.worktree;
+    _ = runtime.intake_io;
     _ = runtime.remote;
     _ = runtime.sandbox;
     _ = runtime.gateway;

@@ -14,6 +14,7 @@ const github_io = @import("../runtime/github_io.zig");
 const remote_mod = @import("../runtime/remote.zig");
 const telemetry_mod = @import("../runtime/telemetry.zig");
 const driver = @import("../runtime/driver.zig");
+const intake_io = @import("../runtime/intake_io.zig");
 const lifecycle = @import("../runtime/lifecycle.zig");
 const runner = @import("../runtime/runner.zig");
 const platform_ops = @import("../runtime/platform_ops.zig");
@@ -147,7 +148,7 @@ fn cmdAsk(ctx: *Context, argv: args_mod.ArgView) !void {
     const pid = argv.items[0];
     const flags = args_mod.ArgView.init(argv.items[2..]);
 
-    var plan_res = try driver.intakeRequirement(ctx.store, pid, argv.items[1], null);
+    var plan_res = try intake_io.intakeRequirement(ctx.store, pid, argv.items[1], null);
     defer plan_res.deinit(ctx.gpa);
 
     try ctx.out.print("Kobo Planner ({s}) decomposed requirement into {d} ticket(s) ({d} external holdout(s) locked):\nRationale: {s}\n", .{

@@ -6,6 +6,7 @@ const model = @import("../core/model.zig");
 const store_mod = @import("../runtime/store.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
 const driver = @import("../runtime/driver.zig");
+const intake_io = @import("../runtime/intake_io.zig");
 
 const ToolFn = *const fn (s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) anyerror![]u8;
 
@@ -118,7 +119,7 @@ fn toolGatewayStatus(s: *store_mod.Store, gpa: Allocator, _: ?std.json.ObjectMap
 
 fn toolIntake(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
     const a = args orelse return error.InvalidArguments;
-    var res = try driver.intakeRequirement(s, reqStr(a, "project_id") orelse return error.MissingProjectId, reqStr(a, "requirement") orelse return error.MissingRequirement, null);
+    var res = try intake_io.intakeRequirement(s, reqStr(a, "project_id") orelse return error.MissingProjectId, reqStr(a, "requirement") orelse return error.MissingRequirement, null);
     defer res.deinit(gpa);
     var out: Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();

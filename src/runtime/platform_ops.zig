@@ -5,7 +5,7 @@ const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const commands = @import("../engine/commands.zig");
 const store_mod = @import("store.zig");
-const driver = @import("driver.zig");
+const intake_io = @import("intake_io.zig");
 
 /// Persists console/API commands (pure logic in `engine/commands.zig`). The store's versioned,
 /// field-merged saves keep these safe next to a worker mid-step, so no queue is needed. Planner
@@ -48,7 +48,7 @@ pub fn runIntakeJobs(store: *store_mod.Store) !IntakeRunSummary {
     for (0..max_jobs_per_cycle) |_| {
         const j = (try store.intakeClaim(intake_stale_s)) orelse break;
         defer j.deinit(store.gpa);
-        var res = driver.intakeRequirement(store, j.project_id, j.requirement, null) catch |err| {
+        var res = intake_io.intakeRequirement(store, j.project_id, j.requirement, null) catch |err| {
             if (err == error.AllAgentsUnavailable or err == error.NoEnabledProfiles) {
                 // Hand it back; no point trying the rest of the queue this cycle either.
                 try store.intakeFinish(j.id, "pending", "");
