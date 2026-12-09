@@ -119,20 +119,27 @@ pub fn apply(store: *store_mod.Store, exec: Executor, name_buf: *[k8s_sandbox.ma
     const now = gw.nowUnix();
     const rec = try agent_credentials.recordWith(a, try agent_connect_io.loadRecord(a, &store.state, prof.id), req.key, req.action == .set, now);
     try store.state.put(try agent_connect_io.recordKeyAlloc(a, prof.id), try std.json.Stringify.valueAlloc(a, rec, .{}));
-    try agent_connect_io.applyRecord(gpa, &store.state, prof.id, rec);
-    if (req.action == .set) {
-        prof.cooldown_until = 0;
-        prof.unavailable_reason = "";
-        prof.unavailable_strikes = 0;
-        try gateway_health.persist(gpa, a, &store.state, prof, true, now);
-    }
+    try agent_connect_io.applyRecord(gpa, &store.state, prof.id, rec, null);
+    if (req.action == .set) try clearHealth(store, a, &gw, prof);
 
     store.syncClock();
-    const actor = if (req.actor.len > 0 and req.actor.len <= 64) req.actor else "console";
+    const actor = actorName(req.actor);
     const kind_name = if (req.action == .set) "agent.credential_set" else "agent.credential_cleared";
     try store.ledger.appendEvent(kind_name, actor, "", prof.id, req.key);
     try store.save();
     return name;
+}
+
+/// New credentials: the profile's next run tries them now instead of after its cooldown.
+pub fn clearHealth(store: *store_mod.Store, arena: Allocator, gw: *gateway_mod.Gateway, prof: *gateway_mod.AgentProfile) !void {
+    prof.cooldown_until = 0;
+    prof.unavailable_reason = "";
+    prof.unavailable_strikes = 0;
+    try gateway_health.persist(store.gpa, arena, &store.state, prof, true, gw.nowUnix());
+}
+
+pub fn actorName(actor: []const u8) []const u8 {
+    return if (actor.len > 0 and actor.len <= 64) actor else "console";
 }
 
 /// `POST /api/v1/agents/enabled`: turns a profile on or off for routing.
@@ -147,7 +154,7 @@ pub fn setEnabled(store: *store_mod.Store, profile_id: []const u8, enabled: bool
     prof.enabled = enabled;
     try gw.save();
     store.syncClock();
-    const who = if (actor.len > 0 and actor.len <= 64) actor else "console";
+    const who = actorName(actor);
     try store.ledger.appendEvent(if (enabled) "agent.enabled" else "agent.disabled", who, "", prof.id, "");
     try store.save();
 }

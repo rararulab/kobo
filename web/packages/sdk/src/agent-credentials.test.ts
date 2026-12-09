@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import type { AgentConnectProfile, AgentConnectReport } from "./agent-connect";
 import {
   PROVIDER_SETUP,
-  agentLoginCommand,
   agentStatusLine,
   credentialErrorText,
   credentialValueError,
@@ -150,7 +149,6 @@ describe("agent credential helpers", () => {
   });
 
   test("login command and error names", () => {
-    expect(agentLoginCommand("claude-b")).toContain("agent login claude-b");
     expect(credentialErrorText(new Error("Forbidden"))).toContain("权限");
     expect(credentialErrorText(new Error("Weird"))).toBe("保存失败：Weird");
   });

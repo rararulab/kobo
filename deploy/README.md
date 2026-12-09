@@ -125,7 +125,16 @@ mount it, and should find only caches there.
 
 ### 在 k8s 上接入智能体
 
-Agent pods get credentials one of two ways. Neither needs a code change per account, and the
+**Sign in from the console (start here).** 智能体 → 「接入」 → 「用 Claude / ChatGPT 账号登录」. The
+API pod runs the CLI's own login (`claude auth login`, `codex login --device-auth`) with an empty
+home and none of Kobo's environment, and the dialog relays its link and code: ChatGPT takes the
+code on its page, Claude's page shows one to paste back. When the CLI is done, the login file moves
+to `agent-homes/<id>` and any key saved from the console is cleared, since a key would win over it.
+Kobo never reads the file. One sign-in runs at a time, for at most 15 minutes; a failed or cancelled
+one leaves the old login in place. Route: `POST /api/v1/agents/login` (`start`, `status`, `submit`,
+`cancel`). Gemini takes a key.
+
+The rest of this section is what lies underneath. Agent pods get credentials one of two ways. Neither needs a code change per account, and the
 worker never sees them. Profile ids come from `kobo gateway status --json` (kv `gateway`):
 `claude-impl`, `codex-impl`, `gemini-impl`, `gemini-plan`, `agy-impl`, `agy-plan`.
 
@@ -151,7 +160,7 @@ kubectl -n kobo create secret generic kobo-agent-env --from-literal=GEMINI_API_K
 ```
 
 **From the console (no kubectl).** The 智能体 page has one row per provider.
-「接入」 takes one pasted value: an API key, or for Claude also the token from `claude setup-token`
+「改用密钥」 takes one pasted value: an API key, or for Claude also the token from `claude setup-token`
 (told apart by its prefix). It is saved for every profile of that provider, and a key of the other
 sort saved earlier is cleared. 保存 sends it to
 `POST /api/v1/agents/credentials` (`{profile_id, key, value}`, or `action: "clear"`). The API pod

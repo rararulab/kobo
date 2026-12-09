@@ -19,6 +19,7 @@ pub const max_telemetry_runs: u32 = 25;
 pub const max_telemetry_active_runs: u32 = 16;
 pub const max_telemetry_run_output_bytes: u32 = 4096;
 pub const max_run_log_tail_bytes: u32 = 16 * 1024; // per stream, stored in the `runs` table
+pub const max_agent_login_output_bytes: u32 = 64 * 1024; // what an agent CLI prints while signing in
 pub const max_run_steps: u32 = 4000; // readable steps kept per agent run (`run_steps` table)
 pub const max_run_step_bytes: u32 = 16 * 1024; // one step's text, when the agent speaks
 pub const max_run_tool_bytes: u32 = 2 * 1024; // one tool call's argument or output
