@@ -50,8 +50,8 @@ jobs:
           build-args: GIT_SHA=${{ github.sha }}
           push: true
           tags: ghcr.io/rararulab/kobo:${{ github.sha }}-${{ matrix.arch }}
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+          cache-from: type=registry,ref=ghcr.io/rararulab/kobo:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=ghcr.io/rararulab/kobo:buildcache-${{ matrix.arch }},mode=max
       - name: Smoke the image
         run: docker run --rm --entrypoint kobo ghcr.io/rararulab/kobo:${{ github.sha }}-${{ matrix.arch }} version
 

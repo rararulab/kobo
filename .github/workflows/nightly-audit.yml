@@ -12,6 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v5
         with:
+          cache: false # uploads to GitHub's cache stall from rara-linux
           install_args: zig
       - name: Build & Architectural Gate (zig build check)
         run: zig build && zig build check

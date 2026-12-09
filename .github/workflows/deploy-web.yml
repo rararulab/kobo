@@ -23,6 +23,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v5
         with:
+          cache: false # uploads to GitHub's cache stall from rara-linux
           install_args: bun
 
       - name: Check (lint, typecheck, test, build)
