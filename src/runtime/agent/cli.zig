@@ -2,6 +2,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const sandbox_mod = @import("../sandbox.zig");
+const limits = @import("../../core/limits.zig");
 const usage = @import("../../engine/agent/usage.zig");
 
 /// Per-CLI agent protocol: profile shape, argv adapters, and per-ticket session continuity.
@@ -70,6 +71,29 @@ pub fn adapterFor(kind: AgentKind) AgentAdapter {
         .goose => .{ .default_bin = "goose", .appendArgsFn = appendGooseArgs },
         .shell => .{ .default_bin = "/bin/sh", .appendArgsFn = appendShellArgs },
     };
+}
+
+/// The wall-clock limit of one run of `prof`: the runner's ceiling, or agy's shorter `--print-timeout`.
+pub fn timeLimitMinutes(prof: *const AgentProfile) i64 {
+    const ceiling = @divTrunc(limits.max_subprocess_seconds, 60);
+    if (prof.kind != .agy or prof.print_timeout.len < 2) return ceiling;
+    const t = prof.print_timeout;
+    const n = std.fmt.parseInt(i64, t[0 .. t.len - 1], 10) catch return ceiling;
+    const minutes = switch (t[t.len - 1]) {
+        's' => @divTrunc(n, 60),
+        'm' => n,
+        'h' => n * 60,
+        else => return ceiling,
+    };
+    return std.math.clamp(minutes, 1, ceiling);
+}
+
+test "time limit: the runner ceiling, or agy's print timeout when shorter" {
+    try std.testing.expectEqual(@as(i64, 45), timeLimitMinutes(&.{ .id = "c", .kind = .claude }));
+    try std.testing.expectEqual(@as(i64, 10), timeLimitMinutes(&.{ .id = "a", .kind = .agy, .print_timeout = "10m" }));
+    try std.testing.expectEqual(@as(i64, 45), timeLimitMinutes(&.{ .id = "a", .kind = .agy, .print_timeout = "2h" }));
+    try std.testing.expectEqual(@as(i64, 5), timeLimitMinutes(&.{ .id = "a", .kind = .agy, .print_timeout = "300s" }));
+    try std.testing.expectEqual(@as(i64, 45), timeLimitMinutes(&.{ .id = "a", .kind = .agy, .print_timeout = "soon" }));
 }
 
 fn appendAgyArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void {

@@ -22,6 +22,7 @@ pub const engine = struct {
     pub const commands = @import("engine/commands.zig");
     pub const agent_usage = @import("engine/agent/usage.zig");
     pub const agent_context = @import("engine/agent/context.zig");
+    pub const agent_problems = @import("engine/agent/problems.zig");
     pub const review = @import("engine/blueprint/review.zig");
     pub const github = @import("engine/github.zig");
     pub const delivery = @import("engine/github/delivery.zig");
@@ -83,6 +84,7 @@ pub const runtime = struct {
     pub const metrics_io = @import("runtime/ops/metrics_io.zig");
     pub const agent_connect_io = @import("runtime/agent/connect_io.zig");
     pub const agent_credentials_io = @import("runtime/agent/credentials_io.zig");
+    pub const agent_problems_io = @import("runtime/agent/problems_io.zig");
 };
 
 pub const interface = struct {

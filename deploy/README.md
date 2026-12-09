@@ -65,7 +65,9 @@ Incidents and issue tickets land on the venture, and comments and labels go back
 
 The coordinator (the `loop --ci-sync` role) sends a short message, in Chinese, with a console link,
 when a human gate opens, when every implement agent becomes unavailable, when a project's main CI
-goes red, when a ticket fails, and when a ticket stays in one stage for more than 6h. Each condition
+goes red, when a ticket fails, when a ticket stays in one stage for more than 6h, and when an agent
+reports a problem with its task or environment (a `KOBO_PROBLEM:` line in its reply, such as a
+credential that is rejected; the same problem is sent once a week at most). Each condition
 is sent once, and again only if it clears and comes back. What was sent is kept in the database
 (kv `notify`), so a restart doesn't re-send. The first run only records what is already true.
 Delivery is best-effort: a failed POST is retried next cycle and never fails the loop.

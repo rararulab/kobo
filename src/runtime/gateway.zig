@@ -381,7 +381,10 @@ pub const Gateway = struct {
 
         var argv: std.ArrayList([]const u8) = .empty;
         defer argv.deinit(self.gpa);
-        try adapter.appendArgsFn(self.gpa, &argv, prof, bin, prompt);
+        // A shell profile runs the prompt as a script: nothing may be added to it.
+        const full_prompt = if (prof.kind == .shell) try self.gpa.dupe(u8, prompt) else try std.fmt.allocPrint(self.gpa, "{s}\n\nThis run is stopped after {d} minutes; plan to finish and check your work within that.", .{ prompt, agent_cli.timeLimitMinutes(prof) });
+        defer self.gpa.free(full_prompt);
+        try adapter.appendArgsFn(self.gpa, &argv, prof, bin, full_prompt);
         switch (resume_session) {
             .fresh => {},
             .latest => try argv.insertSlice(self.gpa, 1, adapter.resume_flags),
@@ -491,9 +494,11 @@ test "gateway reads claude's billed cost, sums it over failovers, and hands on t
     Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
     defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
     try Io.Dir.cwd().createDirPath(io, tmp_dir);
-    // `claude -p <prompt> ...` with bin=/bin/sh runs <prompt> as a script: first call fails, second passes.
+    // A fake `claude` that needs the time limit in its prompt: the first call fails, the second passes.
     const script = tmp_dir ++ "/fake_claude.sh";
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = script, .data =
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = script, .flags = .{ .permissions = .executable_file }, .data =
+        \\#!/bin/sh
+        \\case "$2" in *"stopped after 45 minutes"*) ;; *) exit 9 ;; esac
         \\if [ -f "$0.ran" ]; then echo '{"type":"result","result":"final text","total_cost_usd":0.25}'; exit 0; fi
         \\touch "$0.ran"; echo '{"type":"result","is_error":true,"result":"tests failed","total_cost_usd":0.101}'; exit 1
     });
@@ -505,13 +510,13 @@ test "gateway reads claude's billed cost, sums it over failovers, and hands on t
     const a = gw.arena.allocator();
     gw.profiles.clearRetainingCapacity();
     try gw.profiles.appendSlice(gpa, &.{
-        .{ .id = try a.dupe(u8, "claude-a"), .kind = .claude, .bin = try a.dupe(u8, "/bin/sh") },
-        .{ .id = try a.dupe(u8, "claude-b"), .kind = .claude, .bin = try a.dupe(u8, "/bin/sh") },
+        .{ .id = try a.dupe(u8, "claude-a"), .kind = .claude, .bin = try a.dupe(u8, script) },
+        .{ .id = try a.dupe(u8, "claude-b"), .kind = .claude, .bin = try a.dupe(u8, script) },
     });
     gw.groups.clearRetainingCapacity();
     try gw.addGroup("implement", &.{ "claude-a", "claude-b" });
 
-    var res = try gw.dispatch(store.runs, "implement", ".", script, "gw-cost-1");
+    var res = try gw.dispatch(store.runs, "implement", ".", "fix it", "gw-cost-1");
     defer res.deinit(gpa);
     try std.testing.expect(res.outcome.passed);
     try std.testing.expectEqualStrings("final text", res.outcome.stdout);
