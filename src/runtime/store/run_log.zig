@@ -39,6 +39,29 @@ pub const RunLog = struct {
         , .{ run_id, command, started_at, self.node }) catch |err| {
             std.log.warn("run_log: start {s}: {s}", .{ run_id, @errorName(err) });
         };
+        _ = self.side.db.run("DELETE FROM run_steps WHERE run_id = ?1", .{run_id}) catch |err| {
+            std.log.warn("run_log: clear steps {s}: {s}", .{ run_id, @errorName(err) });
+        };
+    }
+
+    /// Adds one readable step (a JSON `steps.Step`) to a run. Best-effort.
+    pub fn addStep(self: *RunLog, run_id: []const u8, seq: u32, at: i64, doc: []const u8) void {
+        limits.assert(seq >= 1 and seq <= limits.max_run_steps);
+        self.side.lock();
+        defer self.side.unlock();
+        _ = self.side.db.run("INSERT INTO run_steps(run_id, seq, at, doc) VALUES(?1, ?2, ?3, ?4)", .{ run_id, seq, at, doc }) catch |err| {
+            std.log.warn("run_log: step {s}#{d}: {s}", .{ run_id, seq, @errorName(err) });
+        };
+    }
+
+    /// A run's steps after `after`, oldest first. Rows and strings live in `arena`.
+    pub fn steps(self: *RunLog, arena: Allocator, run_id: []const u8, after: i64, limit: u32) ![]StepRow {
+        limits.assert(limit > 0);
+        self.side.lock();
+        defer self.side.unlock();
+        var q = try self.side.db.query(StepRow, "SELECT seq, at, doc FROM run_steps WHERE run_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3", .{ run_id, after, limit });
+        defer q.deinit();
+        return collect(StepRow, arena, &q, limit);
     }
 
     /// Refreshes a running run's output tails. Best-effort.
@@ -75,6 +98,9 @@ pub const RunLog = struct {
             _ = self.side.db.run("DELETE FROM runs WHERE started_at < ?1", .{run.finished_at - limits.run_log_retention_s}) catch |err| {
                 std.log.warn("run_log: prune: {s}", .{@errorName(err)});
             };
+            _ = self.side.db.run("DELETE FROM run_steps WHERE at < ?1", .{run.finished_at - limits.run_log_retention_s}) catch |err| {
+                std.log.warn("run_log: prune steps: {s}", .{@errorName(err)});
+            };
         }
     }
 
@@ -84,7 +110,7 @@ pub const RunLog = struct {
         self.side.lock();
         defer self.side.unlock();
         var q = try self.side.db.query(FinishedRow,
-            \\SELECT id, command, exit_code, duration_ms, stdout, stderr FROM runs
+            \\SELECT id, command, started_at, exit_code, duration_ms, stdout, stderr FROM runs
             \\WHERE finished_at > 0 ORDER BY started_at DESC, finished_at DESC, id DESC LIMIT ?1
         , .{limit});
         defer q.deinit();
@@ -142,11 +168,14 @@ pub const Finished = struct {
 pub const FinishedRow = struct {
     run_id: []const u8,
     command: []const u8,
+    started_at: i64,
     exit_code: i64,
     duration_ms: i64,
     stdout: []const u8,
     stderr: []const u8,
 };
+
+pub const StepRow = struct { seq: i64, at: i64, doc: []const u8 };
 
 pub const ActiveRow = struct {
     run_id: []const u8,

@@ -18,6 +18,7 @@ const run_log = @import("../store/run_log.zig");
 pub const RunRecord = struct {
     run_id: []const u8,
     command: []const u8,
+    started_at: i64,
     exit_code: i64,
     duration_ms: i64,
     stdout: []const u8,
@@ -130,6 +131,7 @@ fn runsJsonAlloc(log: *run_log.RunLog, gpa: Allocator, now_unix: i64) !RunsJson 
         f.* = .{
             .run_id = r.run_id,
             .command = r.command,
+            .started_at = r.started_at,
             .exit_code = r.exit_code,
             .duration_ms = r.duration_ms,
             .stdout = run_log.utf8Tail(r.stdout, max_out),

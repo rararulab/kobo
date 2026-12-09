@@ -363,6 +363,8 @@ async function proxyMutation(
   });
 }
 
+/** Reads passed on with their query string. */
+const QUERY_READS = new Set(["/api/v1/spend", "/api/v1/intake", "/api/v1/runs/steps"]);
 const TICKET_DETAIL = /^\/api\/v1\/tickets\/[A-Za-z0-9_-]{1,64}$/;
 
 /** Read-only pass-through for per-ticket detail (live from kobo serve, never cached). */
@@ -483,7 +485,7 @@ export default {
           return await handleTelemetryGet(request, env);
         }
         if (request.method === "GET" && TICKET_DETAIL.test(path)) return await proxyGet(env, path);
-        if (request.method === "GET" && (path === "/api/v1/spend" || path === "/api/v1/intake")) {
+        if (request.method === "GET" && QUERY_READS.has(path)) {
           return await proxyGet(env, `${path}${url.search}`);
         }
         if (request.method === "GET" && path === "/api/v1/stream") {

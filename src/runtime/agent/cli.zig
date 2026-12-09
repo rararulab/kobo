@@ -2,6 +2,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const sandbox_mod = @import("../sandbox.zig");
+const usage = @import("../../engine/agent/usage.zig");
 
 /// Per-CLI agent protocol: profile shape, argv adapters, and per-ticket session continuity.
 pub const AgentKind = enum {
@@ -51,7 +52,10 @@ pub const AgentAdapter = struct {
     /// Inserted right after the binary to continue the newest session in the cwd. Each ticket has
     /// its own sandbox workspace, so "newest in cwd" is that ticket's previous implement session.
     resume_flags: []const []const u8 = &.{},
-    /// stdout is a JSON envelope with the final text and the billed cost (`agent_usage`).
+    /// `--resume <id>` continues one exact session; the envelope names it.
+    resume_by_id: bool = false,
+    /// stdout ends up as a JSON envelope with the final text and the billed cost (`agent_usage`);
+    /// the runner has already turned the stream before it into steps (`engine/agent/steps.zig`).
     cost_envelope: bool = false,
     appendArgsFn: *const fn (gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void,
 };
@@ -62,7 +66,7 @@ pub fn adapterFor(kind: AgentKind) AgentAdapter {
         .gemini => .{ .default_bin = "gemini", .resume_flags = &.{ "--resume", "latest" }, .appendArgsFn = appendGeminiArgs },
         .codex => .{ .default_bin = "codex", .account_env_key = "CODEX_HOME", .appendArgsFn = appendCodexArgs },
         // ponytail: codex `exec resume` may not take --sandbox and agy's --continue scope is unclear; both start fresh.
-        .claude => .{ .default_bin = "claude", .account_env_key = "CLAUDE_CONFIG_DIR", .resume_flags = &.{"-c"}, .cost_envelope = true, .appendArgsFn = appendClaudeArgs },
+        .claude => .{ .default_bin = "claude", .account_env_key = "CLAUDE_CONFIG_DIR", .resume_by_id = true, .cost_envelope = true, .appendArgsFn = appendClaudeArgs },
         .goose => .{ .default_bin = "goose", .appendArgsFn = appendGooseArgs },
         .shell => .{ .default_bin = "/bin/sh", .appendArgsFn = appendShellArgs },
     };
@@ -94,7 +98,7 @@ fn appendCodexArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *cons
 }
 
 fn appendClaudeArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void {
-    try argv.appendSlice(gpa, &.{ bin, "-p", prompt, "--output-format", "json" });
+    try argv.appendSlice(gpa, &.{ bin, "-p", prompt, "--output-format", "stream-json", "--verbose" });
     if (prof.model.len > 0) try argv.appendSlice(gpa, &.{ "--model", prof.model });
 }
 
@@ -107,28 +111,46 @@ fn appendShellArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *cons
     try argv.appendSlice(gpa, &.{ "/bin/sh", "-c", cmd });
 }
 
-/// Resume only an implement session by the same profile that last ran in this ticket's sandbox.
-/// A review (or another agent) in between resets it, so reviewers stay independent.
-pub fn canResume(gpa: Allocator, io: Io, sb_handle: ?*const sandbox_mod.SandboxHandle, group: []const u8, prof: *const AgentProfile) !bool {
-    const h = sb_handle orelse return false;
-    if (adapterFor(prof.kind).resume_flags.len == 0) return false;
-    if (!std.mem.eql(u8, group, "implement")) return false;
-    const path = try std.fmt.allocPrint(gpa, "{s}/session.last", .{h.root_dir});
-    defer gpa.free(path);
+/// Which conversation the next run continues.
+pub const Resume = union(enum) { fresh, latest, id: usage.SessionId };
+
+/// Resume only an implement session by the same profile that last implemented in this ticket's
+/// sandbox. A session known by its id is found again whatever ran in between; "latest" is not, so
+/// a review (or another agent) resets it. Reviewers never resume, so they stay independent.
+pub fn sessionToResume(gpa: Allocator, io: Io, sb_handle: ?*const sandbox_mod.SandboxHandle, group: []const u8, prof: *const AgentProfile) !Resume {
+    const h = sb_handle orelse return .fresh;
+    const adapter = adapterFor(prof.kind);
+    if (!std.mem.eql(u8, group, "implement")) return .fresh;
     var buf: [256]u8 = undefined;
-    const got = Io.Dir.cwd().readFile(io, path, &buf) catch return false;
+    const last = try readLast(gpa, io, h, &buf);
     const want = try std.fmt.allocPrint(gpa, "{s}:{s}", .{ group, prof.id });
     defer gpa.free(want);
-    return std.mem.eql(u8, got, want);
+    if (!std.mem.eql(u8, last.owner, want)) return .fresh;
+    if (adapter.resume_by_id) return if (last.session) |id| .{ .id = id } else .fresh;
+    return if (adapter.resume_flags.len > 0) .latest else .fresh;
 }
 
-pub fn markSession(gpa: Allocator, io: Io, sb_handle: ?*const sandbox_mod.SandboxHandle, group: []const u8, prof: *const AgentProfile) !void {
+pub fn markSession(gpa: Allocator, io: Io, sb_handle: ?*const sandbox_mod.SandboxHandle, group: []const u8, prof: *const AgentProfile, session: ?usage.SessionId) !void {
     const h = sb_handle orelse return;
+    var buf: [256]u8 = undefined;
+    if (!std.mem.eql(u8, group, "implement") and (try readLast(gpa, io, h, &buf)).session != null) return;
     const path = try std.fmt.allocPrint(gpa, "{s}/session.last", .{h.root_dir});
     defer gpa.free(path);
-    const body = try std.fmt.allocPrint(gpa, "{s}:{s}", .{ group, prof.id });
+    const id: []const u8 = if (session) |*s| s else "";
+    const body = try std.fmt.allocPrint(gpa, "{s}:{s}\n{s}", .{ group, prof.id, id });
     defer gpa.free(body);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = body });
+}
+
+const Last = struct { owner: []const u8 = "", session: ?usage.SessionId = null };
+
+/// `<sandbox>/session.last`: "<group>:<profile>", then the session id if the CLI named one.
+fn readLast(gpa: Allocator, io: Io, h: *const sandbox_mod.SandboxHandle, buf: *[256]u8) !Last {
+    const path = try std.fmt.allocPrint(gpa, "{s}/session.last", .{h.root_dir});
+    defer gpa.free(path);
+    const got = Io.Dir.cwd().readFile(io, path, buf) catch return .{};
+    const end = std.mem.indexOfScalar(u8, got, '\n') orelse return .{ .owner = got };
+    return .{ .owner = got[0..end], .session = usage.parseSessionId(got[end + 1 ..]) };
 }
 
 test "agent_cli resumes only the same profile's implement session in a ticket sandbox" {
@@ -151,14 +173,24 @@ test "agent_cli resumes only the same profile's implement session in a ticket sa
     const other: AgentProfile = .{ .id = "gem2", .kind = .gemini };
     const sh: AgentProfile = .{ .id = "sh", .kind = .shell };
 
-    try std.testing.expect(!try canResume(gpa, io, &h, "implement", &gem)); // first attempt: fresh
-    try markSession(gpa, io, &h, "implement", &gem);
-    try std.testing.expect(try canResume(gpa, io, &h, "implement", &gem));
-    try std.testing.expect(!try canResume(gpa, io, &h, "implement", &other)); // failover: fresh
-    try std.testing.expect(!try canResume(gpa, io, &h, "review", &gem)); // reviewers never resume
-    try std.testing.expect(!try canResume(gpa, io, null, "implement", &gem)); // no sandbox, no cwd scope
-    try markSession(gpa, io, &h, "implement", &sh);
-    try std.testing.expect(!try canResume(gpa, io, &h, "implement", &sh)); // no resume flags
-    try markSession(gpa, io, &h, "review", &gem);
-    try std.testing.expect(!try canResume(gpa, io, &h, "implement", &gem)); // review in between resets
+    try std.testing.expect(try sessionToResume(gpa, io, &h, "implement", &gem) == .fresh); // first attempt: fresh
+    try markSession(gpa, io, &h, "implement", &gem, null);
+    try std.testing.expect(try sessionToResume(gpa, io, &h, "implement", &gem) == .latest);
+    try std.testing.expect(try sessionToResume(gpa, io, &h, "implement", &other) == .fresh); // failover: fresh
+    try std.testing.expect(try sessionToResume(gpa, io, &h, "review", &gem) == .fresh); // reviewers never resume
+    try std.testing.expect(try sessionToResume(gpa, io, null, "implement", &gem) == .fresh); // no sandbox, no cwd scope
+    try markSession(gpa, io, &h, "implement", &sh, null);
+    try std.testing.expect(try sessionToResume(gpa, io, &h, "implement", &sh) == .fresh); // no resume flags
+    try markSession(gpa, io, &h, "review", &gem, null);
+    try std.testing.expect(try sessionToResume(gpa, io, &h, "implement", &gem) == .fresh); // review in between resets
+
+    // claude names its session, so the implementer gets it back after a review.
+    const cl: AgentProfile = .{ .id = "cl", .kind = .claude };
+    const id: usage.SessionId = "7d943f4f-3ff2-4a0b-b675-845be8568ff1".*;
+    try markSession(gpa, io, &h, "implement", &cl, id);
+    try markSession(gpa, io, &h, "review", &cl, "00000000-3ff2-4a0b-b675-845be8568ff1".*);
+    try std.testing.expectEqualStrings(&id, &(try sessionToResume(gpa, io, &h, "implement", &cl)).id);
+    try std.testing.expect(try sessionToResume(gpa, io, &h, "review", &cl) == .fresh);
+    try markSession(gpa, io, &h, "implement", &cl, null); // crashed before naming one
+    try std.testing.expect(try sessionToResume(gpa, io, &h, "implement", &cl) == .fresh);
 }

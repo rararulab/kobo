@@ -1,207 +1,158 @@
-import { Badge } from "@/components/ui/badge";
+import { LiveRunCard } from "@/components/live-run-panel";
+import { RunLine } from "@/components/run-line";
+import { RunSession } from "@/components/run-session";
 import { Button } from "@/components/ui/button";
+import { formatEventTime, plainTitle } from "@/lib/console";
+import { type RunGroup, groupRuns } from "@/lib/runs";
 import { cn } from "@/lib/utils";
-import { type ParsedRunRecord, STAGE_LABELS, type TicketStage, formatDuration } from "@kobo/sdk";
-import { ArrowUpRight, Clock, Copy, Terminal } from "lucide-react";
-import { useState } from "react";
+import {
+  type ActiveRunRecord,
+  type KoboClient,
+  type ParsedRunRecord,
+  type Ticket,
+  formatDuration,
+} from "@kobo/sdk";
+import { ArrowUpRight } from "lucide-react";
 
 interface RunsPageProps {
   runs: ParsedRunRecord[];
+  activeRuns: ActiveRunRecord[];
+  tickets: Ticket[];
+  client: KoboClient;
   search: string;
   selectedName: string;
   onSelect: (name: string) => void;
   onSelectTicket: (ticketId: string) => void;
-  onCopied: () => void;
+}
+
+/** When it ran and for how long; older backends do not say when. */
+function runTime(run: ParsedRunRecord): string {
+  const took = run.duration_ms === null ? "" : `用时 ${formatDuration(run.duration_ms)}`;
+  return [formatEventTime(run.started_at ?? 0), took].filter(Boolean).join("，");
 }
 
 export function RunsPage({
   runs,
+  activeRuns,
+  tickets,
+  client,
   search,
   selectedName,
   onSelect,
   onSelectTicket,
-  onCopied,
 }: RunsPageProps) {
-  const [streamTab, setStreamTab] = useState<"stdout" | "stderr">("stdout");
+  const titles = new Map(tickets.map((t) => [t.id, plainTitle(t.title)]));
+  const titleOf = (g: RunGroup) => {
+    const ids = new Set(g.runs.map((r) => r.ticket_id));
+    if (ids.size > 1) return `影响 ${ids.size} 个工单`;
+    const run = g.runs[0];
+    return titles.get(run?.ticket_id ?? "") ?? (run?.ticket_id || run?.run_id || "");
+  };
+
   const q = search.trim().toLowerCase();
-  const filtered = runs.filter(
-    (r) =>
-      !q ||
-      r.run_id.toLowerCase().includes(q) ||
-      r.ticket_id.toLowerCase().includes(q) ||
-      r.stage.toLowerCase().includes(q) ||
-      r.command.toLowerCase().includes(q) ||
-      r.stdout.toLowerCase().includes(q),
+  const groups = groupRuns(
+    runs.filter(
+      (r) =>
+        !q ||
+        [r.run_id, titles.get(r.ticket_id) ?? "", r.command, r.stdout, r.stderr].some((s) =>
+          s.toLowerCase().includes(q),
+        ),
+    ),
   );
-
-  const active = filtered.find((r) => r.file_name === selectedName) ?? filtered[0] ?? null;
-
-  async function copyOutput() {
-    if (!active) return;
-    const text = streamTab === "stdout" ? active.stdout : active.stderr;
-    try {
-      await navigator.clipboard.writeText(text);
-      onCopied();
-    } catch {
-      // ignore clipboard errors
-    }
-  }
+  const active =
+    groups.find((g) => g.runs.some((r) => r.run_id === selectedName)) ?? groups[0] ?? null;
+  const shown = active?.runs.find((r) => r.run_id === selectedName) ?? active?.runs[0];
 
   return (
-    <div className="grid h-[calc(100vh-11rem)] min-h-[420px] grid-cols-1 overflow-hidden rounded-2xl border border-surface-border bg-surface shadow-[var(--surface-shadow)] lg:grid-cols-[320px_1fr]">
-      <div className="overflow-y-auto border-b border-surface-border lg:border-b-0 lg:border-r">
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-surface-border bg-surface/80 px-3.5 py-2 backdrop-blur-xs">
-          <span className="text-label font-medium text-muted-foreground">
-            运行记录（{filtered.length}）
-          </span>
+    <div className="flex flex-col gap-4">
+      {activeRuns.map((r) => (
+        <LiveRunCard key={r.run_id} run={r} client={client} />
+      ))}
+      <div className="grid grid-cols-1 overflow-hidden rounded-2xl border border-surface-border bg-surface shadow-[var(--surface-shadow)] lg:h-[calc(100vh-11rem)] lg:min-h-[420px] lg:grid-cols-[360px_1fr]">
+        <div className="scrollbar-slim max-h-[45vh] divide-y divide-surface-border/50 overflow-y-auto border-b border-surface-border lg:max-h-none lg:border-b-0 lg:border-r">
+          {groups.map((g) => {
+            const newest = g.runs[0];
+            if (!newest) return null;
+            return (
+              <button
+                key={newest.run_id}
+                type="button"
+                aria-current={g === active}
+                onClick={() => onSelect(newest.run_id)}
+                className={cn(
+                  "flex w-full cursor-pointer flex-col gap-1 px-4 py-3 text-left transition-colors hover:bg-surface-hover",
+                  g === active && "bg-surface-selected",
+                )}
+              >
+                <span className="line-clamp-2 text-body font-medium text-foreground">
+                  {titleOf(g)}
+                </span>
+                <RunLine
+                  story={g.story}
+                  times={g.runs.length}
+                  className="text-caption text-muted-foreground"
+                />
+              </button>
+            );
+          })}
+          {groups.length === 0 ? (
+            <p className="px-4 py-12 text-center text-caption text-muted-foreground">
+              {q ? "没有匹配的运行记录。" : "还没有运行记录。"}
+            </p>
+          ) : null}
         </div>
 
-        {filtered.length === 0 ? (
-          <div className="px-4 py-12 text-center text-caption text-muted-foreground">
-            没有匹配的运行记录。
-          </div>
-        ) : (
-          <div className="divide-y divide-surface-border/50">
-            {filtered.map((r) => {
-              const selected = active?.file_name === r.file_name;
-              const ok = r.exit_code === 0;
-              const failed = r.exit_code !== null && r.exit_code !== 0;
-
-              return (
-                <button
-                  key={r.file_name}
-                  type="button"
-                  onClick={() => {
-                    onSelect(r.file_name);
-                    if (r.stderr && !r.stdout) setStreamTab("stderr");
-                    else setStreamTab("stdout");
-                  }}
-                  className={cn(
-                    "flex w-full cursor-pointer flex-col gap-1.5 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-hover",
-                    selected && "bg-surface-selected",
-                  )}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span
-                        className={cn(
-                          "h-2 w-2 shrink-0 rounded-full",
-                          ok
-                            ? "bg-[var(--state-live)]"
-                            : failed
-                              ? "bg-[var(--state-danger)]"
-                              : "bg-faint-foreground",
-                        )}
-                      />
-                      <span className="rounded bg-surface-raised px-1.5 py-[1px] font-mono text-micro font-medium uppercase text-foreground">
-                        {STAGE_LABELS[r.stage as TicketStage] ?? r.stage}
-                      </span>
-                      {r.ticket_id ? (
-                        <span className="font-mono text-micro text-primary">{r.ticket_id}</span>
-                      ) : null}
-                    </div>
-                    <span className="shrink-0 font-mono text-micro text-faint-foreground">
-                      {formatDuration(r.duration_ms)}
-                    </span>
-                  </div>
-                  <div className="truncate font-mono text-micro text-muted-foreground">
-                    {r.command || r.run_id}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      <div className="flex min-h-0 flex-col bg-[var(--code-bg)]">
-        {active ? (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-surface-border bg-surface/70 px-4 py-2.5">
-              <div className="flex min-w-0 items-center gap-2">
-                <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate font-mono text-caption font-medium text-foreground">
-                  {active.run_id}
-                </span>
-                <Badge
-                  variant={
-                    active.exit_code === 0
-                      ? "live"
-                      : active.exit_code !== null
-                        ? "danger"
-                        : "default"
-                  }
-                >
-                  {active.exit_code === null ? "原始" : `退出码 ${active.exit_code}`}
-                </Badge>
-                <span className="inline-flex items-center gap-1 font-mono text-micro text-faint-foreground">
-                  <Clock className="h-3 w-3" />
-                  {formatDuration(active.duration_ms)}
-                </span>
+        {active && shown ? (
+          <div className="flex min-h-0 min-w-0 flex-col">
+            <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 border-b border-surface-border px-4 py-3">
+              <div className="min-w-0">
+                <h2 className="text-title-sm font-medium text-foreground">
+                  {titles.get(shown.ticket_id) ?? titleOf(active)}
+                </h2>
+                <p className="mt-1 text-caption text-muted-foreground">
+                  <RunLine story={active.story} />
+                </p>
+                <p className="mt-1 text-caption text-muted-foreground">{runTime(shown)}</p>
+                {active.story.outcome === "没登录" ? (
+                  <p className="mt-1 text-caption text-foreground">
+                    到
+                    <a href="#/agents" className="mx-1 underline underline-offset-2">
+                      智能体
+                    </a>
+                    页重新登录，之后 Kobo 会自己接着做。
+                  </p>
+                ) : null}
               </div>
-
               <div className="flex items-center gap-2">
-                {active.ticket_id ? (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => onSelectTicket(active.ticket_id)}
+                {active.runs.length > 1 ? (
+                  <select
+                    aria-label="选择其中一次运行"
+                    value={shown.run_id}
+                    onChange={(e) => onSelect(e.target.value)}
+                    className="h-8 max-w-48 rounded-lg border border-surface-border bg-surface px-2 text-caption text-foreground"
                   >
-                    打开 {active.ticket_id}
+                    {active.runs.map((r, i) => (
+                      <option key={r.run_id} value={r.run_id}>
+                        {`第 ${active.runs.length - i} 次 ${r.ticket_id}`}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+                {shown.ticket_id ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => onSelectTicket(shown.ticket_id)}
+                  >
+                    打开工单
                     <ArrowUpRight className="h-3 w-3" />
                   </Button>
                 ) : null}
-                <Button variant="secondary" size="sm" onClick={() => void copyOutput()}>
-                  <Copy className="h-3 w-3" />
-                  复制
-                </Button>
               </div>
             </div>
-
-            {active.command ? (
-              <div className="border-b border-surface-border/70 px-4 py-2 font-mono text-micro text-primary">
-                $ {active.command}
-              </div>
-            ) : null}
-
-            <div className="flex items-center gap-1 border-b border-surface-border/60 px-4 py-1.5">
-              <button
-                type="button"
-                onClick={() => setStreamTab("stdout")}
-                className={cn(
-                  "cursor-pointer rounded-md px-2.5 py-1 font-mono text-micro transition-colors",
-                  streamTab === "stdout"
-                    ? "bg-surface-selected text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                STDOUT（{active.stdout.length} 字符）
-              </button>
-              <button
-                type="button"
-                onClick={() => setStreamTab("stderr")}
-                className={cn(
-                  "cursor-pointer rounded-md px-2.5 py-1 font-mono text-micro transition-colors",
-                  streamTab === "stderr"
-                    ? "bg-surface-selected text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                STDERR（{active.stderr.length} 字符）
-              </button>
-            </div>
-
-            <pre className="m-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-4 font-mono text-caption leading-relaxed text-foreground/90">
-              {streamTab === "stdout"
-                ? active.stdout || "（无 stdout 输出）"
-                : active.stderr || "（无 stderr 输出）"}
-            </pre>
-          </>
-        ) : (
-          <div className="grid flex-1 place-items-center p-8 text-caption text-muted-foreground">
-            选择一条运行记录，查看解析后的 stdout/stderr 输出。
+            <RunSession key={shown.run_id} run={shown} client={client} className="min-h-0 flex-1" />
           </div>
-        )}
+        ) : null}
       </div>
     </div>
   );

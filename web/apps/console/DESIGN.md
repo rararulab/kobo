@@ -38,6 +38,13 @@ the client of [yetone/magpie](https://github.com/yetone/magpie), the quality flo
 a rail of dots, one sentence per step (who did what), the ticket as a chip, the time on the right.
 A run in flight leads with a pulsing dot. `lib/activity.ts` turns ledger events into the sentences.
 
+## Runs
+
+`components/run-session.tsx` reads a run as a conversation, on 运行记录 and the ticket page: what the agent
+said, its tool calls folded into one line in between (「读文件 3 次，运行命令 2 次」), errors in red, the raw
+output folded away at the end. `lib/runs.ts` turns exit codes into words (「Claude 开发，没登录」) and merges
+the same failure into one row with a count. Never show raw JSON first.
+
 ## Adding things
 
 - 「添加…」 opens a full panel: a searchable grid of tiles (icon, name, gray subline).

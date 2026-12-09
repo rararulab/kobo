@@ -1,9 +1,9 @@
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { RunSession } from "@/components/run-session";
+import { runWhat, runWho } from "@/lib/runs";
 import { cn } from "@/lib/utils";
-import { type ActiveRunRecord, formatDuration, inferRunStage } from "@kobo/sdk";
-import { ArrowUpRight, Copy, Radio, Terminal } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ActiveRunRecord, type KoboClient, formatDuration } from "@kobo/sdk";
+import { ArrowUpRight } from "lucide-react";
+import { useEffect, useState } from "react";
 
 export function LiveTimer({
   startedAt,
@@ -63,7 +63,7 @@ export function LiveActivityStrip({
       <div className="flex flex-wrap items-center gap-1.5">
         {activeRuns.map((run) => {
           const tid = extractTicketFromRunId(run.run_id);
-          const stage = inferRunStage(run.run_id);
+          const stage = runWhat(run.run_id);
           const preview = lastNonEmptyLine(run.stdout_tail || run.stderr_tail);
           return (
             <button
@@ -95,108 +95,39 @@ export function LiveActivityStrip({
   );
 }
 
-export function LiveRunCard({
-  run,
-  onCopied,
-}: {
-  run: ActiveRunRecord;
-  onCopied: () => void;
-}) {
-  const [tab, setTab] = useState<"stdout" | "stderr">(
-    run.stderr_tail && !run.stdout_tail ? "stderr" : "stdout",
-  );
-  const preRef = useRef<HTMLPreElement | null>(null);
-  const activeOutput = tab === "stdout" ? run.stdout_tail : run.stderr_tail;
-
-  useEffect(() => {
-    const el = preRef.current;
-    if (el && activeOutput.length >= 0) el.scrollTop = el.scrollHeight;
-  }, [activeOutput]);
-
-  async function copyLive() {
-    try {
-      await navigator.clipboard.writeText(activeOutput || run.command);
-      onCopied();
-    } catch {
-      // ignore clipboard errors
-    }
-  }
-
+/** A run in flight, read as it happens. */
+export function LiveRunCard({ run, client }: { run: ActiveRunRecord; client: KoboClient }) {
   return (
-    <div className="kobo-enter overflow-hidden rounded-xl border-[0.5px] border-[var(--state-active)]/40 bg-surface shadow-[var(--surface-shadow)]">
+    <div className="kobo-enter overflow-hidden rounded-2xl border border-[var(--state-active)]/40 bg-surface shadow-[var(--surface-shadow)]">
       <div className="kobo-shimmer-bar h-[2px] w-full bg-[var(--state-active-soft)]" />
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="relative flex h-2 w-2 shrink-0">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--state-active)] opacity-75" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--state-active)]" />
-          </span>
-          <Badge variant="active">
-            <Radio className="h-3 w-3" />
-            运行中 · {inferRunStage(run.run_id)}
-          </Badge>
-          <span className="truncate font-mono text-caption text-foreground">{run.run_id}</span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <LiveTimer
-            startedAt={run.started_at}
-            fallbackMs={run.elapsed_ms}
-            className="text-caption text-[var(--state-active)]"
-          />
-          <Button variant="ghost" size="sm" onClick={() => void copyLive()}>
-            <Copy className="h-3 w-3" />
-            复制
-          </Button>
-        </div>
+      <div className="flex items-center justify-between gap-2 border-b border-surface-border px-4 py-2.5 text-caption">
+        <span className="min-w-0 truncate font-medium text-foreground">
+          {runWho(run.run_id) || "Kobo"} 正在{runWhat(run.run_id)}{" "}
+          {extractTicketFromRunId(run.run_id)}
+        </span>
+        <LiveTimer
+          startedAt={run.started_at}
+          fallbackMs={run.elapsed_ms}
+          className="shrink-0 text-[var(--state-active)]"
+        />
       </div>
-
-      <div className="border-t border-border bg-[var(--code-bg)]">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 px-3.5 py-1.5">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setTab("stdout")}
-              className={cn(
-                "cursor-pointer rounded-md px-2 py-0.5 font-mono text-micro transition-colors duration-150",
-                tab === "stdout"
-                  ? "bg-surface-selected text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              STDOUT ({run.stdout_tail.length}B)
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab("stderr")}
-              className={cn(
-                "cursor-pointer rounded-md px-2 py-0.5 font-mono text-micro transition-colors duration-150",
-                tab === "stderr"
-                  ? "bg-surface-selected text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              STDERR ({run.stderr_tail.length}B)
-            </button>
-          </div>
-          <span className="inline-flex items-center gap-1 font-mono text-micro text-faint-foreground">
-            <Terminal className="h-3 w-3" />每 2 秒刷新
-          </span>
-        </div>
-
-        {run.command ? (
-          <div className="truncate border-b border-border/60 px-3.5 py-1.5 font-mono text-micro text-muted-foreground">
-            $ {run.command}
-          </div>
-        ) : null}
-
-        <pre
-          ref={preRef}
-          className="scrollbar-slim m-0 max-h-80 overflow-auto whitespace-pre-wrap break-words px-3.5 py-3 font-mono text-caption leading-relaxed text-foreground/90"
-        >
-          {activeOutput || "智能体进程已启动，等待 stdout/stderr 输出…"}
-        </pre>
-      </div>
+      <RunSession
+        live
+        client={client}
+        className="max-h-96"
+        run={{
+          run_id: run.run_id,
+          file_name: run.run_id,
+          size_bytes: 0,
+          command: run.command,
+          exit_code: null,
+          duration_ms: null,
+          stdout: run.stdout_tail,
+          stderr: run.stderr_tail,
+          stage: "",
+          ticket_id: "",
+        }}
+      />
     </div>
   );
 }
