@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   release-please:
-    runs-on: ubuntu-latest
+    runs-on: rara-linux
     outputs:
       created: ${{ steps.rp.outputs.release_created }}
       tag: ${{ steps.rp.outputs.tag_name }}
@@ -30,7 +30,7 @@ jobs:
   verify:
     needs: release-please
     if: needs.release-please.outputs.created == 'true'
-    runs-on: ubuntu-latest
+    runs-on: rara-linux
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v5
@@ -43,9 +43,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { target: x86_64-linux, runner: ubuntu-latest }
-          - { target: aarch64-linux, runner: ubuntu-latest }
-          - { target: aarch64-macos, runner: ubuntu-latest } # zig cross-compiles, sqlite included
+          - { target: x86_64-linux, runner: rara-linux }
+          - { target: aarch64-linux, runner: rara-linux }
+          - { target: aarch64-macos, runner: rara-linux } # zig cross-compiles, sqlite included
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4

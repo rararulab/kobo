@@ -7,7 +7,7 @@ on:
 
 jobs:
   nightly-audit:
-    runs-on: ubuntu-latest
+    runs-on: rara-linux
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v5
