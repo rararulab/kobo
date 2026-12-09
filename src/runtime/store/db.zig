@@ -95,6 +95,38 @@ pub const Db = union(enum) {
         return gpa.dupe(u8, row.v);
     }
 
+    /// The first `max` rows of `sql` as a JSON array of objects, keyed by `Row`'s field names.
+    /// Serialized here, not by the database, so SQLite and Postgres return the same bytes.
+    pub fn rowsJsonAlloc(self: *Db, gpa: std.mem.Allocator, comptime Row: type, sql: [:0]const u8, args: anytype, max: u32) ![]u8 {
+        var q = try self.query(Row, sql, args);
+        defer q.deinit();
+        var out: std.Io.Writer.Allocating = .init(gpa);
+        errdefer out.deinit();
+        var jw: std.json.Stringify = .{ .writer = &out.writer };
+        try jw.beginArray();
+        for (0..max) |_| try jw.write(try q.next() orelse break);
+        try jw.endArray();
+        return out.toOwnedSlice();
+    }
+
+    /// The first `max` values of the `doc` column `sql` selects (stored JSON), joined: `opener`,
+    /// the docs separated by `sep`, then `closer`. With no `opener` (JSONL), no rows give "".
+    pub fn docsJoinedAlloc(self: *Db, gpa: std.mem.Allocator, sql: [:0]const u8, args: anytype, max: u32, opener: []const u8, sep: []const u8, closer: []const u8) ![]u8 {
+        var q = try self.query(struct { doc: []const u8 }, sql, args);
+        defer q.deinit();
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        try out.appendSlice(gpa, opener);
+        var n: u32 = 0;
+        while (n < max) : (n += 1) {
+            const row = try q.next() orelse break;
+            if (n > 0) try out.appendSlice(gpa, sep);
+            try out.appendSlice(gpa, row.doc);
+        }
+        if (n > 0 or opener.len > 0) try out.appendSlice(gpa, closer);
+        return out.toOwnedSlice(gpa);
+    }
+
     pub fn prepare(self: *Db, sql: [:0]const u8) !Stmt {
         return switch (self.*) {
             .sqlite => |*d| .{ .sqlite = try d.prepare(sql) },
