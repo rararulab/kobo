@@ -109,8 +109,8 @@ fn cmdAdopt(ctx: *cli.Context, argv: []const []const u8) !void {
     });
     defer ctx.gpa.free(res.project_id);
     defer ctx.gpa.free(res.repo_path);
-    try ctx.out.print("Adopted {s} as project {s} at {s}\n  paved-road PR: {s}\n  kobo-gitops PR: {s}\n", .{
+    try ctx.out.print("Adopted {s} as project {s} at {s}\n  paved-road PR: {s}\n  kobo-gitops PR: {s}\n  namespaces PR (rararulab/gitops): {s}\n", .{
         slug,                                              res.project_id,                                      res.repo_path,
-        if (res.paved_pr) "opened" else "nothing missing", if (res.gitops_pr) "opened" else "already deployed",
+        if (res.paved_pr) "opened" else "nothing missing", if (res.gitops_pr) "opened" else "already deployed", if (res.namespaces_pr) "opened" else "already there",
     });
 }

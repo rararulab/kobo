@@ -11,8 +11,9 @@ const bootstrap_io = @import("bootstrap_io.zig");
 
 /// Ventures are their own GitHub repos (rararulab/<name>). `kobo project adopt` takes one over,
 /// new (`--create`) or existing: clone it next to the state dir, register it, open a PR that adds
-/// the missing paved-road files (docs, holdout, CI, release), and open a PR on kobo-gitops with
-/// its paper/live deploy directory. Nothing merges here: both PRs wait for review.
+/// the missing paved-road files (docs, holdout, CI, release), a PR on kobo-gitops with its
+/// paper/live deploy directory, and one on rararulab/gitops with their namespaces. Nothing merges
+/// here: every PR waits for review.
 pub const AdoptOptions = struct {
     slug: []const u8, // owner/name
     id: ?[]const u8 = null,
@@ -20,11 +21,13 @@ pub const AdoptOptions = struct {
     /// One line on what it is; "" keeps the one it has.
     description: []const u8 = "",
     gitops_slug: []const u8 = default_gitops_slug,
+    /// The cluster's own GitOps repo: a venture's namespaces need a PR there (see engine/venture/gitops.zig).
+    access_slug: []const u8 = "rararulab/gitops",
 };
 
 pub const default_gitops_slug = "rararulab/kobo-gitops";
 
-pub const AdoptResult = struct { project_id: []u8, repo_path: []u8, paved_pr: bool, gitops_pr: bool };
+pub const AdoptResult = struct { project_id: []u8, repo_path: []u8, paved_pr: bool, gitops_pr: bool, namespaces_pr: bool };
 
 pub fn adopt(store: *store_mod.Store, opts: AdoptOptions) !AdoptResult {
     const gpa = store.gpa;
@@ -45,7 +48,7 @@ pub fn adopt(store: *store_mod.Store, opts: AdoptOptions) !AdoptResult {
     defer bootstrap_io.freeHostAssets(gpa, assets);
     var bp = try templates.generateProjectBlueprint(gpa, .{ .service_name = name, .stack = .zig }, assets);
     defer bp.deinit(gpa);
-    const paved = try propose(gpa, io, dir, "kobo/paved-road", "chore: adopt the Kobo paved road (docs, holdout, CI, release)", bp.files.items, null, name);
+    const paved = try propose(gpa, io, dir, "kobo/paved-road", "chore: adopt the Kobo paved road (docs, holdout, CI, release)", bp.files.items, &.{});
 
     const pid = try std.ascii.allocUpperString(gpa, opts.id orelse name);
     errdefer gpa.free(pid);
@@ -74,8 +77,8 @@ pub fn adopt(store: *store_mod.Store, opts: AdoptOptions) !AdoptResult {
     }
     try store.save();
 
-    const gitops = try proposeGitops(gpa, io, store.state_dir, opts.gitops_slug, name);
-    return .{ .project_id = pid, .repo_path = dir, .paved_pr = paved, .gitops_pr = gitops };
+    const gitops = try proposeGitops(gpa, io, store.state_dir, store.node_name, opts, name);
+    return .{ .project_id = pid, .repo_path = dir, .paved_pr = paved, .gitops_pr = gitops.workloads, .namespaces_pr = gitops.namespaces };
 }
 
 /// Where the container image installs Kobo's PR release hook (see deploy/Dockerfile).
@@ -201,11 +204,11 @@ fn cloneOrPull(gpa: Allocator, io: Io, state_dir: []const u8, slug: []const u8, 
 
 /// Proposes the files the repo lacks as a PR from `branch` (an open PR is updated by the push).
 /// Returns false when nothing changed. A repo that already has a build keeps it and its sources;
-/// an empty one gets the template's. `edit` runs on the branch before the files are written.
-fn propose(gpa: Allocator, io: Io, dir: []const u8, branch: []const u8, title: []const u8, files: []const templates.GeneratedFile, edit: ?*const fn (Allocator, Io, []const u8, []const u8) anyerror!void, name: []const u8) !bool {
+/// an empty one gets the template's. `lists` are app lists the branch adds an entry to.
+fn propose(gpa: Allocator, io: Io, dir: []const u8, branch: []const u8, title: []const u8, files: []const templates.GeneratedFile, lists: []const venture_gitops.ListEntry) !bool {
     if (!run(gpa, io, dir, &.{ "git", "checkout", "-q", "-B", branch, "origin/HEAD" })) return error.BranchFailed;
     defer _ = run(gpa, io, dir, &.{ "git", "checkout", "-q", "-" });
-    if (edit) |e| try e(gpa, io, dir, name);
+    for (lists) |l| try listApp(gpa, io, dir, l.path, l.entry);
     const keep_sources = hasBuild(io, dir);
     for (files) |f| {
         if (keep_sources and isSource(f.rel_path)) continue;
@@ -230,36 +233,48 @@ fn commitAndPush(gpa: Allocator, io: Io, dir: []const u8, branch: []const u8, ti
     return true;
 }
 
-fn proposeGitops(gpa: Allocator, io: Io, state_dir: []const u8, slug: []const u8, name: []const u8) !bool {
-    const dir = try cloneOrPull(gpa, io, state_dir, slug, "kobo-gitops");
-    defer gpa.free(dir);
-    var files = try venture_gitops.generate(gpa, name);
-    defer {
-        for (files.items) |f| {
-            gpa.free(f.rel_path);
-            gpa.free(f.content);
-        }
-        files.deinit(gpa);
-    }
+/// The venture's workloads (kobo-gitops, this node's cluster) and their namespaces (`access_slug`).
+fn proposeGitops(gpa: Allocator, io: Io, state_dir: []const u8, cluster: []const u8, opts: AdoptOptions, name: []const u8) !GitopsPrs {
+    if (!venture_gitops.validName(cluster)) return error.InvalidNodeName;
     const branch = try std.fmt.allocPrint(gpa, "kobo/app-{s}", .{name});
     defer gpa.free(branch);
     const title = try std.fmt.allocPrint(gpa, "feat: deploy {s} (paper follows releases, live pinned at 0)", .{name});
     defer gpa.free(title);
-    return propose(gpa, io, dir, branch, title, files.items, listApp, name);
+
+    const dir = try cloneOrPull(gpa, io, state_dir, opts.gitops_slug, "kobo-gitops");
+    defer gpa.free(dir);
+    var files = try venture_gitops.generate(gpa, cluster, name);
+    defer venture_gitops.freeFiles(gpa, &files);
+    const apps = try std.fmt.allocPrint(gpa, "clusters/{s}/apps/kustomization.yaml", .{cluster});
+    defer gpa.free(apps);
+    const root = try std.fmt.allocPrint(gpa, "clusters/{s}/kustomization.yaml", .{cluster});
+    defer gpa.free(root);
+    const workloads = try propose(gpa, io, dir, branch, title, files.items, &.{ .{ .path = apps, .entry = name }, .{ .path = root, .entry = "apps" } });
+
+    const access_dir = try cloneOrPull(gpa, io, state_dir, opts.access_slug, "cluster-gitops");
+    defer gpa.free(access_dir);
+    var access = try venture_gitops.generateAccess(gpa, name);
+    defer venture_gitops.freeFiles(gpa, &access);
+    const access_title = try std.fmt.allocPrint(gpa, "feat: namespaces for Kobo venture {s} (paper, live)", .{name});
+    defer gpa.free(access_title);
+    const namespaces = try propose(gpa, io, access_dir, branch, access_title, access.items, &.{.{ .path = venture_gitops.access_list, .entry = name }});
+    return .{ .workloads = workloads, .namespaces = namespaces };
 }
 
-/// Appends `- <name>` to the cluster's app list unless it is there.
-fn listApp(gpa: Allocator, io: Io, dir: []const u8, name: []const u8) !void {
-    const path = try std.fs.path.join(gpa, &.{ dir, venture_gitops.dir_prefix ++ "kustomization.yaml" });
+const GitopsPrs = struct { workloads: bool, namespaces: bool };
+
+/// Adds `entry` to the app list at `rel` (created when missing) unless it is listed.
+fn listApp(gpa: Allocator, io: Io, dir: []const u8, rel: []const u8, entry: []const u8) !void {
+    const path = try std.fs.path.join(gpa, &.{ dir, rel });
     defer gpa.free(path);
-    const list = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 * 1024));
+    const list = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 * 1024)) catch |e| switch (e) {
+        error.FileNotFound => try gpa.dupe(u8, venture_gitops.empty_list),
+        else => return e,
+    };
     defer gpa.free(list);
-    const entry = try std.fmt.allocPrint(gpa, "  - {s}\n", .{name});
-    defer gpa.free(entry);
-    if (std.mem.indexOf(u8, list, entry) != null) return;
-    const sep: []const u8 = if (list.len > 0 and list[list.len - 1] != '\n') "\n" else "";
-    const next = try std.mem.concat(gpa, u8, &.{ list, sep, entry });
+    const next = try venture_gitops.addResource(gpa, list, entry) orelse return;
     defer gpa.free(next);
+    if (std.fs.path.dirname(path)) |parent| try Io.Dir.cwd().createDirPath(io, parent);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = next });
 }
 
@@ -277,7 +292,7 @@ pub fn syncPromotions(store: *store_mod.Store) !PromotionSummary {
         const g = store.ledger.gates.items[i];
         const version = promotion.awaitingPr(&store.ledger, g) orelse continue;
         const p = store.ledger.findProject(g.project_id) orelse continue;
-        const url = proposeLive(store.gpa, store.io, store.state_dir, default_gitops_slug, p.name, version) catch |e| {
+        const url = proposeLive(store.gpa, store.io, store.state_dir, default_gitops_slug, store.node_name, p.name, version) catch |e| {
             try store.ledger.appendEvent("promotion.failed", "kobo", g.project_id, g.id, @errorName(e));
             sum.failed += 1;
             continue;
@@ -313,8 +328,9 @@ fn observePaper(store: *store_mod.Store) !u32 {
 
 /// Opens (or refreshes) the kobo-gitops PR that pins `<name>-live` to `version` at one replica and
 /// returns its URL. When main already has exactly that, returns the repo URL instead of a PR.
-fn proposeLive(gpa: Allocator, io: Io, state_dir: []const u8, slug: []const u8, name: []const u8, version: []const u8) ![]u8 {
+fn proposeLive(gpa: Allocator, io: Io, state_dir: []const u8, slug: []const u8, cluster: []const u8, name: []const u8, version: []const u8) ![]u8 {
     limits.assert(venture_gitops.validName(name) and promotion.validVersion(version));
+    if (!venture_gitops.validName(cluster)) return error.InvalidNodeName;
     const dir = try cloneOrPull(gpa, io, state_dir, slug, "kobo-gitops");
     defer gpa.free(dir);
     const branch = try std.fmt.allocPrint(gpa, "kobo/live-{s}-{s}", .{ name, version });
@@ -322,7 +338,7 @@ fn proposeLive(gpa: Allocator, io: Io, state_dir: []const u8, slug: []const u8, 
     if (!run(gpa, io, dir, &.{ "git", "checkout", "-q", "-B", branch, "origin/HEAD" })) return error.BranchFailed;
     defer _ = run(gpa, io, dir, &.{ "git", "checkout", "-q", "-" });
 
-    const rel = try venture_gitops.livePath(gpa, name);
+    const rel = try venture_gitops.livePath(gpa, cluster, name);
     defer gpa.free(rel);
     const path = try std.fs.path.join(gpa, &.{ dir, rel });
     defer gpa.free(path);

@@ -1,4 +1,6 @@
 #!/bin/sh
+# For a standalone cluster only (e.g. the local-rara rollback): on rara-linux, rararulab/gitops
+# apps/kobo holds these secrets (SOPS) and infrastructure/cloudnative-pg the operator.
 # Run on the node, once per cluster (and after rotating a credential): what Flux does not manage.
 # Creates the secrets from the node's own credential files and installs the CloudNativePG
 # operator. Everything else (Kobo, its database) comes from rararulab/kobo-gitops. Idempotent.
@@ -40,4 +42,4 @@ kubectl -n flux-system create secret docker-registry ghcr --docker-server=ghcr.i
 CNPG_VERSION=1.30.2
 kubectl apply --server-side -f "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-${CNPG_VERSION%.*}/releases/cnpg-${CNPG_VERSION}.yaml" >/dev/null
 kubectl -n cnpg-system rollout status deploy/cnpg-controller-manager --timeout=300s
-echo "secrets and operator ready; Flux bootstrap: see rararulab/kobo-gitops clusters/local-rara/AGENTS.md"
+echo "secrets and operator ready; Flux bootstrap (standalone): see rararulab/kobo-gitops clusters/local-rara/AGENTS.md"

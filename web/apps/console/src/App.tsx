@@ -151,7 +151,7 @@ export function App() {
     [tickets, selectedTicketId, view],
   );
 
-  const activeNodeName = data?.node.name ?? "local-rara";
+  const activeNodeName = data?.node.name ?? "kobo";
   const connected = !error || Boolean(data);
   const connLabel =
     error && !data

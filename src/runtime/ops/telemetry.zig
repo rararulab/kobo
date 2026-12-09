@@ -189,7 +189,7 @@ test "telemetry reads active and finished runs from the runs table, newest first
     log.start("review-META-T1-4", "claude -p", now - 5);
     log.progress("review-META-T1-4", "reading diff", "");
 
-    const snap = try buildTelemetryJsonAlloc(&store, "local-rara");
+    const snap = try buildTelemetryJsonAlloc(&store, "rara-linux");
     defer gpa.free(snap);
     limits.assert(snap.len > 64);
 

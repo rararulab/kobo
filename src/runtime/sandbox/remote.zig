@@ -6,7 +6,7 @@ const RunLog = @import("../store/run_log.zig").RunLog;
 
 /// Imperative SSH Remote Machine Control Plane (`kobo remote status|bootstrap|exec`).
 /// Allows a local Kobo controller to inspect, bootstrap, and dispatch work onto remote
-/// dev machines (e.g. `local-rara`) using login shells so Homebrew / ~/.local/bin are on PATH.
+/// dev machines (e.g. a Mac) using login shells so Homebrew / ~/.local/bin are on PATH.
 pub const RemoteHostStatus = struct {
     host: []u8,
     reachable: bool = false,
@@ -156,7 +156,7 @@ test "remote probe parser and single-quote builder work deterministically offlin
         \\BIN_docker=yes
         \\GH_AUTH=no
     ;
-    var st = try parseProbeOutput(gpa, "local-rara", true, sample);
+    var st = try parseProbeOutput(gpa, "dev-mac", true, sample);
     defer st.deinit(gpa);
     try std.testing.expect(st.reachable);
     try std.testing.expectEqualStrings("raratekiMacBook-Air.local", st.hostname);
