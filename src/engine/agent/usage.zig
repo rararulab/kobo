@@ -24,9 +24,9 @@ pub fn parseClaudeJson(arena: Allocator, stdout: []const u8) ?Result {
     const trimmed = std.mem.trim(u8, stdout, " \t\r\n");
     if (trimmed.len == 0 or trimmed[0] != '{') return null;
     const env = std.json.parseFromSliceLeaky(Envelope, arena, trimmed, .{ .ignore_unknown_fields = true }) catch return null;
-    if (env.total_cost_usd < 0) return null;
+    // The CLI's own output: a cost past $10k (or `1e400`) is not a bill, so no usage is read.
+    if (!(env.total_cost_usd >= 0 and env.total_cost_usd <= 10_000)) return null;
     const cents: u64 = @intFromFloat(@ceil(env.total_cost_usd * 100.0));
-    limits.assert(cents <= 1_000_000); // $10k for one agent call means a parse bug, not a bill.
     return .{ .text = env.result, .cost_cents = cents, .session = parseSessionId(env.session_id) };
 }
 
@@ -44,4 +44,5 @@ test "claude JSON envelope yields the final text and its cost rounded up to a ce
     try std.testing.expect(parseClaudeJson(a, "plain text output") == null);
     try std.testing.expect(parseClaudeJson(a, "{\"result\":\"no cost field\"}") == null);
     try std.testing.expect(parseClaudeJson(a, "{broken") == null);
+    try std.testing.expect(parseClaudeJson(a, "{\"total_cost_usd\":1e400}") == null);
 }

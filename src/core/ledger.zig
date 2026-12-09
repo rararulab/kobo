@@ -204,13 +204,11 @@ pub const Ledger = struct {
     }
 
     pub fn setBlockedBy(self: *Ledger, ticket_id: []const u8, deps: []const []const u8) !void {
-        limits.assert(deps.len <= limits.max_ticket_deps);
+        if (deps.len > limits.max_ticket_deps) return error.InvalidRequest;
+        for (deps) |d| if (std.mem.eql(u8, d, ticket_id)) return error.InvalidRequest;
         const t = self.findTicket(ticket_id) orelse return error.TicketNotFound;
         const owned = try self.arena.allocator().alloc([]const u8, deps.len);
-        for (deps, owned) |d, *o| {
-            limits.assert(!std.mem.eql(u8, d, ticket_id));
-            o.* = try self.dupeStr(d);
-        }
+        for (deps, owned) |d, *o| o.* = try self.dupeStr(d);
         t.blocked_by = owned;
     }
 
@@ -311,8 +309,8 @@ pub const Ledger = struct {
         priority: u8,
         budget_cents_override: ?u64,
     ) !*model.Ticket {
-        limits.assert(project_id.len > 0);
-        limits.assert(title.len > 0);
+        // Titles come from API bodies, MCP calls and model-written plans: refuse, don't assert.
+        if (title.len == 0) return error.InvalidRequest;
         limits.assert(self.tickets.items.len < limits.max_tickets);
         const proj = self.findProjectConst(project_id) orelse return error.ProjectNotFound;
         const id = try self.fmtStr("{s}-T{d}", .{ proj.id, self.next_ticket_num });

@@ -25,10 +25,8 @@ const agent_rates = std.StaticStringMap(u32).initComptime(.{
 
 /// The profile's own `cents_per_minute` when set, else the default for its CLI family.
 pub fn agentRate(kind_name: []const u8, cents_per_minute: ?u32) u32 {
-    if (cents_per_minute) |c| {
-        limits.assert(c <= 10_000); // $100 a minute is a typo, not a rate.
-        return c * 100;
-    }
+    // Profiles are edited config: a typo above $100 a minute is capped there, never a crash.
+    if (cents_per_minute) |c| return @as(u32, @min(c, 10_000)) * 100;
     return agent_rates.get(kind_name) orelse unknown_agent_rate;
 }
 
@@ -58,6 +56,7 @@ test "reported cost wins; otherwise minutes times the family rate, rounded up" {
     try std.testing.expectEqual(@as(u64, 40), estimateCents(10 * 60_000, agentRate("goose", null)));
     // A profile override beats the family default.
     try std.testing.expectEqual(@as(u64, 100), estimateCents(10 * 60_000, agentRate("claude", 10)));
+    try std.testing.expectEqual(agentRate("claude", 10_000), agentRate("claude", 20_000));
     // Shell: 20 minutes is 10c; a 2s verify still costs a cent; nothing ran, nothing charged.
     try std.testing.expectEqual(@as(u64, 10), estimateCents(20 * 60_000, shell_rate));
     try std.testing.expectEqual(@as(u64, 1), estimateCents(2_000, shell_rate));
