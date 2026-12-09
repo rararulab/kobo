@@ -3,11 +3,11 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
-const agent_context = @import("agent_context.zig");
-const review = @import("review.zig");
-const research = @import("research.zig");
-const budget = @import("budget.zig");
-const delivery = @import("delivery.zig");
+const agent_context = @import("agent/context.zig");
+const review = @import("blueprint/review.zig");
+const research = @import("blueprint/research.zig");
+const budget = @import("billing/budget.zig");
+const delivery = @import("github/delivery.zig");
 
 /// 100% Sans-I/O Blueprint Orchestration State Machine.
 /// ZERO `std.Io`, ZERO `std.fs`, ZERO `std.process`, ZERO file paths.

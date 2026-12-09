@@ -3,8 +3,8 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
-const budget = @import("budget.zig");
-const plan_approval = @import("plan_approval.zig");
+const budget = @import("billing/budget.zig");
+const plan_approval = @import("intake/plan_approval.zig");
 
 /// 100% Sans-I/O Scheduler Queue & Verify-Slot State Machine.
 /// ZERO threads, ZERO mutexes, ZERO `std.Io`.

@@ -2,13 +2,13 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const k8s_sandbox = @import("../engine/k8s_sandbox.zig");
-const workspace_refresh = @import("../engine/workspace_refresh.zig");
+const k8s_sandbox = @import("../engine/sandbox/k8s.zig");
+const workspace_refresh = @import("../engine/sandbox/workspace_refresh.zig");
 const runner = @import("runner.zig");
-const RunLog = @import("run_log.zig").RunLog;
+const RunLog = @import("store/run_log.zig").RunLog;
 const model = @import("../core/model.zig");
-const remote = @import("remote.zig");
-const git_ws = @import("git_ws.zig");
+const remote = @import("sandbox/remote.zig");
+const git_ws = @import("sandbox/git_ws.zig");
 
 /// Pluggable Sandbox Driver Interface (docker / k8s / seatbelt / ssh / none).
 /// Subagents run inside an independent `git clone --no-hardlinks` workspace + OS/container/SSH boundary,
@@ -25,7 +25,7 @@ pub const SandboxBackend = enum {
 pub const SandboxPolicy = struct {
     backend: SandboxBackend = .auto,
     docker_image: []const u8 = "ubuntu:24.04",
-    // k8s: one pod per run (engine/k8s_sandbox.zig). The worker shares `k8s_pvc` (mounted at
+    // k8s: one pod per run (engine/sandbox/k8s.zig). The worker shares `k8s_pvc` (mounted at
     // `k8s_pvc_root`) with the sandbox pods; set from KOBO_SANDBOX_* env by the CLI.
     k8s_namespace: []const u8 = "kobo",
     k8s_image: []const u8 = "",

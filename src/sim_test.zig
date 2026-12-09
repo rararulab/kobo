@@ -4,11 +4,11 @@ const model = @import("core/model.zig");
 const ledger_mod = @import("core/ledger.zig");
 const blueprint = @import("engine/blueprint.zig");
 const scheduler = @import("engine/scheduler.zig");
-const acceptance = @import("engine/acceptance.zig");
+const acceptance = @import("engine/blueprint/acceptance.zig");
 const ops = @import("engine/ops.zig");
-const audit = @import("engine/audit.zig");
+const audit = @import("engine/ops/audit.zig");
 const self_upgrade = @import("engine/self_upgrade.zig");
-const ci_watch = @import("engine/ci_watch.zig");
+const ci_watch = @import("engine/github/ci_watch.zig");
 const github = @import("engine/github.zig");
 
 // True TigerBeetle-style 100% Zero-I/O Full-Stack Deterministic Simulation Test (DST):

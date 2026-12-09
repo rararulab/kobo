@@ -1,6 +1,6 @@
 # Kobo (`工房`) North-Star Roadmap & Self-Evolution Metrics
 
-This document defines the measurable targets that Kobo's autonomous Audit Engine (`src/engine/audit.zig`) and Research Scout compare against live telemetry to generate `kobo:proposal` issues.
+This document defines the measurable targets that Kobo's autonomous Audit Engine (`src/engine/ops/audit.zig`) and Research Scout compare against live telemetry to generate `kobo:proposal` issues.
 
 ## North-Star Metrics
 

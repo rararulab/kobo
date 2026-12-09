@@ -13,7 +13,7 @@ Inspired by `yetone/magpie`'s autonomous engineering loop: Meta-Factory code is 
 
 ### 2. A fix must come with a test that fails without it (Red-Green Falsification)
 - **Why**: Agents frequently write vacuous tests that pass even on unmodified buggy code.
-- **Mechanical Guard (Graduated)**: `src/engine/acceptance.zig` (`verifyRedGreenOnBase`) runs ticket holdout scripts on `origin/HEAD` first and rejects any bug/incident holdout that already passes on base.
+- **Mechanical Guard (Graduated)**: `src/engine/blueprint/acceptance.zig` (`verifyRedGreenOnBase`) runs ticket holdout scripts on `origin/HEAD` first and rejects any bug/incident holdout that already passes on base.
 - **Seen**: 3× (Graduated into `acceptance.zig`).
 
 ### 3. Never trust an unpinned SHA across verification, review, and release
@@ -42,7 +42,7 @@ Inspired by `yetone/magpie`'s autonomous engineering loop: Meta-Factory code is 
 - **Seen**: 1× (Watching — triggered by Linux CI red on `08c9a76`).
 
 ### 8. Hand-typed cross-stack JSON schemas silently drift between Zig and TypeScript
-- **Why**: `src/core/model.zig` serialized `LedgerEvent.message` and `src/runtime/telemetry.zig` stuffed raw `.factory/runs/*.json` strings into `tail`, while `web/packages/sdk` read `ev.payload` and expected plain text — producing blank event details and unreadable escaped JSON in the Dashboard UI.
+- **Why**: `src/core/model.zig` serialized `LedgerEvent.message` and `src/runtime/ops/telemetry.zig` stuffed raw `.factory/runs/*.json` strings into `tail`, while `web/packages/sdk` read `ev.payload` and expected plain text — producing blank event details and unreadable escaped JSON in the Dashboard UI.
 - **Rule**: Never write hand-maintained cross-language JSON types without a golden contract test that generates real JSON from Zig and validates + parses it in `@kobo/sdk` (`bun test`). Always expose structured domain records (`runs[]` with parsed `command/exit_code/duration_ms/stdout/stderr`), never double-encoded JSON strings.
 - **Seen**: 1× (Tracked in Issue #3).
 
@@ -59,7 +59,7 @@ Inspired by `yetone/magpie`'s autonomous engineering loop: Meta-Factory code is 
 ### 11. Non-interactive SSH and macOS `launchd` hide `~/.zshrc` secrets and user-local toolchains
 - **Why**: `launchd` and `zsh -lc` do not source `~/.zshrc` or include `/opt/homebrew/bin` + `~/.local/bin` + `~/.bun/bin`, causing `gh`, `agy`, `claude`, and `GH_TOKEN` to appear missing in background runs.
 - **Rule**: Never rely on interactive shell profiles. Always inject explicit `PATH` and load machine secrets from dedicated `0600` env files (`~/.config/kobo/env`) via a checked-in wrapper script.
-- **Seen**: 2× (Fixed in `tools/kobo_loop_wrapper.sh` and `src/runtime/remote.zig`).
+- **Seen**: 2× (Fixed in `tools/kobo_loop_wrapper.sh` and `src/runtime/sandbox/remote.zig`).
 
 ### 12. Sandbox write allowlists must cover every language toolchain cache used by tickets
 - **Why**: macOS Seatbelt allowed `~/.cache/zig`, `~/.gemini`, and `~/.codex`, but not `~/.bun`, causing `agy` running `cd web && bun install` inside `META-T2` to fail/timeout until it manually overrode `--cache-dir`.
@@ -83,8 +83,8 @@ Inspired by `yetone/magpie`'s autonomous engineering loop: Meta-Factory code is 
 
 ### 16. Polling unfiltered GitHub Actions runs turns PR candidate-branch retries into production incident storms
 - **Why**: Unscoped `gh run list` ingested `pull_request` failures on `factory/*` candidate branches (`factory/META-T5` runs `46503732969`, `46501805446`, `46487578681`) as separate P1 production incidents (`META-T7`, `META-T8`, `META-T9`) while `main` remained green; additionally, non-verdict conclusions (`cancelled`, `skipped`, `stale`) must not mask active failures on default branches.
-- **Mechanical Guard (Graduated)**: `src/runtime/lifecycle.zig` scopes `gh run list` to the default branch (`main`/`master`) with `event`, and `src/engine/ci_watch.zig` + `src/sim_test.zig` enforce ignoring `factory/*` branches, `pull_request*` events, and non-verdict conclusions.
-- **Seen**: 3× (`META-T7`, `META-T8`, `META-T9`; graduated into `src/engine/ci_watch.zig`, `src/runtime/lifecycle.zig`, and `src/sim_test.zig`).
+- **Mechanical Guard (Graduated)**: `src/runtime/lifecycle.zig` scopes `gh run list` to the default branch (`main`/`master`) with `event`, and `src/engine/github/ci_watch.zig` + `src/sim_test.zig` enforce ignoring `factory/*` branches, `pull_request*` events, and non-verdict conclusions.
+- **Seen**: 3× (`META-T7`, `META-T8`, `META-T9`; graduated into `src/engine/github/ci_watch.zig`, `src/runtime/lifecycle.zig`, and `src/sim_test.zig`).
 
 ### 17. PR release hooks running inside git worktrees must be idempotent, refresh remote refs, and never `git checkout main`
 - **Why**: Running `git checkout main` after `gh pr merge --delete-branch` inside a sandbox worktree failed because `main` was already checked out in the parent repo, causing an already-merged ticket (`META-T7` / PR #14) to retry release and fail forever with `git push --force-with-lease (stale info)`; conflicting PRs (`META-T3` / PR #12) also hung waiting for CI checks GitHub never schedules.
@@ -96,4 +96,4 @@ Inspired by `yetone/magpie`'s autonomous engineering loop: Meta-Factory code is 
 - **Fix**: `cloudflared tunnel --protocol http2 run` (TCP; in `~/.config/kobo/run_tunnel.sh` on the node). The loop wrapper restarts cloudflared when the public health check fails but the local one passes. The worker now serves the last pushed snapshot, marked read-only, instead of passing an origin error to the browser.
 - **Kubernetes follow-up (same day)**: in OrbStack's k8s the same tunnel still failed (TLS EOF to 198.18.x) because OrbStack's `network_proxy: auto` sent pod TCP through the host's HTTP proxy, which cannot route a fake IP. `orb config set network_proxy none` makes pod traffic take the host stack (where the TUN maps fake IPs) and fixes it. The sidecar's liveness probe on cloudflared `/ready` replaces the wrapper's self-heal.
 - **Zig 0.16 streaming HTTP (2026-12-08)**: `http.BodyWriter.flush()` only sends what already reached the protocol writer. For SSE, call `body.writer.flush()` first (it chunk-encodes the body's own buffer), then `body.flush()`. Otherwise headers arrive and the stream stays silent. Also: `kobo serve` was single-threaded, so any long-lived request stalls the API. Connections now run in an `Io.Group`, with one mutex around the store.
-- **Typed SQL, not an ORM (2026-12-08)**: Zig has no mature ORM, and an ORM would hide the two dialects we must control. Following TigerBeetle, the Zig type is the contract and comptime does the plumbing. `db.run(sql, .{args})` and `db.query(Row, sql, .{args})` bind by position and decode columns into struct fields in order. Tables are declared once in `store_schema.zig` (`DocTable`), and the SQLite and Postgres DDL are both derived from that declaration. `tools/check_zig_style.sh` rejects raw `bindText`/`columnText` calls outside `db.zig`.
+- **Typed SQL, not an ORM (2026-12-08)**: Zig has no mature ORM, and an ORM would hide the two dialects we must control. Following TigerBeetle, the Zig type is the contract and comptime does the plumbing. `db.run(sql, .{args})` and `db.query(Row, sql, .{args})` bind by position and decode columns into struct fields in order. Tables are declared once in `runtime/store/schema.zig` (`DocTable`), and the SQLite and Postgres DDL are both derived from that declaration. `tools/check_zig_style.sh` rejects raw `bindText`/`columnText` calls outside `db.zig`.

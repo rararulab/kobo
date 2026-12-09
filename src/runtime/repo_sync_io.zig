@@ -1,16 +1,16 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
-const ci_watch = @import("../engine/ci_watch.zig");
+const ci_watch = @import("../engine/github/ci_watch.zig");
 const gh_engine = @import("../engine/github.zig");
-const feedback_mod = @import("../engine/feedback.zig");
-const repo_sync = @import("../engine/repo_sync.zig");
+const feedback_mod = @import("../engine/github/feedback.zig");
+const repo_sync = @import("../engine/github/repo_sync.zig");
 const store_mod = @import("store.zig");
 const lifecycle = @import("lifecycle.zig");
 const github_io = @import("github_io.zig");
 
 /// The coordinator's per-repo GitHub syncs (CI, issues, comment feedback, issue labels) run over
-/// every sync target (`engine/repo_sync.zig`): Kobo's own repo into the home project, and each
+/// every sync target (`engine/github/repo_sync.zig`): Kobo's own repo into the home project, and each
 /// venture's repo into that venture. A venture whose `gh` call fails is counted and skipped; the
 /// home repo's error still propagates, as it did before ventures were synced.
 pub const CiTotals = struct {

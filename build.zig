@@ -31,7 +31,7 @@ pub fn build(b: *std.Build) void {
     });
     pg_mod.addOptions("config", pg_opts);
     // `zig build test -Dpg-test-url=postgres://...` also runs the store against a live Postgres
-    // (src/runtime/pg_store_test.zig); empty skips it.
+    // (src/runtime/store/pg_test.zig); empty skips it.
     const test_opts = b.addOptions();
     test_opts.addOption([]const u8, "pg_url", b.option([]const u8, "pg-test-url", "Postgres URL for store tests") orelse "");
 

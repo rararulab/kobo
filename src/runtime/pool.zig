@@ -3,11 +3,11 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const scheduler = @import("../engine/scheduler.zig");
-const budget = @import("../engine/budget.zig");
+const budget = @import("../engine/billing/budget.zig");
 const store_mod = @import("store.zig");
 const driver = @import("driver.zig");
 const gateway_mod = @import("gateway.zig");
-const leases = @import("leases.zig");
+const leases = @import("pool/leases.zig");
 const model = @import("../core/model.zig");
 
 /// Imperative Multi-Threaded Worker Pool driving pure Sans-I/O `engine/scheduler.ScheduleQueue`.

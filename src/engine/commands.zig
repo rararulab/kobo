@@ -3,7 +3,7 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
-const feedback = @import("feedback.zig");
+const feedback = @import("github/feedback.zig");
 const github = @import("github.zig");
 
 /// Console/API commands as pure ledger transitions: parse, validate, mutate. Persistence and
