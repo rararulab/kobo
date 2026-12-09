@@ -17,7 +17,7 @@ export function DeliveryCard({ ticket, slug }: { ticket: Ticket; slug?: string }
             <span className="inline-flex min-w-0 items-center gap-1">
               <span className="text-muted-foreground">{s.label}</span>
               {s.value === null ? (
-                <span className="text-faint-foreground">—</span>
+                <span className="text-faint-foreground">未开始</span>
               ) : s.href ? (
                 <a
                   href={s.href}

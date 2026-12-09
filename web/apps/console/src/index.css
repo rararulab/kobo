@@ -1,6 +1,31 @@
 @import "tailwindcss";
 @import "@kobo/tokens/tokens.css";
 
+/* Helix Mono (SIL OFL 1.1, src/fonts/OFL.txt). The range leaves out quotes, dashes and the middle
+   dot, so Chinese punctuation comes from the Chinese face.
+   Weight 600 is Helix Bold: its SemiBold looks lighter than PingFang Semibold beside it. */
+@font-face {
+  font-family: "Helix Mono";
+  src: url("./fonts/HelixMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+0000-00B6, U+00B8-024F, U+2026, U+20AC, U+2190-21FF, U+2200-22FF, U+2500-25FF;
+}
+@font-face {
+  font-family: "Helix Mono";
+  src: url("./fonts/HelixMono-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+  unicode-range: U+0000-00B6, U+00B8-024F, U+2026, U+20AC, U+2190-21FF, U+2200-22FF, U+2500-25FF;
+}
+@font-face {
+  font-family: "Helix Mono";
+  src: url("./fonts/HelixMono-Bold.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+  unicode-range: U+0000-00B6, U+00B8-024F, U+2026, U+20AC, U+2190-21FF, U+2200-22FF, U+2500-25FF;
+}
+
 @theme inline {
   --color-app-shell: var(--app-shell);
   --color-page-canvas: var(--page-canvas);
@@ -46,28 +71,31 @@
   --color-state-danger: var(--state-danger);
 
   /* Strict semantic product type scale (eliminates ad-hoc half-pixel sizes) */
-  --text-micro: 11px;
-  --text-micro--line-height: 16px;
-  --text-caption: 12px;
-  --text-caption--line-height: 16px;
-  --text-label: 13px;
-  --text-label--line-height: 18px;
-  --text-body: 14px;
-  --text-body--line-height: 20px;
-  --text-title-sm: 16px;
-  --text-title-sm--line-height: 24px;
-  --text-title: 18px;
-  --text-title--line-height: 28px;
-  --text-title-lg: 20px;
-  --text-title-lg--line-height: 28px;
+  --text-micro: 0.6875rem;
+  --text-micro--line-height: 1rem;
+  --text-caption: 0.75rem;
+  --text-caption--line-height: 1rem;
+  --text-label: 0.8125rem;
+  --text-label--line-height: 1.125rem;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.25rem;
+  --text-title-sm: 1rem;
+  --text-title-sm--line-height: 1.5rem;
+  --text-title: 1.125rem;
+  --text-title--line-height: 1.75rem;
+  --text-title-lg: 1.25rem;
+  --text-title-lg--line-height: 1.75rem;
+  --text-figure: 1.75rem;
+  --text-figure--line-height: 2rem;
 
   --radius-sm: calc(var(--radius) * 0.5);
   --radius-md: calc(var(--radius) * 0.75);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.5);
+  --radius-xl: 0.5rem;
+  --radius-2xl: 0.625rem;
 
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Helix Mono", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "Helix Mono", ui-monospace, SFMono-Regular, Menlo, "PingFang SC", monospace;
 }
 
 @utility scrollbar-slim {
@@ -97,10 +125,21 @@
   html {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
   body {
     @apply bg-app-shell text-foreground font-sans text-body;
+  }
+  /* A monospace space is too wide between Chinese and digits. Code keeps the full cell. */
+  * {
+    word-spacing: -0.28em;
+  }
+  :is(pre, code, textarea, .font-mono),
+  :is(pre, code, .font-mono) * {
+    word-spacing: 0;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
   h1,
   h2,

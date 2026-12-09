@@ -127,7 +127,7 @@ export function Composer({
                   className={cn(
                     "rounded-md px-3 py-1 text-label",
                     mode === m
-                      ? "bg-surface text-foreground shadow-sm"
+                      ? "bg-[var(--seg-active)] text-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >

@@ -217,7 +217,7 @@ export function MarkdownContent({ content, className }: MarkdownContentProps) {
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "mt-[3px] inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border text-[10px]",
+                    "mt-[3px] inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border text-micro",
                     it.checked
                       ? "border-[var(--state-live)] bg-[var(--state-live-soft)] text-[var(--state-live)]"
                       : "border-surface-border text-transparent",

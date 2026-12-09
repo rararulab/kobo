@@ -18,9 +18,9 @@ const buttonVariants = cva(
         ghost: "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
       },
       size: {
-        default: "h-8 px-3",
-        sm: "h-7 rounded-md px-2.5 text-caption",
-        icon: "h-8 w-8 p-0",
+        default: "h-8 px-3 pointer-coarse:h-11 pointer-coarse:px-4",
+        sm: "h-7 pointer-coarse:h-9 rounded-md px-2.5 text-caption",
+        icon: "h-8 w-8 p-0 pointer-coarse:size-11",
       },
     },
     defaultVariants: {

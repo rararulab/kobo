@@ -12,7 +12,7 @@ import { ProjectsView } from "@/components/projects-view";
 import { ReceiptsView } from "@/components/receipts-view";
 import { SpendView } from "@/components/spend-view";
 import { TicketDetail } from "@/components/ticket-detail";
-import { type ConsoleView, TopNav } from "@/components/top-nav";
+import { type ConsoleView, TopNav, VIEW_TABS } from "@/components/top-nav";
 import { type IssueLayoutMode, Topbar } from "@/components/topbar";
 import { Button } from "@/components/ui/button";
 import { Section } from "@/components/ui/section";
@@ -20,13 +20,14 @@ import { useRoute } from "@/hooks/use-route";
 import { useTelemetry } from "@/hooks/use-telemetry";
 import { useTheme } from "@/hooks/use-theme";
 import { eventMatches, gateMatches } from "@/lib/console";
+import { cn } from "@/lib/utils";
 import { extractRuns, filterTickets, selectAgentAlerts, selectAgentCounts } from "@kobo/sdk";
 import { Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentHealthBanner } from "./components/agent-health-banner";
 
 const VIEW_LEADS: Record<ConsoleView, string> = {
-  overview: "你的项目做到哪了，有没有事等你处理。",
+  overview: "",
   pipeline: "工厂正在规划、开发、验证或等你处理的所有工单。",
   gates: "只有你能做的决定。你回复之前，工厂会一直在这里等。",
   projects: "每个项目的进度、花费和最近一次发布。点开看它的需求。",
@@ -219,12 +220,16 @@ export function App() {
   }
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-app-shell text-foreground">
+    <div className="flex h-dvh flex-col overflow-hidden bg-app-shell text-foreground">
       <TopNav
         view={view}
         badges={{ gates: pendingGates, incidents: openIncidents }}
         theme={theme}
         syncing={syncing}
+        connected={connected}
+        connLabel={connLabel}
+        autoRefresh={autoRefresh}
+        onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
         loopTriggering={loopTriggering}
         authUser={auth?.user}
         authMode={auth?.mode}
@@ -237,7 +242,7 @@ export function App() {
       />
 
       <div className="scrollbar-slim min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col">
+        <div className="mx-auto flex min-h-full w-full max-w-[1200px] flex-col">
           {selectedTicket ? (
             <div className="m-2 flex-1 overflow-hidden rounded-2xl border border-surface-border bg-surface shadow-[var(--surface-shadow)] sm:m-4">
               <TicketDetail
@@ -263,27 +268,27 @@ export function App() {
             </div>
           ) : (
             <>
-              <Topbar
-                lead={VIEW_LEADS[view]}
-                showLayoutToggle={view === "pipeline"}
-                // Agents are shared across projects and have nothing to search.
-                showFilters={!["overview", "gateway", "projects", "spend"].includes(view)}
-                layoutMode={layoutMode}
-                projects={projects}
-                selectedProject={selectedProject}
-                projectCounts={projectCounts}
-                search={search}
-                searchInputRef={searchRef}
-                connected={connected}
-                connLabel={connLabel}
-                autoRefresh={autoRefresh}
-                onLayoutModeChange={setLayoutMode}
-                onToggleProject={(pid) =>
-                  navigate({ project: pid === selectedProject ? "" : pid, ticketId: "" })
-                }
-                onSearchChange={setSearch}
-                onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
-              />
+              {/* The overview and a project's page open with their own heading. */}
+              {view === "overview" || (view === "projects" && selectedTicketId) ? null : (
+                <Topbar
+                  title={VIEW_TABS.find((t) => t.id === view)?.label ?? ""}
+                  lead={VIEW_LEADS[view]}
+                  showLayoutToggle={view === "pipeline"}
+                  // Agents are shared across projects and have nothing to search.
+                  showFilters={!["overview", "gateway", "projects", "spend"].includes(view)}
+                  layoutMode={layoutMode}
+                  projects={projects}
+                  selectedProject={selectedProject}
+                  projectCounts={projectCounts}
+                  search={search}
+                  searchInputRef={searchRef}
+                  onLayoutModeChange={setLayoutMode}
+                  onToggleProject={(pid) =>
+                    navigate({ project: pid === selectedProject ? "" : pid, ticketId: "" })
+                  }
+                  onSearchChange={setSearch}
+                />
+              )}
 
               {data?.source?.mode === "snapshot" ? (
                 <output className="mx-3 mb-6 block rounded-xl border border-surface-border bg-[var(--state-warn-soft)] px-4 py-2.5 text-label text-[var(--state-warn)] sm:mx-6">
@@ -300,17 +305,31 @@ export function App() {
                 />
               )}
 
-              <main className="flex-1 px-3 pb-10 sm:px-6">
+              <main
+                className={cn(
+                  "flex-1 px-3 pb-24 sm:px-6 md:pb-10",
+                  view === "projects" && selectedTicketId && "pt-8",
+                )}
+              >
                 {loading ? (
-                  <div className="grid grid-cols-1 gap-3 p-4 md:grid-cols-3">
-                    <div className="h-64 rounded-xl bg-surface opacity-70" />
-                    <div className="h-64 rounded-xl bg-surface opacity-70" />
-                    <div className="h-64 rounded-xl bg-surface opacity-70" />
-                  </div>
+                  <output
+                    aria-label="加载中"
+                    className="block animate-pulse divide-y divide-border rounded-2xl border border-surface-border bg-surface"
+                  >
+                    {["w-32", "w-44", "w-24"].map((w) => (
+                      <span key={w} className="flex items-center gap-3.5 px-5 py-4">
+                        <span className="h-8 w-8 rounded-lg bg-muted" />
+                        <span className="flex flex-col gap-2">
+                          <span className={`h-3.5 rounded-md bg-muted ${w}`} />
+                          <span className="h-3 w-56 rounded-md bg-muted" />
+                        </span>
+                      </span>
+                    ))}
+                  </output>
                 ) : error && !data ? (
                   <div className="px-6 py-20 text-center">
-                    <h2 className="mb-1.5 text-sm font-semibold">无法连接 Kobo 遥测</h2>
-                    <p className="mx-auto mb-4 max-w-[46ch] text-xs text-muted-foreground">
+                    <h2 className="mb-1.5 text-body font-semibold">无法连接 Kobo 遥测</h2>
+                    <p className="mx-auto mb-4 max-w-[46ch] text-caption text-muted-foreground">
                       {error}。请确认工作节点上的 <code className="font-mono">kobo serve</code>{" "}
                       正在运行，或检查 Cloudflare Tunnel 状态。
                     </p>
@@ -326,13 +345,14 @@ export function App() {
                     requirements={data?.requirements}
                     inCluster={data?.agent_connect?.in_cluster ?? false}
                     agents={agentCounts}
-                    activeRuns={activeRuns.length}
+                    activeRuns={activeRuns}
+                    events={events}
+                    onOpenTicket={openTicket}
                     nowSec={data?.node.timestamp ?? Math.floor(Date.now() / 1000)}
                     onOpenProject={(id) => navigate({ view: "projects", ticketId: id })}
                     onOpenInbox={(pid) => navigate({ view: "gates", ticketId: "", project: pid })}
                     onOpenAgents={() => setView("gateway")}
                     onOpenSpend={() => setView("spend")}
-                    onOpenComposer={openComposer}
                   />
                 ) : view === "pipeline" ? (
                   <>
@@ -374,6 +394,8 @@ export function App() {
                     intakeJobs={intakeJobs}
                     requirements={data?.requirements}
                     inCluster={data?.agent_connect?.in_cluster ?? false}
+                    events={events}
+                    activeRuns={activeRuns}
                     projectCounts={projectCounts}
                     projectId={selectedTicketId}
                     client={client}
@@ -418,6 +440,7 @@ export function App() {
                           .includes(search.trim().toLowerCase()),
                     )}
                     events={events.filter((ev) => eventMatches(ev, selectedProject, search))}
+                    tickets={tickets}
                     selfUpgrade={data?.self_upgrade}
                     onSelectTicket={openTicket}
                   />
@@ -479,7 +502,7 @@ export function App() {
       {toastMsg ? (
         <div
           aria-live="polite"
-          className="fixed bottom-20 right-4 md:bottom-4 z-40 rounded-lg border border-surface-border bg-popover px-3.5 py-2 text-xs font-medium text-popover-foreground shadow-lg"
+          className="fixed bottom-20 right-4 md:bottom-4 z-40 rounded-lg border border-surface-border bg-popover px-3.5 py-2 text-caption font-medium text-popover-foreground shadow-lg"
         >
           {toastMsg}
         </div>

@@ -1,11 +1,11 @@
+import { ActivityLog } from "@/components/activity-log";
 import { Section } from "@/components/ui/section";
-import { collapseEvents, eventKindLabel, formatEventTime } from "@/lib/console";
 import { cn } from "@/lib/utils";
 import {
   type Incident,
   type LedgerEvent,
   type SelfUpgradeState,
-  getEventMessage,
+  type Ticket,
   shortSha,
 } from "@kobo/sdk";
 
@@ -24,6 +24,7 @@ export function splitSummaryUrl(summary: string): [string, string] {
 interface IncidentsViewProps {
   incidents: Incident[];
   events: LedgerEvent[];
+  tickets: Ticket[];
   selfUpgrade?: SelfUpgradeState;
   onSelectTicket: (ticketId: string) => void;
 }
@@ -32,10 +33,11 @@ interface IncidentsViewProps {
 export function IncidentsView({
   incidents,
   events,
+  tickets,
   selfUpgrade,
   onSelectTicket,
 }: IncidentsViewProps) {
-  const recentEvents = collapseEvents(events.slice(-40).reverse(), getEventMessage);
+  const recentEvents = events.slice(-40).reverse();
   const sorted = [...incidents].sort(
     (a, b) => Number(a.status === "resolved") - Number(b.status === "resolved"),
   );
@@ -148,38 +150,12 @@ export function IncidentsView({
             还没有账本事件。
           </div>
         ) : (
-          recentEvents.map(({ ev, count }, idx) => (
-            <div
-              key={`${idx}-${ev.seq}`}
-              className="flex items-baseline gap-3 px-4 py-2.5 text-label"
-            >
-              <span className="shrink-0 whitespace-nowrap tabular-nums text-faint-foreground sm:w-20">
-                {formatEventTime(ev.timestamp)}
-              </span>
-              <span className="min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]">
-                {getEventMessage(ev) || eventKindLabel(ev.kind)}
-                {count > 1 ? (
-                  <span className="ml-1.5 tabular-nums text-muted-foreground">×{count}</span>
-                ) : null}
-                <span className="ml-2 text-caption text-faint-foreground" title={ev.kind}>
-                  {eventKindLabel(ev.kind)}
-                </span>
-              </span>
-              {ev.entity_id.includes("-T") ? (
-                <button
-                  type="button"
-                  onClick={() => onSelectTicket(ev.entity_id)}
-                  className="shrink-0 cursor-pointer font-mono text-caption text-[var(--brand)] hover:underline"
-                >
-                  {ev.entity_id}
-                </button>
-              ) : (
-                <span className="shrink-0 font-mono text-caption text-muted-foreground">
-                  {ev.entity_id || ev.project_id}
-                </span>
-              )}
-            </div>
-          ))
+          <ActivityLog
+            events={recentEvents}
+            tickets={tickets}
+            onOpenTicket={onSelectTicket}
+            limit={40}
+          />
         )}
       </Section>
     </div>

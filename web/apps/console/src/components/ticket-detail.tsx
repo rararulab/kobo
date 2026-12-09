@@ -1,3 +1,4 @@
+import { ActivityLog } from "@/components/activity-log";
 import { DeliveryCard } from "@/components/delivery-card";
 import { GateCard } from "@/components/gate-card";
 import { LiveRunCard } from "@/components/live-run-panel";
@@ -13,13 +14,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Section } from "@/components/ui/section";
 import {
   CLOSED_STAGES,
   TERMINAL_STAGES,
   actionErrorText,
-  collapseEvents,
-  eventKindLabel,
-  formatEventTime,
   parseDollarsToCents,
 } from "@/lib/console";
 import { cn } from "@/lib/utils";
@@ -34,7 +33,6 @@ import {
   type UsageRecord,
   formatDuration,
   formatUsd,
-  getEventMessage,
   isShaPinned,
   matchesTicketId,
   selectTicketActiveRuns,
@@ -131,13 +129,13 @@ function RunTimelineCard({
         ) : (
           <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         )}
-        <span className="rounded-md bg-surface-raised px-1.5 py-0.5 font-mono text-[10.5px] font-medium uppercase text-foreground">
+        <span className="rounded-md bg-surface-raised px-1.5 py-0.5 font-mono text-micro font-medium uppercase text-foreground">
           {run.stage}
         </span>
-        <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate font-mono text-micro text-muted-foreground">
           {run.command || run.run_id}
         </span>
-        <span className="hidden items-center gap-1 font-mono text-[11px] text-faint-foreground sm:inline-flex">
+        <span className="hidden items-center gap-1 font-mono text-micro text-faint-foreground sm:inline-flex">
           <Clock className="h-3 w-3" />
           {formatDuration(run.duration_ms)}
         </span>
@@ -155,7 +153,7 @@ function RunTimelineCard({
                   type="button"
                   onClick={() => setTab("stdout")}
                   className={cn(
-                    "cursor-pointer rounded-md px-2 py-0.5 font-mono text-[11px] transition-colors",
+                    "cursor-pointer rounded-md px-2 py-0.5 font-mono text-micro transition-colors",
                     tab === "stdout"
                       ? "bg-surface-selected text-foreground"
                       : "text-muted-foreground hover:text-foreground",
@@ -167,7 +165,7 @@ function RunTimelineCard({
                   type="button"
                   onClick={() => setTab("stderr")}
                   className={cn(
-                    "cursor-pointer rounded-md px-2 py-0.5 font-mono text-[11px] transition-colors",
+                    "cursor-pointer rounded-md px-2 py-0.5 font-mono text-micro transition-colors",
                     tab === "stderr"
                       ? "bg-surface-selected text-foreground"
                       : "text-muted-foreground hover:text-foreground",
@@ -177,9 +175,7 @@ function RunTimelineCard({
                 </button>
               </div>
               <div className="flex items-center gap-2">
-                <span className="font-mono text-[10.5px] text-faint-foreground">
-                  {run.file_name}
-                </span>
+                <span className="font-mono text-micro text-faint-foreground">{run.file_name}</span>
                 <Button variant="ghost" size="sm" onClick={() => void copyOutput()}>
                   <Copy className="h-3 w-3" />
                   复制
@@ -188,12 +184,12 @@ function RunTimelineCard({
             </div>
 
             {run.command ? (
-              <div className="border-b border-surface-border/50 px-3.5 py-1.5 font-mono text-[11px] text-primary">
+              <div className="border-b border-surface-border/50 px-3.5 py-1.5 font-mono text-micro text-primary">
                 $ {run.command}
               </div>
             ) : null}
 
-            <pre className="scrollbar-slim m-0 max-h-80 overflow-auto whitespace-pre-wrap break-words px-3.5 py-3 font-mono text-[11.5px] leading-relaxed text-muted-foreground">
+            <pre className="scrollbar-slim m-0 max-h-80 overflow-auto whitespace-pre-wrap break-words px-3.5 py-3 font-mono text-micro leading-relaxed text-muted-foreground">
               {tab === "stdout" ? run.stdout || "（stdout 为空）" : run.stderr || "（stderr 为空）"}
             </pre>
           </div>
@@ -253,7 +249,7 @@ export function TicketDetail({
             工单
           </Button>
           <span className="text-faint-foreground">/</span>
-          <span className="font-mono text-xs font-medium text-foreground">{ticket.id}</span>
+          <span className="font-mono text-caption font-medium text-foreground">{ticket.id}</span>
           <KindPill kind={ticket.kind} />
         </div>
         {TERMINAL_STAGES.has(ticket.stage) ? null : (
@@ -289,11 +285,13 @@ export function TicketDetail({
             <div>
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 <StageIcon stage={ticket.stage} className="h-4 w-4" />
-                <span className="text-xs font-medium text-muted-foreground">
+                <span className="text-caption font-medium text-muted-foreground">
                   {STAGE_LABELS[ticket.stage]}
                 </span>
                 <span className="text-faint-foreground">·</span>
-                <span className="font-mono text-xs text-faint-foreground">{ticket.project_id}</span>
+                <span className="font-mono text-caption text-faint-foreground">
+                  {ticket.project_id}
+                </span>
                 <TicketFlags ticket={ticket} project={project} />
               </div>
               <div className="flex items-start gap-2">
@@ -321,7 +319,7 @@ export function TicketDetail({
             {pendingGate ? (
               <section
                 aria-label="等你处理"
-                className="overflow-hidden rounded-xl border border-[var(--state-warn)]/40 bg-[var(--state-warn-soft)]"
+                className="overflow-hidden rounded-2xl border border-[var(--state-warn)]/40 bg-surface"
               >
                 <GateCard
                   gate={pendingGate}
@@ -334,16 +332,14 @@ export function TicketDetail({
             ) : null}
 
             <section aria-label="需求说明" className="kobo-enter">
-              <h2 className="mb-2 text-micro font-medium uppercase tracking-wider text-faint-foreground">
-                说明
-              </h2>
+              <h2 className="mb-2 text-label font-medium text-muted-foreground">说明</h2>
               <div className="rounded-xl border-[0.5px] border-surface-border bg-surface/60 px-5 py-4 shadow-[var(--surface-shadow)]">
                 <CollapsibleBrief brief={ticket.brief || "暂无详细说明。"} />
               </div>
             </section>
 
             {lease ? (
-              <p className="text-xs text-muted-foreground">
+              <p className="text-caption text-muted-foreground">
                 工作节点 <span className="font-mono">{lease.owner}</span>{" "}
                 正在处理此工单，租约到期时间{" "}
                 {new Date(lease.expires_at * 1000).toLocaleTimeString()}
@@ -354,7 +350,7 @@ export function TicketDetail({
 
             {ticketActiveRuns.length > 0 ? (
               <section aria-label="正在运行的智能体">
-                <h2 className="mb-2.5 text-micro font-medium uppercase tracking-wider text-[var(--state-active)]">
+                <h2 className="mb-2.5 text-label font-medium text-[var(--state-active)]">
                   智能体实时输出（{ticketActiveRuns.length}）
                 </h2>
                 <div className="flex flex-col gap-3">
@@ -367,10 +363,8 @@ export function TicketDetail({
 
             <section aria-label="流水线进度">
               <div className="mb-2 flex items-center justify-between">
-                <h2 className="text-[11px] font-semibold uppercase tracking-wider text-faint-foreground">
-                  流水线阶段
-                </h2>
-                <span className="font-mono text-[11px] text-muted-foreground">
+                <h2 className="text-label font-medium text-muted-foreground">流水线阶段</h2>
+                <span className="font-mono text-micro text-muted-foreground">
                   {stepIdx >= 0 ? `第 ${stepIdx + 1} / ${PIPELINE_STEPS.length} 步` : ticket.stage}
                 </span>
               </div>
@@ -390,7 +384,7 @@ export function TicketDetail({
                       />
                       <span
                         className={cn(
-                          "truncate text-[10.5px]",
+                          "truncate text-micro",
                           current
                             ? "font-semibold text-foreground"
                             : done
@@ -410,19 +404,19 @@ export function TicketDetail({
               <div className="mb-2.5 flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
-                  <h2 className="text-[11px] font-semibold uppercase tracking-wider text-faint-foreground">
+                  <h2 className="text-label font-medium text-muted-foreground">
                     运行时间线（{ticketRuns.length}）
                   </h2>
                 </div>
                 {ticketUsage.length > 0 ? (
-                  <span className="font-mono text-[11px] text-faint-foreground">
+                  <span className="font-mono text-micro text-faint-foreground">
                     {ticketUsage.length} 次智能体调用
                   </span>
                 ) : null}
               </div>
 
               {ticketRuns.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-surface-border px-4 py-8 text-center text-xs text-muted-foreground">
+                <div className="rounded-xl border border-dashed border-surface-border px-4 py-8 text-center text-caption text-muted-foreground">
                   <code className="font-mono">{ticket.id}</code> 还没有运行记录。
                 </div>
               ) : (
@@ -440,36 +434,9 @@ export function TicketDetail({
             </section>
 
             {ticketEvents.length > 0 ? (
-              <section aria-label="动态">
-                <h2 className="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-faint-foreground">
-                  动态（{ticketEvents.length}）
-                </h2>
-                <div className="divide-y divide-surface-border/60 rounded-xl border border-surface-border bg-surface/50">
-                  {collapseEvents(ticketEvents, getEventMessage)
-                    .slice(0, 20)
-                    .map(({ ev, count }, idx) => (
-                      <div
-                        key={`${idx}-${ev.seq}`}
-                        className="flex items-start gap-3 px-3.5 py-2.5 text-xs"
-                      >
-                        <Badge variant="default" className="shrink-0 text-[10px]" title={ev.kind}>
-                          {eventKindLabel(ev.kind)}
-                        </Badge>
-                        <span className="min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]">
-                          {getEventMessage(ev) || ev.actor}
-                          {count > 1 ? (
-                            <span className="ml-1.5 tabular-nums text-muted-foreground">
-                              ×{count}
-                            </span>
-                          ) : null}
-                        </span>
-                        <span className="shrink-0 font-mono text-[10.5px] text-faint-foreground">
-                          {formatEventTime(ev.timestamp)}
-                        </span>
-                      </div>
-                    ))}
-                </div>
-              </section>
+              <Section label="动态" count={ticketEvents.length}>
+                <ActivityLog events={ticketEvents} activeRuns={ticketActiveRuns} />
+              </Section>
             ) : null}
           </div>
         </div>
@@ -480,10 +447,8 @@ export function TicketDetail({
         >
           <div className="flex flex-col gap-5">
             <div>
-              <h2 className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-faint-foreground">
-                属性
-              </h2>
-              <dl className="grid grid-cols-[92px_1fr] items-center gap-y-2.5 text-xs">
+              <h2 className="mb-3 text-label font-medium text-muted-foreground">属性</h2>
+              <dl className="grid grid-cols-[92px_1fr] items-center gap-y-2.5 text-caption">
                 <dt className="text-muted-foreground">状态</dt>
                 <dd className="flex items-center gap-1.5 font-medium text-foreground">
                   <StageIcon stage={ticket.stage} />
@@ -510,7 +475,7 @@ export function TicketDetail({
                         kind={latestUsage.agent_kind}
                         size="xs"
                       />
-                      <span className="truncate font-mono text-[11.5px] text-foreground">
+                      <span className="truncate font-mono text-micro text-foreground">
                         {latestUsage.profile_id}
                       </span>
                     </>
@@ -528,7 +493,7 @@ export function TicketDetail({
             </div>
 
             <div className="border-t border-surface-border pt-4">
-              <div className="mb-1.5 flex items-center justify-between text-xs">
+              <div className="mb-1.5 flex items-center justify-between text-caption">
                 <span className="text-muted-foreground">预算</span>
                 <BudgetField ticket={ticket} client={client} disabled={locked} onDone={onChanged} />
               </div>
@@ -545,9 +510,7 @@ export function TicketDetail({
 
             <div className="border-t border-surface-border pt-4">
               <div className="mb-2.5 flex items-center justify-between">
-                <h2 className="text-[11px] font-semibold uppercase tracking-wider text-faint-foreground">
-                  SHA 锁定
-                </h2>
+                <h2 className="text-label font-medium text-muted-foreground">SHA 锁定</h2>
                 <Badge variant={pinned ? "live" : "default"}>{pinned ? "已锁定" : "未锁定"}</Badge>
               </div>
               <div className="flex flex-col gap-2">
@@ -567,10 +530,10 @@ export function TicketDetail({
                       key={label}
                       className="flex items-center justify-between rounded-lg border border-surface-border/70 bg-surface px-2.5 py-1.5"
                     >
-                      <span className="text-[11px] text-muted-foreground">{label}</span>
+                      <span className="text-micro text-muted-foreground">{label}</span>
                       <span
                         className={cn(
-                          "inline-flex items-center gap-1 font-mono text-[11px]",
+                          "inline-flex items-center gap-1 font-mono text-micro",
                           matches ? "text-[var(--state-live)]" : "text-foreground",
                         )}
                       >
@@ -624,11 +587,9 @@ function FeedbackSection({
 
   return (
     <section aria-label="反馈" className="flex flex-col gap-2">
-      <h2 className="text-micro font-medium uppercase tracking-wider text-faint-foreground">
-        反馈
-      </h2>
+      <h2 className="text-label font-medium text-muted-foreground">反馈</h2>
       {deps.length > 0 ? (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-caption text-muted-foreground">
           等待：<span className="font-mono">{deps.join(", ")}</span>
         </p>
       ) : null}
@@ -649,7 +610,7 @@ function FeedbackSection({
         placeholder={
           closed ? "工单已结束，不再接收反馈。" : "写给智能体的反馈，下一轮开发时会带上（⌘↵ 发送）"
         }
-        className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+        className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-caption disabled:cursor-not-allowed disabled:opacity-60"
       />
       <div>
         <Button
@@ -890,7 +851,7 @@ function PriorityField({
           const p = Number(e.target.value) as 0 | 1 | 2 | 3;
           void run({ action: "set_priority", priority: p }, `优先级改为 P${p}`);
         }}
-        className="h-6 cursor-pointer rounded-md border border-transparent bg-transparent px-1 text-xs text-foreground hover:border-input disabled:cursor-default disabled:hover:border-transparent"
+        className="h-6 cursor-pointer rounded-md border border-transparent bg-transparent px-1 text-caption text-foreground hover:border-input disabled:cursor-default disabled:hover:border-transparent"
       >
         {PRIORITY_LABEL.map((label, p) => (
           <option key={label} value={p}>
@@ -930,7 +891,7 @@ function BudgetField({
   if (draft === null) {
     return (
       <span className="flex items-center gap-1">
-        <span className="font-mono text-[11.5px] tabular-nums text-foreground">
+        <span className="font-mono text-micro tabular-nums text-foreground">
           {formatUsd(ticket.spent_cents)} / {formatUsd(ticket.budget_cents)}
         </span>
         {disabled ? null : (
@@ -967,7 +928,7 @@ function BudgetField({
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => e.key === "Escape" && setDraft(null)}
-        className="h-6 w-20 px-1.5 text-xs tabular-nums"
+        className="h-6 w-20 px-1.5 text-caption tabular-nums"
       />
       <Button type="submit" size="sm" className="h-6 px-2" disabled={busy || !valid}>
         保存
@@ -1020,7 +981,7 @@ function EditTicketDialog({
           value={brief}
           onChange={(e) => setBrief(e.target.value)}
           rows={10}
-          className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed"
+          className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-caption leading-relaxed"
         />
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={() => onOpenChange(false)}>

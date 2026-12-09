@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
 
-/** A plain gray label over one white rounded card of hairline-divided rows (see DESIGN.md). */
+/** A plain label over one white rounded card of hairline-divided rows (see DESIGN.md). */
 export function Section({
   label,
   count,
@@ -17,8 +17,8 @@ export function Section({
 }) {
   return (
     <section aria-label={label}>
-      <div className="mb-2 flex items-center gap-2 px-1">
-        <span className="text-label font-medium text-muted-foreground">{label}</span>
+      <div className="mb-2 flex items-center gap-2">
+        <span className="text-body font-semibold text-foreground">{label}</span>
         {count !== undefined ? (
           <span className="text-label tabular-nums text-faint-foreground">{count}</span>
         ) : null}

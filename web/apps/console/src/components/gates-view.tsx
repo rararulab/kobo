@@ -118,7 +118,7 @@ export function GatesView({
                           ? new Date(g.resolved_at * 1000).toLocaleString("zh-CN", {
                               hour12: false,
                             })
-                          : "—"}
+                          : "未记录"}
                       </dd>
                       {added ? (
                         <>
@@ -128,13 +128,13 @@ export function GatesView({
                       ) : null}
                       <dt className="text-muted-foreground">备注</dt>
                       <dd className="text-foreground [overflow-wrap:anywhere]">
-                        {g.resolution_note || "—"}
+                        {g.resolution_note || "无"}
                       </dd>
                     </dl>
                     <div>
                       <div className="mb-1 text-caption text-muted-foreground">原始请求</div>
                       <div className="rounded-lg border-[0.5px] border-surface-border bg-surface px-3 py-2">
-                        <MarkdownContent content={g.prompt || "—"} />
+                        <MarkdownContent content={g.prompt || "无"} />
                       </div>
                     </div>
                     {g.ticket_id ? (

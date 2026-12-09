@@ -1,3 +1,4 @@
+import { ActivityLog } from "@/components/activity-log";
 import { GateCard } from "@/components/gate-card";
 import { NoProjects } from "@/components/no-projects";
 import { Dot, ProjectInitial, STATUS_DOT } from "@/components/overview-view";
@@ -22,14 +23,17 @@ import {
 } from "@/lib/overview";
 import { cn } from "@/lib/utils";
 import {
+  type ActiveRunRecord,
   type HumanGate,
   type IntakeJob,
   type KoboClient,
+  type LedgerEvent,
   type Project,
   type ReleaseReceipt,
   type RequirementCounts,
   type Ticket,
   formatUsd,
+  matchesTicketId,
 } from "@kobo/sdk";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
@@ -46,6 +50,9 @@ interface ProjectsViewProps {
   projects: Project[];
   tickets: Ticket[];
   gates: HumanGate[];
+  /** The newest ledger events of all projects, oldest first. */
+  events: LedgerEvent[];
+  activeRuns: ActiveRunRecord[];
   releases: ReleaseReceipt[];
   /** The newest planner requests of all projects; the detail page fetches its project's rest. */
   intakeJobs: IntakeJob[];
@@ -61,8 +68,7 @@ interface ProjectsViewProps {
   onResolved: (msg: string) => void;
 }
 
-function RepoLink({ slug }: { slug?: string }) {
-  if (!slug) return <span className="text-faint-foreground">—</span>;
+function RepoLink({ slug }: { slug: string }) {
   return (
     <a
       href={`https://github.com/${slug}`}
@@ -83,10 +89,10 @@ export function BudgetBar({ spent, budget }: { spent: number; budget: number }) 
       <div className="h-1.5 w-24 overflow-hidden rounded-full bg-surface-border">
         <div
           className={cn("h-full rounded-full", pct > 85 ? "bg-[var(--state-warn)]" : "bg-primary")}
-          style={{ width: `${Math.max(2, pct)}%` }}
+          style={{ width: spent > 0 ? `${Math.max(2, pct)}%` : 0 }}
         />
       </div>
-      <span className="font-mono text-caption tabular-nums text-muted-foreground">
+      <span className="w-28 text-caption tabular-nums text-muted-foreground">
         {formatUsd(spent)} / {formatUsd(budget)}
       </span>
     </div>
@@ -111,7 +117,7 @@ export function ProjectsView(p: ProjectsViewProps) {
   }
   if (p.projects.length === 0) return <NoProjects inCluster={p.inCluster} />;
   return (
-    <Section label="项目" count={p.projects.length}>
+    <Section label="全部" count={p.projects.length}>
       {p.projects.map((proj) => {
         const counts = p.projectCounts[proj.id] ?? { active: 0, total: 0 };
         const release = latestRelease(p.releases, proj.id, false);
@@ -123,7 +129,7 @@ export function ProjectsView(p: ProjectsViewProps) {
             onClick={() => p.onOpenProject(proj.id)}
             className="flex w-full cursor-pointer flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-surface-hover sm:px-5"
           >
-            <div className="flex min-w-0 flex-1 basis-64 items-center gap-3.5">
+            <div className="flex min-w-0 flex-1 basis-56 items-center gap-3.5">
               <ProjectInitial name={name} />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-title-sm font-medium text-foreground">{name}</div>
@@ -139,10 +145,12 @@ export function ProjectsView(p: ProjectsViewProps) {
               </div>
             </div>
             <BudgetBar spent={proj.spent_cents} budget={proj.budget_cents} />
-            <span className="shrink-0 rounded-full bg-[var(--seg-track)] px-2.5 py-1 text-caption tabular-nums text-muted-foreground">
-              每日 {capLabel(proj)}
+            <span className="shrink-0 text-caption tabular-nums text-muted-foreground sm:w-24">
+              {dailyCapCents(proj) === null
+                ? "每日不限"
+                : `每日 ${formatUsd(dailyCapCents(proj) ?? 0)}`}
             </span>
-            <span className="w-32 truncate text-caption text-muted-foreground">
+            <span className="truncate text-caption sm:w-24 text-muted-foreground">
               {release ? (
                 <>
                   {release.created_at ? `${shortDay(release.created_at)} ` : ""}
@@ -202,6 +210,8 @@ function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
   const reqs = projectRequirements(jobs, own, proj.id);
   const partial = settled && reqs.length < counts.total;
   const others = unlinkedTickets(own, reqs);
+  const recent = p.events.filter((ev) => ev.project_id === proj.id).reverse();
+  const running = p.activeRuns.filter((r) => own.some((t) => matchesTicketId(r.run_id, t.id)));
   const paper = latestRelease(p.releases, proj.id, true);
   const promoteGates = p.gates.filter(
     (g) => g.project_id === proj.id && g.category === "promote_live" && g.status === "pending",
@@ -213,12 +223,12 @@ function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
     <div className="flex flex-col gap-8">
       <div className="flex flex-col gap-1.5">
         <div>
-          <Button variant="ghost" size="sm" onClick={() => p.onOpenProject("")}>
+          <Button variant="ghost" size="sm" className="-ml-2.5" onClick={() => p.onOpenProject("")}>
             <ArrowLeft className="h-3.5 w-3.5" />
             项目
           </Button>
         </div>
-        <h1 className="flex flex-wrap items-center gap-2 text-title font-semibold">
+        <h1 className="flex flex-wrap items-center gap-2 text-figure font-semibold">
           {proj.name || proj.id}
           <span className="font-mono text-caption font-normal text-faint-foreground">
             {proj.id}
@@ -232,6 +242,18 @@ function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
           <StageCounts progress={progress} />
         </div>
       </div>
+
+      {recent.length + running.length > 0 ? (
+        <Section label="最近动态">
+          <ActivityLog
+            events={recent}
+            activeRuns={running}
+            tickets={own}
+            onOpenTicket={p.onOpenTicket}
+            limit={6}
+          />
+        </Section>
+      ) : null}
 
       {reqs.length > 0 ? (
         <Section
@@ -290,7 +312,7 @@ function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
       <Section label="设置" aside="只读">
         <dl className="grid grid-cols-[120px_1fr] gap-x-4 gap-y-2.5 px-4 py-3.5 text-label">
           <Row label="验证命令">
-            <code className="font-mono text-caption">{proj.verify_cmd || "—"}</code>
+            <code className="font-mono text-caption">{proj.verify_cmd || "未设置"}</code>
           </Row>
           <Row label="预算">
             <BudgetBar spent={proj.spent_cents} budget={proj.budget_cents} />

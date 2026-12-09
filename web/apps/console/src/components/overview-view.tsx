@@ -1,4 +1,8 @@
+import { ActivityLog } from "@/components/activity-log";
 import { NoProjects } from "@/components/no-projects";
+import { StageCounts, TicketLine } from "@/components/project-progress";
+import { Button } from "@/components/ui/button";
+import { Section } from "@/components/ui/section";
 import {
   type AgentAvailability,
   PROJECT_STATUS_LABEL,
@@ -13,16 +17,18 @@ import {
 } from "@/lib/overview";
 import { cn } from "@/lib/utils";
 import {
+  type ActiveRunRecord,
   type HumanGate,
   type IntakeJob,
+  type LedgerEvent,
   type Project,
   type ReleaseReceipt,
   type RequirementCounts,
   type Ticket,
   formatUsd,
 } from "@kobo/sdk";
-import { ArrowRight, ChevronDown, ChevronRight, Plus } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { useState } from "react";
 
 interface OverviewViewProps {
   projects: Project[];
@@ -35,14 +41,16 @@ interface OverviewViewProps {
   inCluster: boolean;
   agents: AgentAvailability;
   /** Agent runs in flight right now. */
-  activeRuns: number;
+  activeRuns: ActiveRunRecord[];
+  /** The newest ledger events, oldest first. */
+  events: LedgerEvent[];
   nowSec: number;
   onOpenProject: (id: string) => void;
+  onOpenTicket: (id: string) => void;
   /** The inbox, filtered to one project when given. */
   onOpenInbox: (projectId: string) => void;
   onOpenAgents: () => void;
   onOpenSpend: () => void;
-  onOpenComposer: () => void;
 }
 
 /** Color only for meaning: green moving, amber waiting, muted red stuck, gray resting. */
@@ -74,14 +82,14 @@ export function ProjectInitial({ name }: { name: string }) {
   );
 }
 
-function BigNumber({
-  value,
+function Fact({
   label,
+  value,
   tone,
   onClick,
 }: {
-  value: ReactNode;
   label: string;
+  value: string;
   tone?: string;
   onClick: () => void;
 }) {
@@ -89,16 +97,51 @@ function BigNumber({
     <button
       type="button"
       onClick={onClick}
-      className="flex cursor-pointer flex-col items-start rounded-lg px-2 py-1 text-left transition-colors duration-150 hover:bg-surface-hover"
+      className="cursor-pointer text-body text-muted-foreground transition-colors duration-150 hover:text-foreground"
     >
+      {label}
       <span
-        className="text-[28px] leading-8 font-semibold tabular-nums text-foreground"
+        className="ml-2 font-semibold text-foreground"
         style={tone ? { color: tone } : undefined}
       >
         {value}
       </span>
-      <span className="text-caption text-muted-foreground">{label}</span>
     </button>
+  );
+}
+
+/** The oldest thing only the founder can settle: the one solid block on the page. */
+function DecisionCard({
+  gate,
+  project,
+  more,
+  onOpen,
+}: {
+  gate: HumanGate;
+  project: string;
+  more: number;
+  onOpen: () => void;
+}) {
+  return (
+    <section
+      aria-label="等你决定"
+      className="flex flex-col items-start gap-3 rounded-2xl bg-[var(--signal)] p-5 text-[var(--signal-foreground)]"
+    >
+      <h2 className="text-body font-semibold">{project} 等你决定</h2>
+      <p className="line-clamp-6 whitespace-pre-line text-title-sm [overflow-wrap:anywhere]">
+        {gate.prompt.replace(/[#*`>]/g, "").trim()}
+      </p>
+      <div className="mt-1 flex items-center gap-3">
+        <button
+          type="button"
+          onClick={onOpen}
+          className="h-9 cursor-pointer rounded-lg bg-[var(--signal-foreground)] px-4 text-label font-semibold text-white transition-transform duration-150 focus-visible:outline-[var(--signal-foreground)] pointer-coarse:h-11 active:scale-[0.97]"
+        >
+          去决定
+        </button>
+        {more > 0 ? <span className="text-label">还有 {more} 件</span> : null}
+      </div>
+    </section>
   );
 }
 
@@ -107,13 +150,12 @@ interface Row {
   tickets: Ticket[];
   status: ProjectStatusResult;
   reqs: RequirementCounts;
-  pending: number;
 }
 
 /** The landing page: every project, how far along it is, and whether it needs the founder. */
 export function OverviewView(p: OverviewViewProps) {
   const [showAll, setShowAll] = useState(false);
-  const pendingGates = p.gates.filter((g) => g.status === "pending").length;
+  const pending = p.gates.filter((g) => g.status === "pending");
   const { enabled, connected, available } = p.agents;
   const rows: Row[] = p.projects
     .map((proj) => {
@@ -128,99 +170,89 @@ export function OverviewView(p: OverviewViewProps) {
         agents: p.agents,
         nowSec: p.nowSec,
       });
-      const pending = gates.filter((g) => g.status === "pending").length;
-      return { proj, tickets, status, reqs, pending };
+      return { proj, tickets, status, reqs };
     })
     .sort((a, b) => STATUS_RANK[a.status.status] - STATUS_RANK[b.status.status]);
   const shown = showAll ? rows : rows.slice(0, COLLAPSE_AFTER);
-  const liveColor =
+  const agentTone =
     enabled === 0 || available === 0
       ? "var(--state-danger)"
       : available < enabled
         ? "var(--state-warn)"
-        : "var(--state-live)";
+        : undefined;
+
+  const [gate] = pending;
+  const gateProject = p.projects.find((x) => x.id === gate?.project_id);
+  const recent = p.events.slice().reverse();
 
   return (
-    <div className="flex flex-col gap-8">
-      <section aria-label="实时">
-        <div className="mb-2 flex items-center gap-2 px-1 text-label">
-          <Dot color={liveColor} />
-          <span className="text-muted-foreground">实时 · 工厂正在做什么</span>
-        </div>
-        <div className="flex flex-col gap-4 rounded-2xl border border-surface-border bg-surface px-5 py-4 sm:flex-row sm:items-center">
-          <p className="min-w-0 flex-1 text-body text-foreground">
-            {factorySentence({
-              statuses: rows.map((r) => r.status.status),
-              pendingGates,
-              activeRuns: p.activeRuns,
-              agents: p.agents,
-            })}
-            {connected === 0 ? (
-              <button
-                type="button"
-                onClick={p.onOpenAgents}
-                className="ml-2 inline-flex cursor-pointer items-center gap-0.5 font-medium text-foreground underline-offset-4 hover:underline"
-              >
-                去接入
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            ) : null}
-          </p>
-          <div className="flex shrink-0 gap-4">
-            <BigNumber
-              value={`${available}/${enabled}`}
-              label="可用智能体"
-              tone={liveColor === "var(--state-live)" ? undefined : liveColor}
-              onClick={p.onOpenAgents}
-            />
-            <BigNumber
-              value={pendingGates}
-              label="待你处理"
-              tone={pendingGates > 0 ? "var(--state-warn)" : undefined}
-              onClick={() => p.onOpenInbox("")}
-            />
-            <BigNumber
-              value={formatUsd(todaySpentCents(p.projects, p.nowSec))}
-              label="今日花费"
-              onClick={p.onOpenSpend}
-            />
-          </div>
-        </div>
-      </section>
-
-      {available === 0 && connected > 0 ? (
-        <a
-          href="#/agents"
-          className="-mt-4 flex items-center gap-3 rounded-2xl border border-surface-border bg-surface px-5 py-3.5 text-body text-foreground transition-colors duration-150 hover:bg-surface-hover"
-        >
-          <Dot color="var(--state-warn)" />
-          <span className="min-w-0 flex-1">接入的智能体暂时都不可用，工厂停下了</span>
-          <span className="inline-flex shrink-0 items-center gap-1 font-medium">
-            去看看
-            <ArrowRight className="h-4 w-4" />
-          </span>
-        </a>
-      ) : null}
-
-      <section aria-label="项目">
-        <div className="mb-2 flex items-center gap-2 px-1 text-label">
-          <span className="font-medium text-muted-foreground">项目</span>
-          <span className="tabular-nums text-faint-foreground">{rows.length}</span>
-          {rows.length > 0 ? (
-            <button
-              type="button"
-              onClick={p.onOpenComposer}
-              className="ml-auto inline-flex cursor-pointer items-center gap-1 text-muted-foreground hover:text-foreground"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              新需求
-            </button>
+    <div className="flex flex-col gap-8 pt-8 sm:pt-12">
+      <header>
+        <h1 className="text-title-lg font-semibold text-foreground sm:text-figure sm:leading-[1.45]">
+          {/* Lines break between clauses, never inside a word. */}
+          {factorySentence({
+            statuses: rows.map((r) => r.status.status),
+            pendingGates: pending.length,
+            activeRuns: p.activeRuns.length,
+            agents: p.agents,
+          })
+            .split(/(?<=，)/)
+            .map((clause) => (
+              <span key={clause} className="inline-block">
+                {clause}
+              </span>
+            ))}
+        </h1>
+        <div className="mt-4 flex flex-wrap items-center gap-x-8 gap-y-2">
+          <Fact
+            label="可用智能体"
+            value={`${available}/${enabled}`}
+            tone={agentTone}
+            onClick={p.onOpenAgents}
+          />
+          <Fact
+            label="今日花费"
+            value={formatUsd(todaySpentCents(p.projects, p.nowSec))}
+            onClick={p.onOpenSpend}
+          />
+          {available === 0 ? (
+            <Button onClick={p.onOpenAgents}>
+              {connected === 0 ? "接入智能体" : "查看智能体"}
+            </Button>
           ) : null}
         </div>
+      </header>
+
+      <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_344px] lg:gap-6">
+        {/* On a phone the decision comes before the projects. */}
+        <div className="contents lg:order-2 lg:flex lg:flex-col lg:gap-6">
+          {gate ? (
+            <DecisionCard
+              gate={gate}
+              project={gateProject?.name || gate.project_id}
+              more={pending.length - 1}
+              onOpen={() => p.onOpenInbox(gate.project_id)}
+            />
+          ) : null}
+          {recent.length + p.activeRuns.length > 0 ? (
+            <div className="order-last min-w-0">
+              <Section label="最近动态">
+                <ActivityLog
+                  events={recent}
+                  activeRuns={p.activeRuns}
+                  tickets={p.tickets}
+                  onOpenTicket={p.onOpenTicket}
+                  limit={6}
+                />
+              </Section>
+            </div>
+          ) : null}
+        </div>
+
         {rows.length === 0 ? (
           <NoProjects inCluster={p.inCluster} />
         ) : (
-          <div className="divide-y divide-border overflow-hidden rounded-2xl border border-surface-border bg-surface">
+          <Section label="项目" count={rows.length}>
             {shown.map((r) => (
               <ProjectRow key={r.proj.id} {...p} {...r} />
             ))}
@@ -234,123 +266,70 @@ export function OverviewView(p: OverviewViewProps) {
                 <ChevronDown className="h-3.5 w-3.5" />
               </button>
             ) : null}
-          </div>
+          </Section>
         )}
-      </section>
+      </div>
     </div>
   );
 }
 
-/** "3 个需求，2 个已完成" when the work came from planner requests, else plain counts. */
-function progressFact(row: Row): string {
-  if (row.reqs.total > 0) return `${row.reqs.total} 个需求，${row.reqs.done} 个已完成`;
-  const pr = ticketProgress(row.tickets);
-  if (pr.total === 0) return "还没有任务";
-  const parts: [string, number][] = [
-    ["已完成", pr.done],
-    ["进行中", pr.active],
-    ["排队", pr.queued],
-    ["失败", pr.failed],
-  ];
-  return parts
-    .filter(([, n]) => n > 0)
-    .map(([l, n]) => `${l} ${n}`)
-    .join(" · ");
-}
-
 function ProjectRow(p: OverviewViewProps & Row) {
   const { proj, status } = p;
-  const name = proj.name || proj.id;
   const progress = ticketProgress(p.tickets);
   const outcome = latestOutcome(proj.id, p.tickets, p.releases);
-  // Why it is stuck leads when there is a why; the progress summary then moves to the third line.
-  const progressText = progressFact(p);
   const reasons = status.reasons.join("，");
-  const detail = [reasons ? progressText : "", outcome ? `最近：${outcome.text}` : ""]
-    .filter(Boolean)
-    .join(" · ");
   const over = proj.budget_cents > 0 && proj.spent_cents >= proj.budget_cents * 0.85;
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center">
-      <button
-        type="button"
-        onClick={() => p.onOpenProject(proj.id)}
-        className="flex min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-surface-hover sm:px-5"
-      >
-        <div className="flex min-w-0 flex-1 basis-64 items-center gap-3.5">
-          <ProjectInitial name={name} />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-title-sm font-medium text-foreground">
-              <span>{name}</span>
-              {proj.description ? (
-                <span className="ml-2 text-label font-normal text-muted-foreground">
-                  {proj.description}
-                </span>
-              ) : null}
-            </div>
-            <div className="flex min-w-0 items-center gap-1.5 text-label text-muted-foreground">
-              <Dot color={STATUS_DOT[status.status]} />
-              <span className="shrink-0">{PROJECT_STATUS_LABEL[status.status]}</span>
-              <span className="shrink-0 text-faint-foreground">·</span>
-              <span
-                className={cn(
-                  "truncate",
-                  status.status === "blocked" && "text-[var(--state-danger)]",
-                )}
-              >
-                {reasons || progressText}
-              </span>
-            </div>
-            {detail ? (
-              <div
-                className={cn(
-                  "mt-0.5 truncate text-caption",
-                  outcome?.tone === "danger"
-                    ? "text-[var(--state-danger)]"
-                    : "text-faint-foreground",
-                )}
-              >
-                {detail}
-              </div>
-            ) : null}
-          </div>
-        </div>
-        <div className="flex w-full shrink-0 items-center gap-3 pl-[46px] sm:w-auto sm:pl-0">
-          <div className="flex w-full flex-col gap-1 sm:w-36">
-            <div className="h-1 overflow-hidden rounded-full bg-[var(--seg-track)]">
-              <div
-                className="h-full rounded-full bg-[var(--state-live)]"
-                style={{ width: `${progress.pct}%` }}
-              />
-            </div>
-            <span className="text-caption tabular-nums text-muted-foreground">
-              {progress.total > 0
-                ? `完成 ${progress.pct}% · ${progress.done}/${progress.total}`
-                : "—"}
-            </span>
-          </div>
-          <span
-            title="已花 / 预算"
-            className={cn(
-              "shrink-0 rounded-full bg-[var(--seg-track)] px-2.5 py-1 text-caption tabular-nums",
-              over ? "text-[var(--state-warn)]" : "text-muted-foreground",
-            )}
-          >
-            {formatUsd(proj.spent_cents)}
-            {proj.budget_cents > 0 ? ` / ${formatUsd(proj.budget_cents)}` : ""}
-          </span>
-        </div>
-      </button>
-      {p.pending > 0 ? (
-        <button
-          type="button"
-          onClick={() => p.onOpenInbox(proj.id)}
-          className="mx-4 mb-3 inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-full bg-[var(--state-warn-soft)] px-3 py-1 text-label font-medium text-[var(--state-warn)] transition-opacity hover:opacity-80 sm:mx-0 sm:mr-5 sm:mb-0"
-        >
-          待你处理 {p.pending}
-          <ChevronRight className="h-3.5 w-3.5" />
-        </button>
+    <button
+      type="button"
+      onClick={() => p.onOpenProject(proj.id)}
+      className="flex w-full cursor-pointer flex-col px-5 py-5 text-left transition-colors duration-150 hover:bg-surface-hover"
+    >
+      <span className="flex w-full items-baseline gap-3">
+        <span className="shrink-0 text-title-lg font-semibold text-foreground">
+          {proj.name || proj.id}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-label text-muted-foreground">
+          {proj.description}
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-2 text-label text-foreground">
+          <Dot color={STATUS_DOT[status.status]} className="h-2 w-2" />
+          {PROJECT_STATUS_LABEL[status.status]}
+        </span>
+      </span>
+      <TicketLine progress={progress} className="my-4 h-3 w-full" />
+      <span className="flex w-full flex-wrap justify-between gap-x-4 text-label text-muted-foreground">
+        {progress.total > 0 ? <StageCounts progress={progress} /> : <span>还没有任务</span>}
+        <span title="已花 / 预算" className={over ? "text-[var(--state-warn)]" : undefined}>
+          {formatUsd(proj.spent_cents)}
+          {proj.budget_cents > 0 ? ` / ${formatUsd(proj.budget_cents)}` : ""}
+        </span>
+      </span>
+      {p.reqs.total > 0 ? (
+        <span className="mt-1.5 text-label text-muted-foreground">
+          {p.reqs.total} 个需求，{p.reqs.done} 个已完成
+        </span>
       ) : null}
-    </div>
+      {reasons ? (
+        <span
+          className={cn(
+            "mt-1.5 text-label",
+            status.status === "blocked" ? "text-[var(--state-danger)]" : "text-muted-foreground",
+          )}
+        >
+          {reasons}
+        </span>
+      ) : null}
+      {outcome ? (
+        <span
+          className={cn(
+            "mt-1.5 w-full truncate text-label",
+            outcome.tone === "danger" ? "text-[var(--state-danger)]" : "text-muted-foreground",
+          )}
+        >
+          最近：{outcome.text}
+        </span>
+      ) : null}
+    </button>
   );
 }

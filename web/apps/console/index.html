@@ -4,6 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Kobo 工房</title>
+    <script>
+      // Before first paint, so light-theme users never see a dark flash. Mirrors use-theme.ts.
+      try {
+        const saved = localStorage.getItem("kobo-theme");
+        const light = saved ? saved === "light" : matchMedia("(prefers-color-scheme: light)").matches;
+        if (light) document.documentElement.className = "light";
+      } catch {}
+    </script>
+    <link rel="preload" href="/src/fonts/HelixMono-Regular.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   </head>
   <body class="bg-background text-foreground antialiased">
