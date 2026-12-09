@@ -6,8 +6,8 @@ const limits = @import("../../core/limits.zig");
 /// attached with `kubectl run --rm -i` so stdout and the exit code come back like a local process.
 /// The pod sees only its ticket's workspace (a subPath of the shared volume, mounted at the same
 /// absolute path so paths in argv stay valid) and the agent home. No service-account token, no
-/// Kobo secrets, non-root, all capabilities dropped, RuntimeDefault seccomp, CPU/memory limits,
-/// and an optional RuntimeClass (gVisor/Kata where the node has one).
+/// Kobo secrets, non-root, all capabilities dropped, RuntimeDefault seccomp, small CPU/memory
+/// requests under larger limits, and an optional RuntimeClass (gVisor/Kata where the node has one).
 pub const PodSpec = struct {
     name: []const u8,
     namespace: []const u8,
@@ -159,6 +159,9 @@ pub fn kubectlArgvAlloc(gpa: Allocator, spec: PodSpec, overrides: []const u8) ![
     return out.toOwnedSlice(gpa);
 }
 
+const request_cpu = "250m";
+const request_memory = "512Mi";
+
 /// The pod spec as `kubectl run --overrides` JSON (strategic merge onto kubectl's own).
 pub fn overridesJsonAlloc(gpa: Allocator, spec: PodSpec) ![]u8 {
     limits.assert(spec.argv.len > 0);
@@ -189,7 +192,9 @@ pub fn overridesJsonAlloc(gpa: Allocator, spec: PodSpec) ![]u8 {
                 .env = spec.env,
                 .envFrom = if (n_env_from > 0) env_from[0..n_env_from] else null,
                 .securityContext = .{ .allowPrivilegeEscalation = false, .capabilities = .{ .drop = .{"ALL"} } },
-                .resources = .{ .limits = .{ .cpu = spec.cpu, .memory = spec.memory } },
+                // Requests are what the scheduler reserves; with limits alone it reserves the limits,
+                // and a small node keeps the pod Pending ("Insufficient cpu").
+                .resources = .{ .requests = .{ .cpu = request_cpu, .memory = request_memory }, .limits = .{ .cpu = spec.cpu, .memory = spec.memory } },
                 .volumeMounts = .{
                     .{ .name = "work", .mountPath = spec.workspace, .subPath = sub },
                     .{ .name = "work", .mountPath = spec.home, .subPath = spec.home_sub_path },
@@ -241,6 +246,11 @@ test "sandbox pod: only the ticket workspace and agent home, hardened, exit code
     try std.testing.expect(ps.get("runtimeClassName") == null);
     const c = ps.get("containers").?.array.items[0].object;
     try std.testing.expectEqualStrings("say \"hi\"", c.get("command").?.array.items[2].string);
+    const res = c.get("resources").?.object;
+    try std.testing.expectEqualStrings("250m", res.get("requests").?.object.get("cpu").?.string);
+    try std.testing.expectEqualStrings("512Mi", res.get("requests").?.object.get("memory").?.string);
+    try std.testing.expectEqualStrings("2", res.get("limits").?.object.get("cpu").?.string);
+    try std.testing.expectEqualStrings("4Gi", res.get("limits").?.object.get("memory").?.string);
     const m = c.get("volumeMounts").?.array.items[0].object;
     try std.testing.expectEqualStrings("repo/.factory/sandboxes/META-T12/workspace", m.get("subPath").?.string);
 

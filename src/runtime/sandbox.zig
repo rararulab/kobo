@@ -171,7 +171,7 @@ pub fn provision(
 
 /// Deletes sandboxes of terminal tickets (live/failed/cancelled). A ticket parked at a human gate
 /// keeps its workspace (an approved gate resumes there) but drops `.zig-cache`: it is rebuildable
-/// and is nearly all of a sandbox's size (~4 GB of a 4.2 GB sandbox on local-rara).
+/// and is nearly all of a sandbox's size (~4 GB of a 4.2 GB sandbox).
 pub fn pruneTerminal(gpa: Allocator, io: Io, state_dir: []const u8, tickets: []const model.Ticket) !u32 {
     var pruned: u32 = 0;
     for (tickets) |t| {

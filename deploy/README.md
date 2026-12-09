@@ -22,14 +22,22 @@ Limits: SQLite needs every role on one host (or one volume with working POSIX lo
 logins come from env (`CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `GEMINI_API_KEY`); sandboxes use backend `none`
 because the container is the isolation boundary.
 
-## Kubernetes (local-rara)
+## Kubernetes (rara-linux)
 
-Kobo's cluster is managed by Flux from **rararulab/kobo-gitops** (`clusters/local-rara`). It runs
-namespace `kobo` with one RWO volume, `kobo-api` (with the cloudflared sidecar, http2),
-`kobo-coordinator` (exactly one) and `kobo-worker` (scale freely), plus the database below. To
-change any of that, edit the YAML in kobo-gitops; don't `kubectl apply` it here.
-`deploy/k8s/install.sh` covers only what Flux does not manage: secrets from `~/.config/kobo/*`
-and the CloudNativePG operator.
+Kobo runs on rara-linux, a k3s node (`KOBO_NODE_NAME=rara-linux`). Two GitOps repos manage it:
+- **rararulab/gitops** `apps/kobo`: namespace `kobo`, its limits and network policy, the secrets
+  (SOPS), image automation and the Flux sync below. Changes there go through a PR.
+- **rararulab/kobo-gitops** `clusters/rara-linux`: the workloads. Flux applies it as
+  `kobo-deployer`, which may change namespace `kobo` only. It runs one RWO volume, `kobo-api`
+  (with the cloudflared sidecar, http2), `kobo-coordinator` (exactly one) and `kobo-worker`
+  (scale freely), plus the database below. To change any of that, edit the YAML in kobo-gitops;
+  don't `kubectl apply` it here.
+
+`clusters/rara-linux` reuses `clusters/local-rara/apps/kobo` through a kustomize overlay.
+local-rara (OrbStack, Apple Silicon) ran Kobo until 2026-12-09 and is kept at 0 replicas with its
+Flux suspended, as the rollback: exactly one coordinator may run, so never start both.
+`deploy/k8s/install.sh` is for a standalone cluster like that one: it creates the secrets from
+`~/.config/kobo/*` and installs the CloudNativePG operator.
 
 Releases: release-please keeps a release PR open on this repo. Merging it tags `vX.Y.Z`, and
 `release.yml` reruns the gates, attaches binaries and publishes `ghcr.io/rararulab/kobo:X.Y.Z`. Flux
@@ -37,20 +45,24 @@ image automation commits that tag to kobo-gitops within about 5 minutes and roll
 deployments. Main commits still publish `:<sha>` images (used by sandboxes and for testing), but
 only release tags deploy. `kobo version` shows what is running.
 
-Node prerequisites (local-rara): OrbStack with k8s enabled, `orb config set network_proxy none`
+Standalone node prerequisites (local-rara): OrbStack with k8s enabled, `orb config set network_proxy none`
 (LESSONS #18), and `app.start_at_login true`. Flux is pinned to v2.9.1 (v2.10 needs Kubernetes ≥1.35).
 
 ### Ventures (projects Kobo runs besides itself)
 
 Each venture is its own repo under rararulab, new or existing:
-`kobo project adopt rararulab/<name> [--create]`. Adopting a venture does four things:
+`kobo project adopt rararulab/<name> [--create]`. Adopting a venture does five things:
 - clones it to `<state>/projects/<name>`;
 - registers it, and the coordinator pulls it every cycle;
 - opens a paved-road PR with only the files it lacks: docs, holdout, CI, release-please,
   `release.yml` and a Dockerfile. A repo that has its own build keeps its build and sources;
-- opens a kobo-gitops PR for `apps/<name>/`.
+- opens a kobo-gitops PR for `clusters/<node>/apps/<name>/` (`<node>` is `KOBO_NODE_NAME`), with
+  the deployments, and lists `apps` in the cluster's kustomization if it is not there yet;
+- opens a rararulab/gitops PR for `apps/<name>/`, with what `kobo-deployer` may not create: the
+  two namespaces, an admin RoleBinding for `kobo-deployer` in each, and the image policy.
 
-The kobo-gitops directory holds two namespaces from one image:
+Merge the rararulab/gitops PR first: the deployments need their namespaces. Two namespaces from
+one image:
 - `<name>-paper` follows every release tag;
 - `<name>-live` is pinned and starts at 0 replicas, so going live is a human edit.
 
@@ -95,9 +107,9 @@ in its own short-lived pod (`engine/sandbox/k8s.zig`), attached with `kubectl ru
 output and exit code flow back as before (about 2s overhead). The pod mounts only its ticket's
 workspace (a subPath of `kobo-work`) and `agent-home` as `$HOME`. It cannot see other tickets,
 the holdouts or the database, and gets no service-account token and no Kobo secrets. It runs
-non-root with all capabilities dropped, RuntimeDefault seccomp, CPU/memory limits and a 1h
-deadline. `KOBO_SANDBOX_RUNTIME_CLASS` adds gVisor/Kata on nodes that have it. OrbStack's
-docker runtime does not, so local-rara uses runc. To give the agents credentials, see
+non-root with all capabilities dropped, RuntimeDefault seccomp and a 1h deadline. It requests
+250m CPU and 512Mi (what the scheduler reserves) and is limited to 2 CPU and 4Gi. `KOBO_SANDBOX_RUNTIME_CLASS` adds gVisor/Kata on nodes that have it. OrbStack's
+docker runtime does not, so local-rara used runc. To give the agents credentials, see
 [在 k8s 上接入智能体](#在-k8s-上接入智能体).
 
 Holdout scripts (the repo holdout, the planner-written external holdouts and the Red-Green base
