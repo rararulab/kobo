@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../../core/limits.zig");
 const self_upgrade = @import("../../engine/self_upgrade.zig");
 const store_mod = @import("../store.zig");
+const http_post = @import("../http_post.zig");
 const leases = @import("../pool/leases.zig");
 const platform_ops = @import("../platform_ops.zig");
 const gateway_mod = @import("../gateway.zig");
@@ -158,31 +159,8 @@ pub fn pushTelemetry(store: *store_mod.Store, endpoint_base: []const u8, bearer_
     const url = try std.fmt.allocPrint(gpa, "{s}/api/v1/ingest", .{trimmed});
     defer gpa.free(url);
 
-    var argv: std.ArrayList([]const u8) = .empty;
-    defer argv.deinit(gpa);
     // ponytail: payload was ~600KB (17s uplink) until history was trimmed to 20 records; page runs/receipts next if it grows.
-    try argv.appendSlice(gpa, &.{ "curl", "-sf", "--max-time", "60", "-X", "POST", "-H", "Content-Type: application/json" });
-    var auth_hdr: ?[]u8 = null;
-    defer if (auth_hdr) |h| gpa.free(h);
-    if (bearer_token) |tok| {
-        if (tok.len > 0) {
-            auth_hdr = try std.fmt.allocPrint(gpa, "Authorization: Bearer {s}", .{tok});
-            try argv.appendSlice(gpa, &.{ "-H", auth_hdr.? });
-        }
-    }
-    // The payload goes to curl on stdin: no copy of it is left in the state dir.
-    try argv.appendSlice(gpa, &.{ "--data-binary", "@-", url });
-
-    var child = std.process.spawn(store.io, .{ .argv = argv.items, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore }) catch return false;
-    defer child.kill(store.io);
-    child.stdin.?.writeStreamingAll(store.io, payload) catch return false;
-    child.stdin.?.close(store.io);
-    child.stdin = null;
-    const term = child.wait(store.io) catch return false;
-    return switch (term) {
-        .exited => |c| c == 0,
-        else => false,
-    };
+    return http_post.post(gpa, store.io, .{ .url = url, .body = payload, .bearer_token = bearer_token orelse "", .timeout_s = 60 }) catch false;
 }
 
 test "telemetry reads active and finished runs from the runs table, newest first, with bounded tails" {

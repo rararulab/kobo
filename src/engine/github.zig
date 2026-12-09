@@ -68,25 +68,16 @@ pub fn hasIngestedIssue(l: *const ledger_mod.Ledger, project_id: []const u8, iss
 }
 
 pub fn inferKindAndPriority(title: []const u8) KindPriority {
-    if (containsAsciiInsensitive(title, "p0") or containsAsciiInsensitive(title, "urgent") or containsAsciiInsensitive(title, "outage")) {
+    if (std.ascii.indexOfIgnoreCase(title, "p0") != null or std.ascii.indexOfIgnoreCase(title, "urgent") != null or std.ascii.indexOfIgnoreCase(title, "outage") != null) {
         return .{ .kind = .incident, .priority = 0 };
     }
-    if (containsAsciiInsensitive(title, "bug") or containsAsciiInsensitive(title, "fix") or containsAsciiInsensitive(title, "regression")) {
+    if (std.ascii.indexOfIgnoreCase(title, "bug") != null or std.ascii.indexOfIgnoreCase(title, "fix") != null or std.ascii.indexOfIgnoreCase(title, "regression") != null) {
         return .{ .kind = .bug, .priority = 1 };
     }
-    if (containsAsciiInsensitive(title, "research") or containsAsciiInsensitive(title, "rfc") or containsAsciiInsensitive(title, "spike")) {
+    if (std.ascii.indexOfIgnoreCase(title, "research") != null or std.ascii.indexOfIgnoreCase(title, "rfc") != null or std.ascii.indexOfIgnoreCase(title, "spike") != null) {
         return .{ .kind = .research, .priority = 2 };
     }
     return .{ .kind = .feature, .priority = 2 };
-}
-
-fn containsAsciiInsensitive(haystack: []const u8, needle: []const u8) bool {
-    if (needle.len == 0 or needle.len > haystack.len) return false;
-    var i: usize = 0;
-    while (i + needle.len <= haystack.len) : (i += 1) {
-        if (std.ascii.eqlIgnoreCase(haystack[i .. i + needle.len], needle)) return true;
-    }
-    return false;
 }
 
 pub fn applyIssuesJson(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: []const u8) !IssueSyncSummary {

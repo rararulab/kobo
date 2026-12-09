@@ -12,6 +12,7 @@ pub const max_research_rounds: u32 = 8;
 pub const max_routing_members: u32 = 32;
 pub const max_ticket_deps: u32 = 8;
 pub const max_http_body_bytes: u32 = 256 * 1024;
+pub const max_console_asset_bytes: u32 = 8 * 1024 * 1024;
 pub const max_mcp_line_bytes: u32 = 64 * 1024;
 pub const max_subprocess_output_bytes: u32 = 2 * 1024 * 1024;
 pub const max_subprocess_seconds: i64 = 45 * 60; // agent/verify/release wall-clock ceiling

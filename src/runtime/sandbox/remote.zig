@@ -99,18 +99,9 @@ pub fn buildLoginShellCmd(gpa: Allocator, remote_dir: ?[]const u8, cmd: []const 
 }
 
 pub fn shellSingleQuote(gpa: Allocator, s: []const u8) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    try out.append(gpa, '\'');
-    for (s) |ch| {
-        if (ch == '\'') {
-            try out.appendSlice(gpa, "'\"'\"'");
-        } else {
-            try out.append(gpa, ch);
-        }
-    }
-    try out.append(gpa, '\'');
-    return out.toOwnedSlice(gpa);
+    const escaped = try std.mem.replaceOwned(u8, gpa, s, "'", "'\"'\"'");
+    defer gpa.free(escaped);
+    return std.fmt.allocPrint(gpa, "'{s}'", .{escaped});
 }
 
 pub fn execRemote(

@@ -12,5 +12,9 @@ pub fn main(init: std.process.Init) !void {
     const out = &stdout_fw.interface;
     defer out.flush() catch {};
 
-    try factory.interface.cli.executeWithEnv(init.gpa, init.io, raw_args, init.environ_map, out);
+    factory.interface.cli.executeWithEnv(init.gpa, init.io, raw_args, init.environ_map, out) catch |err| {
+        if (err != error.Usage) return err;
+        try out.flush(); // the reason and the usage line
+        std.process.exit(2);
+    };
 }

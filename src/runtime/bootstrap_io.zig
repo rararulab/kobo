@@ -41,9 +41,9 @@ pub fn spawnQualityProject(
 /// checkout). Missing files fall back to the template's stubs.
 pub fn readHostAssets(gpa: Allocator, io: Io) templates.HostAssets {
     return .{
-        .lint_zig = readFileAlloc(gpa, io, "src/tools/lint.zig", 512 * 1024) catch null,
-        .zig_0_16_skill = readFileAlloc(gpa, io, ".agents/skills/zig-0-16/SKILL.md", 512 * 1024) catch null,
-        .tiger_style_skill = readFileAlloc(gpa, io, ".agents/skills/zig-tiger-style/SKILL.md", 512 * 1024) catch null,
+        .lint_zig = Io.Dir.cwd().readFileAlloc(io, "src/tools/lint.zig", gpa, .limited(512 * 1024)) catch null,
+        .zig_0_16_skill = Io.Dir.cwd().readFileAlloc(io, ".agents/skills/zig-0-16/SKILL.md", gpa, .limited(512 * 1024)) catch null,
+        .tiger_style_skill = Io.Dir.cwd().readFileAlloc(io, ".agents/skills/zig-tiger-style/SKILL.md", gpa, .limited(512 * 1024)) catch null,
     };
 }
 
@@ -129,17 +129,6 @@ fn driveToTerminal(store: *store_mod.Store, tid: []const u8, hooks: driver.StepH
         if (!store.ledger.findTicket(tid).?.stage.isRunnable()) break;
         _ = try driver.tickTicket(store, tid, hooks);
     }
-}
-
-fn readFileAlloc(gpa: Allocator, io: Io, path: []const u8, max_bytes: usize) ![]u8 {
-    var file = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const stat = try file.stat(io);
-    const size: usize = @intCast(@min(stat.size, max_bytes));
-    const buf = try gpa.alloc(u8, size);
-    errdefer gpa.free(buf);
-    const n = try file.readPositionalAll(io, buf, 0);
-    return buf[0..n];
 }
 
 test "runtime bootstrap_io materializes Zig Quality Pack and external holdout suite" {

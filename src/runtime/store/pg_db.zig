@@ -39,8 +39,14 @@ pub const PgDb = struct {
         _ = self.conn.exec(sql, .{}) catch |err| return self.fail(err);
     }
 
-    pub fn changes(self: *PgDb) i64 {
-        return self.conn.last_affected;
+    /// Runs one statement that returns no rows; returns the number of rows it changed. `args` as
+    /// in `Stmt.bindAll`.
+    pub fn run(self: *PgDb, sql: []const u8, args: anytype) !i64 {
+        if (self.active) |a| a.finish();
+        const numbered = try placeholdersAlloc(self.gpa, sql);
+        defer self.gpa.free(numbered);
+        const changed = self.conn.exec(numbered, bindable(args)) catch |err| return self.fail(err);
+        return changed orelse 0;
     }
 
     /// Writers take one transaction-scoped advisory lock: the same single-writer order SQLite's
@@ -156,6 +162,26 @@ pub const PgStmt = struct {
         return v32 orelse 0;
     }
 };
+
+/// `args` as a tuple of `i64` (integers) and `[]const u8` (the rest), the two types the store binds.
+fn bindable(args: anytype) Bindable(@TypeOf(args)) {
+    var out: Bindable(@TypeOf(args)) = undefined;
+    inline for (std.meta.fields(@TypeOf(args)), 0..) |f, i| {
+        const a = @field(args, f.name);
+        out[i] = if (@TypeOf(out[i]) == i64) @intCast(a) else a;
+    }
+    return out;
+}
+
+fn Bindable(comptime Args: type) type {
+    const fields = std.meta.fields(Args);
+    var types: [fields.len]type = undefined;
+    for (fields, &types) |f, *t| t.* = switch (@typeInfo(f.type)) {
+        .int, .comptime_int => i64,
+        else => []const u8,
+    };
+    return @Tuple(&types);
+}
 
 /// `?N` -> `$N`. Store SQL only ever uses numbered placeholders and no `?` in literals.
 fn placeholdersAlloc(gpa: Allocator, sql: []const u8) ![]u8 {

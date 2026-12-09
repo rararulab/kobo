@@ -22,7 +22,7 @@ Step back from the incremental, agent-written commit history and read the codeba
 Aim for a cleaner mental model and less accidental complexity. What "simpler" means depends on the file's role:
 - `src/core` and `src/engine` are pure and Sans-I/O. They favor small types, explicit invariants and assertions that guard real preconditions.
 - `src/runtime` is the imperative shell. It favors thin I/O around engine decisions, with no business rules.
-- `src/interface` covers the CLI, HTTP and MCP. It favors declarative tables and favors `ArgView` over branching.
+- `src/interface` covers the CLI, HTTP and MCP. It favors declarative tables and favors clap specs (`cli/args.zig`) over branching.
 - Tests, `holdout/` and `tools/` favor self-evident oracles and direct setup a reader can trust at a glance.
 
 Both targeted cleanups and deeper boundary redesigns are in scope when they remove real friction or reveal a stronger invariant. Unify code around shared contracts rather than surface likeness. Trace each candidate through its real callers and tests, and skip purely cosmetic churn.

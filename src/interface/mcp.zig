@@ -135,7 +135,7 @@ fn toolCreateTicket(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectM
     const prio: u8 = @intCast(@max(@as(i64, 0), @min(@as(i64, 3), reqInt(a, "priority") orelse 2)));
     const t = try s.ledger.createTicket(pid, title, reqStr(a, "brief") orelse title, model.ticketKindFromString(reqStr(a, "kind") orelse "feature") orelse .feature, prio, null);
     try s.save();
-    return std.fmt.allocPrint(gpa, "{{\"ticket_id\":\"{s}\",\"stage\":\"{s}\"}}", .{ t.id, @tagName(t.stage) });
+    return std.json.Stringify.valueAlloc(gpa, .{ .ticket_id = t.id, .stage = t.stage }, .{});
 }
 
 fn toolTickTicket(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
@@ -144,9 +144,7 @@ fn toolTickTicket(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap
         .implement_cmd = reqStr(a, "implement_cmd"),
         .verify_cmd = reqStr(a, "verify_cmd"),
     });
-    return std.fmt.allocPrint(gpa, "{{\"ticket_id\":\"{s}\",\"previous_stage\":\"{s}\",\"new_stage\":\"{s}\",\"note\":\"{s}\"}}", .{
-        res.ticket_id, @tagName(res.previous_stage), @tagName(res.new_stage), res.note,
-    });
+    return std.json.Stringify.valueAlloc(gpa, .{ .ticket_id = res.ticket_id, .previous_stage = res.previous_stage, .new_stage = res.new_stage, .note = res.note }, .{});
 }
 
 fn toolRecordResearch(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
@@ -161,7 +159,7 @@ fn toolRecordResearch(s: *store_mod.Store, gpa: Allocator, args: ?std.json.Objec
         .poc_cmd = reqStr(a, "poc_cmd") orelse return error.MissingPocCmd,
         .adr_dir = adr_dir,
     });
-    return std.fmt.allocPrint(gpa, "{{\"record_id\":\"{s}\",\"poc_passed\":{s},\"adr_path\":\"{s}\"}}", .{ res.record_id, if (res.poc_passed) "true" else "false", res.adr_path });
+    return std.json.Stringify.valueAlloc(gpa, .{ .record_id = res.record_id, .poc_passed = res.poc_passed, .adr_path = res.adr_path }, .{});
 }
 
 fn toolRecordKnowledge(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
@@ -173,7 +171,7 @@ fn toolRecordKnowledge(s: *store_mod.Store, gpa: Allocator, args: ?std.json.Obje
         reqStr(a, "source") orelse "mcp",
     );
     try s.save();
-    return std.fmt.allocPrint(gpa, "{{\"knowledge_id\":\"{s}\"}}", .{k.id});
+    return std.json.Stringify.valueAlloc(gpa, .{ .knowledge_id = k.id }, .{});
 }
 
 fn toolIngestAlert(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
@@ -186,9 +184,7 @@ fn toolIngestAlert(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMa
         .severity = model.severityFromString(reqStr(a, "severity") orelse "p1") orelse .p1,
         .summary = reqStr(a, "summary") orelse fp,
     });
-    return std.fmt.allocPrint(gpa, "{{\"incident_id\":\"{s}\",\"deduplicated\":{s},\"rolled_back\":{s},\"ticket_id\":\"{s}\",\"occurrences\":{d}}}", .{
-        res.incident_id, if (res.deduplicated) "true" else "false", if (res.rolled_back) "true" else "false", res.ticket_id, res.occurrences,
-    });
+    return std.json.Stringify.valueAlloc(gpa, .{ .incident_id = res.incident_id, .deduplicated = res.deduplicated, .rolled_back = res.rolled_back, .ticket_id = res.ticket_id, .occurrences = res.occurrences }, .{});
 }
 
 fn toolOpenHumanGate(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
@@ -203,7 +199,7 @@ fn toolOpenHumanGate(s: *store_mod.Store, gpa: Allocator, args: ?std.json.Object
         reqStr(a, "prompt") orelse return error.MissingPrompt,
     );
     try s.save();
-    return std.fmt.allocPrint(gpa, "{{\"gate_id\":\"{s}\",\"status\":\"{s}\"}}", .{ g.id, @tagName(g.status) });
+    return std.json.Stringify.valueAlloc(gpa, .{ .gate_id = g.id, .status = g.status }, .{});
 }
 
 fn writeInitialize(w: *Io.Writer, id: std.json.Value) !void {
@@ -248,19 +244,16 @@ fn makeErrorAlloc(gpa: Allocator, id: ?std.json.Value, code: i32, msg: []const u
 }
 
 fn writeToolTextResult(w: *Io.Writer, id: std.json.Value, text: []const u8, is_error: bool) !void {
-    try w.writeAll("{\"jsonrpc\":\"2.0\",\"id\":");
-    try std.json.Stringify.value(id, .{}, w);
-    try w.writeAll(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":");
-    try std.json.Stringify.value(text, .{}, w);
-    try w.print("}}],\"isError\":{s}}}}}", .{if (is_error) "true" else "false"});
+    const Content = struct { type: []const u8, text: []const u8 };
+    try std.json.Stringify.value(.{
+        .jsonrpc = "2.0",
+        .id = id,
+        .result = .{ .content = [_]Content{.{ .type = "text", .text = text }}, .isError = is_error },
+    }, .{}, w);
 }
 
 fn writeJsonError(w: *Io.Writer, id: ?std.json.Value, code: i32, message: []const u8) !void {
-    try w.writeAll("{\"jsonrpc\":\"2.0\",\"id\":");
-    if (id) |v| try std.json.Stringify.value(v, .{}, w) else try w.writeAll("null");
-    try w.print(",\"error\":{{\"code\":{d},\"message\":", .{code});
-    try std.json.Stringify.value(message, .{}, w);
-    try w.writeAll("}}");
+    try std.json.Stringify.value(.{ .jsonrpc = "2.0", .id = id, .@"error" = .{ .code = code, .message = message } }, .{}, w);
 }
 
 test "mcp dispatches initialize, tools/list, and tools/call via StaticStringMap" {
@@ -285,4 +278,13 @@ test "mcp dispatches initialize, tools/list, and tools/call via StaticStringMap"
     const r3 = (try handleRpcLine(&s, gpa, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"factory_create_ticket\",\"arguments\":{\"project_id\":\"META\",\"title\":\"MCP created\"}}}")).?;
     defer gpa.free(r3);
     try std.testing.expect(std.mem.indexOf(u8, r3, "META-T1") != null);
+
+    // Tool results are JSON inside a JSON string: text with quotes must survive both layers.
+    const r4 = (try handleRpcLine(&s, gpa, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"factory_tick_ticket\",\"arguments\":{\"ticket_id\":\"META-T1\"}}}")).?;
+    defer gpa.free(r4);
+    const Reply = struct { result: struct { content: []const struct { text: []const u8 } } };
+    const reply = try std.json.parseFromSlice(Reply, gpa, r4, .{ .ignore_unknown_fields = true });
+    defer reply.deinit();
+    const tick = try std.json.parseFromSlice(struct { note: []const u8 }, gpa, reply.value.result.content[0].text, .{ .ignore_unknown_fields = true });
+    defer tick.deinit();
 }

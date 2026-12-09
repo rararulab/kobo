@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../../core/limits.zig");
 const notify = @import("../../engine/ops/notify.zig");
 const store_mod = @import("../store.zig");
+const http_post = @import("../http_post.zig");
 const gateway_mod = @import("../gateway.zig");
 
 /// Imperative shell for founder notifications (policy in `engine/ops/notify.zig`). The coordinator
@@ -58,7 +59,7 @@ fn runInner(store: *store_mod.Store, cfg: Config, ci: CiFacts) !Summary {
     var sum: Summary = .{};
     const delivered = try a.alloc(bool, p.notices.len);
     for (p.notices, delivered) |n, *ok| {
-        ok.* = post(store.gpa, store.io, cfg, n);
+        ok.* = post(store.gpa, store.io, cfg, n) catch false;
         if (ok.*) sum.sent += 1 else sum.failed += 1;
     }
     const next = try notify.commit(a, p, delivered);
@@ -76,29 +77,11 @@ fn agentsDown(store: *store_mod.Store) bool {
     return why.len > 0;
 }
 
-/// POSTs one notice with curl, like the telemetry push: the body goes on stdin.
-fn post(gpa: Allocator, io: Io, cfg: Config, n: notify.Notice) bool {
-    const body = switch (cfg.kind) {
-        .ntfy => gpa.dupe(u8, n.text),
-        .telegram => notify.telegramJsonAlloc(gpa, cfg.chat_id, n),
-    } catch return false;
+fn post(gpa: Allocator, io: Io, cfg: Config, n: notify.Notice) !bool {
+    if (cfg.kind == .ntfy) return http_post.post(gpa, io, .{ .url = cfg.url, .body = n.text, .content_type = "text/plain; charset=utf-8", .title = n.title, .timeout_s = 15 });
+    const body = try notify.telegramJsonAlloc(gpa, cfg.chat_id, n);
     defer gpa.free(body);
-    var hdr_buf: [128]u8 = undefined;
-    const header = switch (cfg.kind) {
-        .ntfy => std.fmt.bufPrint(&hdr_buf, "Title: {s}", .{n.title}) catch return false,
-        .telegram => "Content-Type: application/json",
-    };
-    const argv = [_][]const u8{ "curl", "-sf", "--max-time", "15", "-X", "POST", "-H", header, "--data-binary", "@-", cfg.url };
-    var child = std.process.spawn(io, .{ .argv = &argv, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore }) catch return false;
-    defer child.kill(io);
-    child.stdin.?.writeStreamingAll(io, body) catch return false;
-    child.stdin.?.close(io);
-    child.stdin = null;
-    const term = child.wait(io) catch return false;
-    return switch (term) {
-        .exited => |c| c == 0,
-        else => false,
-    };
+    return http_post.post(gpa, io, .{ .url = cfg.url, .body = body, .timeout_s = 15 });
 }
 
 test "notify config: off without a URL, telegram needs a chat id" {

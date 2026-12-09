@@ -4,32 +4,17 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // Vendored SQLite amalgamation (vendor/sqlite, 3.54.1): the ledger store. Zig ships libc for
+    // SQLite amalgamation (build.zig.zon): the ledger store. Zig ships libc for
     // every target, so the static x86_64-linux cross-compile keeps working.
+    const sqlite = b.dependency("sqlite", .{});
     const sqlite_c = b.addTranslateC(.{
-        .root_source_file = b.path("vendor/sqlite/sqlite3.h"),
+        .root_source_file = sqlite.path("sqlite3.h"),
         .target = target,
         .optimize = optimize,
     });
-    // Vendored pg.zig (vendor/pg.zig + buffer.zig + metrics.zig, versions in vendor/PG_VERSIONS):
-    // pure-Zig Postgres client for the multi-host store. Built without TLS (in-cluster traffic),
+    // pg.zig: pure-Zig Postgres client for the multi-host store. Without TLS (in-cluster traffic),
     // so no system OpenSSL and the cross-compile stays static.
-    const pg_opts = b.addOptions();
-    pg_opts.addOption(bool, "openssl", false);
-    pg_opts.addOption(bool, "column_names", false);
-    const buffer_mod = b.createModule(.{ .root_source_file = b.path("vendor/buffer.zig/src/buffer.zig"), .target = target, .optimize = optimize });
-    const metrics_mod = b.createModule(.{ .root_source_file = b.path("vendor/metrics.zig/src/metrics.zig"), .target = target, .optimize = optimize });
-    const pg_mod = b.createModule(.{
-        .root_source_file = b.path("vendor/pg.zig/src/pg.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "buffer", .module = buffer_mod },
-            .{ .name = "metrics", .module = metrics_mod },
-            .{ .name = "openssl", .module = b.createModule(.{ .root_source_file = b.path("vendor/pg.zig/src/openssl_stub.zig") }) },
-        },
-    });
-    pg_mod.addOptions("config", pg_opts);
+    const pg = b.dependency("pg", .{ .target = target, .optimize = optimize, .openssl = false });
     // `zig build test -Dpg-test-url=postgres://...` also runs the store against a live Postgres
     // (src/runtime/store/pg_test.zig); empty skips it.
     const test_opts = b.addOptions();
@@ -47,14 +32,15 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{
             .{ .name = "sqlite_c", .module = sqlite_c.createModule() },
-            .{ .name = "pg", .module = pg_mod },
+            .{ .name = "pg", .module = pg.module("pg") },
+            .{ .name = "clap", .module = b.dependency("clap", .{ .target = target, .optimize = optimize }).module("clap") },
             .{ .name = "test_config", .module = test_opts.createModule() },
             .{ .name = "build_info", .module = info_opts.createModule() },
         },
     });
-    mod.addIncludePath(b.path("vendor/sqlite"));
+    mod.addIncludePath(sqlite.path(""));
     mod.addCSourceFile(.{
-        .file = b.path("vendor/sqlite/sqlite3.c"),
+        .file = sqlite.path("sqlite3.c"),
         .flags = &.{ "-DSQLITE_THREADSAFE=1", "-DSQLITE_DQS=0", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_DEFAULT_FOREIGN_KEYS=1" },
     });
 
