@@ -27,9 +27,9 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - uses: goto-bus-stop/setup-zig@v2
+      - uses: jdx/mise-action@v5
         with:
-          version: 0.16.0
+          install_args: zig
       - name: Build, AST Architectural Lint, TigerStyle & Unit/DST Tests
         run: zig build && zig build check
       - name: Unit Tests Against Postgres 16
@@ -44,9 +44,9 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: jdx/mise-action@v5
         with:
-          bun-version: latest
+          install_args: bun
       - name: Install Bun workspace dependencies
         run: bun install --frozen-lockfile
       - name: Biome Lint, TypeScript Strict, Unit Tests, Vite Build & Wrangler Dry-Run

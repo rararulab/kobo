@@ -3,19 +3,18 @@
 # backend "none" inside it. One image serves every role (see deploy/entrypoint.sh).
 FROM node:22-bookworm-slim
 
-ARG ZIG_VERSION=0.16.0
-ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git xz-utils unzip sqlite3 gh \
     && rm -rf /var/lib/apt/lists/*
-RUN arch=$([ "$TARGETARCH" = "arm64" ] && echo aarch64 || echo x86_64) \
-    && curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-${arch}-linux-${ZIG_VERSION}.tar.xz" \
-      | tar -xJ -C /opt \
-    && ln -s /opt/zig-${arch}-linux-${ZIG_VERSION}/zig /usr/local/bin/zig
-RUN curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash
-RUN arch=$([ "$TARGETARCH" = "arm64" ] && echo arm64 || echo amd64) \
-    && curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/v1.33.5/bin/linux/${arch}/kubectl" \
-    && chmod +x /usr/local/bin/kubectl
+# zig, bun and kubectl at the versions in mise.toml. Plain links, so nothing needs mise at run time
+# and ventures' own mise.toml files have no effect.
+COPY mise.toml /opt/kobo-tools/
+RUN cd /opt/kobo-tools && export MISE_DATA_DIR=/opt/mise MISE_TRUSTED_CONFIG_PATHS=/opt/kobo-tools \
+    && curl -fsSL https://mise.run | MISE_VERSION=v2026.12.5 MISE_INSTALL_PATH=/tmp/mise sh \
+    && /tmp/mise install \
+    && for t in zig bun kubectl; do ln -s "$(/tmp/mise which $t)" /usr/local/bin/$t || exit 1; done \
+    && ln -s bun /usr/local/bin/bunx \
+    && rm -rf /tmp/mise /root/.cache/mise /opt/mise/downloads
 # agy (Antigravity) is not on npm: Google ships it as a native binary, so it is not in the image.
 RUN npm install -g @anthropic-ai/claude-code @openai/codex @google/gemini-cli && npm cache clean --force
 
