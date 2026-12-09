@@ -26,9 +26,6 @@ permissions:
   contents: read
   packages: write
 
-env:
-  HARBOR: harbor.harbor.svc.cluster.local
-
 jobs:
   build:
     strategy:
@@ -39,42 +36,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      # Layer cache in our own Harbor (rararulab/gitops infrastructure/harbor), plain http inside
-      # the cluster; robot `ci-cache+kobo-ci` may only push/pull project ci-cache.
       - uses: docker/setup-buildx-action@v3
-        with:
-          buildkitd-config-inline: |
-            [registry."${{ env.HARBOR }}"]
-              http = true
-              insecure = true
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Not docker/login-action: it logs in through the docker daemon, which wants https.
-      - name: Log in to Harbor (for buildx)
-        env:
-          HARBOR_USER: ${{ secrets.HARBOR_CI_USER }}
-          HARBOR_TOKEN: ${{ secrets.HARBOR_CI_TOKEN }}
-        run: |
-          python3 - <<'PY'
-          import base64, json, os, pathlib
-          p = pathlib.Path.home() / ".docker" / "config.json"
-          c = json.loads(p.read_text()) if p.exists() else {}
-          auth = base64.b64encode(f"{os.environ['HARBOR_USER']}:{os.environ['HARBOR_TOKEN']}".encode()).decode()
-          c.setdefault("auths", {})[os.environ["HARBOR"]] = {"auth": auth}
-          p.parent.mkdir(exist_ok=True)
-          p.write_text(json.dumps(c))
-          PY
-          curl -sf -o /dev/null -u "$HARBOR_USER:$HARBOR_TOKEN" \
-            "http://$HARBOR/service/token?service=harbor-registry&scope=repository:ci-cache/kobo:pull,push" \
-            && echo "Harbor accepts the robot login"
-          # Which docker config buildx reads (keys only, no secrets).
-          echo "DOCKER_CONFIG=${DOCKER_CONFIG:-unset} HOME=$HOME"
-          for f in "${DOCKER_CONFIG:-$HOME/.docker}/config.json" "$HOME/.docker/config.json"; do
-            [ -f "$f" ] && python3 -c "import json,sys;c=json.load(open(sys.argv[1]));print(sys.argv[1],{k:(list(v) if isinstance(v,dict) else v) for k,v in c.items() if k!='auths'},list(c.get('auths',{})))" "$f"
-          done
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -83,8 +50,9 @@ jobs:
           build-args: GIT_SHA=${{ github.sha }}
           push: true
           tags: ghcr.io/rararulab/kobo:${{ github.sha }}-${{ matrix.arch }}
-          cache-from: type=registry,ref=${{ env.HARBOR }}/ci-cache/kobo:buildcache-${{ matrix.arch }}
-          cache-to: type=registry,ref=${{ env.HARBOR }}/ci-cache/kobo:buildcache-${{ matrix.arch }},mode=max
+          # ponytail: layer cache in ghcr; Harbor (in-cluster, http) gave buildkit anonymous tokens.
+          cache-from: type=registry,ref=ghcr.io/rararulab/kobo:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=ghcr.io/rararulab/kobo:buildcache-${{ matrix.arch }},mode=max
       - name: Smoke the image
         run: docker run --rm --entrypoint kobo ghcr.io/rararulab/kobo:${{ github.sha }}-${{ matrix.arch }} version
 
