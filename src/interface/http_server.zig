@@ -200,7 +200,8 @@ pub fn routeRequestWithAuth(
     if (method == .GET and std.mem.startsWith(u8, path_only, ticket_prefix)) {
         return handleTicketDetail(s, gpa, path_only[ticket_prefix.len..]);
     }
-    if (method == .GET and std.mem.startsWith(u8, path_only, "/assets/")) {
+    // The built console's files: `/assets/*` plus root files such as `/theme.js` and favicons.
+    if (method == .GET and !std.mem.startsWith(u8, path_only, "/api/")) {
         return handleDistAsset(s, gpa, path_only);
     }
     return jsonResponse(gpa, .not_found, "{\"error\":\"not found\"}\n");
@@ -376,11 +377,16 @@ fn handleDistAsset(s: *store_mod.Store, gpa: Allocator, path_only: []const u8) !
     return .{ .status = .ok, .content_type = contentTypeForAsset(path_only), .body = data };
 }
 
+// ponytail: std has no MIME table; these are the extensions `vite build` emits into dist.
+const content_types = std.StaticStringMap([]const u8).initComptime(.{
+    .{ ".js", "application/javascript; charset=utf-8" }, .{ ".css", "text/css; charset=utf-8" },
+    .{ ".html", "text/html; charset=utf-8" },            .{ ".svg", "image/svg+xml" },
+    .{ ".png", "image/png" },                            .{ ".ico", "image/x-icon" },
+    .{ ".woff2", "font/woff2" },                         .{ ".txt", "text/plain; charset=utf-8" },
+});
+
 fn contentTypeForAsset(path: []const u8) []const u8 {
-    if (std.mem.endsWith(u8, path, ".js")) return "application/javascript; charset=utf-8";
-    if (std.mem.endsWith(u8, path, ".css")) return "text/css; charset=utf-8";
-    if (std.mem.endsWith(u8, path, ".svg")) return "image/svg+xml";
-    return "application/octet-stream";
+    return content_types.get(std.fs.path.extension(path)) orelse "application/octet-stream";
 }
 
 fn readAssetAlloc(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
