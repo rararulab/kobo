@@ -37,7 +37,7 @@ jobs:
         with:
           cache: false # uploads to GitHub's cache stall from rara-linux
           install_args: zig
-      - run: zig build && zig build check && ./holdout/verify.sh
+      - run: tools/fetch_deps.sh >/dev/null && zig build && zig build check && ./holdout/verify.sh
 
   binaries:
     needs: [release-please, verify]
@@ -55,7 +55,7 @@ jobs:
           cache: false # uploads to GitHub's cache stall from rara-linux
           install_args: zig
       - name: Build
-        run: zig build -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }} -Dcpu=baseline -Dgit-sha=${{ github.sha }}
+        run: tools/fetch_deps.sh >/dev/null && zig build -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }} -Dcpu=baseline -Dgit-sha=${{ github.sha }}
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
