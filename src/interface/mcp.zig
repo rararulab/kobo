@@ -8,6 +8,7 @@ const gateway_mod = @import("../runtime/gateway.zig");
 const driver = @import("../runtime/driver.zig");
 const intake_io = @import("../runtime/intake_io.zig");
 const platform_ops = @import("../runtime/platform_ops.zig");
+const commands = @import("../engine/commands.zig");
 
 const ToolFn = *const fn (s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) anyerror![]u8;
 
@@ -191,17 +192,13 @@ fn toolIngestAlert(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMa
 
 fn toolOpenHumanGate(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
     const a = args orelse return error.InvalidArguments;
-    const category = std.meta.stringToEnum(model.GateCategory, reqStr(a, "category") orelse "strategic_decision") orelse .strategic_decision;
-    if (category == .promote_live) return error.PromoteGateIsKoboOnly; // opened from paper evidence only
-    if (category == .plan_approval) return error.PlanGateIsKoboOnly; // opened by planner intake only
-    const g = try s.ledger.openHumanGate(
-        reqStr(a, "project_id") orelse return error.MissingProjectId,
-        reqStr(a, "ticket_id") orelse return error.MissingTicketId,
-        category,
-        reqStr(a, "prompt") orelse return error.MissingPrompt,
-    );
-    try s.save();
-    return std.json.Stringify.valueAlloc(gpa, .{ .gate_id = g.id, .status = g.status }, .{});
+    const id = try platform_ops.applyTyped(s, commands.openGate, commands.OpenGateReq{
+        .project_id = reqStr(a, "project_id") orelse return error.MissingProjectId,
+        .ticket_id = reqStr(a, "ticket_id") orelse return error.MissingTicketId,
+        .category = std.meta.stringToEnum(model.GateCategory, reqStr(a, "category") orelse "strategic_decision") orelse .strategic_decision,
+        .prompt = reqStr(a, "prompt") orelse return error.MissingPrompt,
+    });
+    return std.json.Stringify.valueAlloc(gpa, .{ .gate_id = id, .status = model.GateStatus.pending }, .{});
 }
 
 fn writeInitialize(w: *Io.Writer, id: std.json.Value) !void {

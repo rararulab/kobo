@@ -18,10 +18,19 @@ pub const Op = commands.Op;
 /// Applies one command and saves. On an id collision (another process created the same id first)
 /// it reloads and re-applies. Returns the affected entity id (borrowed from the ledger).
 pub fn apply(store: *store_mod.Store, op: Op, body: []const u8) ![]const u8 {
+    return saved(store, commands.apply, .{ store.gpa, &store.ledger, op, body });
+}
+
+/// `apply` for a typed command: `f(&store.ledger, req)`, such as `commands.createTicket`.
+pub fn applyTyped(store: *store_mod.Store, comptime f: anytype, req: anytype) ![]const u8 {
+    return saved(store, f, .{ &store.ledger, req });
+}
+
+fn saved(store: *store_mod.Store, comptime f: anytype, args: anytype) ![]const u8 {
     for (0..3) |_| {
         store.syncClock();
         try store.syncCounters();
-        const id = try commands.apply(store.gpa, &store.ledger, op, body);
+        const id = try @call(.auto, f, args);
         store.save() catch |err| switch (err) {
             error.IdCollision => {
                 try store.reload();
