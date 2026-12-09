@@ -51,13 +51,13 @@ export function ReceiptsView({
     <div className="grid h-[calc(100vh-11rem)] min-h-[420px] grid-cols-1 overflow-hidden rounded-2xl border border-surface-border bg-surface shadow-[var(--surface-shadow)] lg:grid-cols-[320px_1fr]">
       <div className="overflow-y-auto border-b border-surface-border lg:border-b-0 lg:border-r">
         <div className="sticky top-0 z-10 flex items-center justify-between border-b border-surface-border bg-surface/80 px-3.5 py-2 backdrop-blur-xs">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-faint-foreground">
+          <span className="text-label font-medium text-muted-foreground">
             运行记录（{filtered.length}）
           </span>
         </div>
 
         {filtered.length === 0 ? (
-          <div className="px-4 py-12 text-center text-xs text-muted-foreground">
+          <div className="px-4 py-12 text-center text-caption text-muted-foreground">
             没有匹配的运行记录。
           </div>
         ) : (
@@ -93,18 +93,18 @@ export function ReceiptsView({
                               : "bg-faint-foreground",
                         )}
                       />
-                      <span className="rounded bg-surface-raised px-1.5 py-[1px] font-mono text-[10px] font-medium uppercase text-foreground">
+                      <span className="rounded bg-surface-raised px-1.5 py-[1px] font-mono text-micro font-medium uppercase text-foreground">
                         {r.stage}
                       </span>
                       {r.ticket_id ? (
-                        <span className="font-mono text-[11px] text-primary">{r.ticket_id}</span>
+                        <span className="font-mono text-micro text-primary">{r.ticket_id}</span>
                       ) : null}
                     </div>
-                    <span className="shrink-0 font-mono text-[10.5px] text-faint-foreground">
+                    <span className="shrink-0 font-mono text-micro text-faint-foreground">
                       {formatDuration(r.duration_ms)}
                     </span>
                   </div>
-                  <div className="truncate font-mono text-[11px] text-muted-foreground">
+                  <div className="truncate font-mono text-micro text-muted-foreground">
                     {r.command || r.run_id}
                   </div>
                 </button>
@@ -120,7 +120,7 @@ export function ReceiptsView({
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-surface-border bg-surface/70 px-4 py-2.5">
               <div className="flex min-w-0 items-center gap-2">
                 <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate font-mono text-xs font-medium text-foreground">
+                <span className="truncate font-mono text-caption font-medium text-foreground">
                   {active.run_id}
                 </span>
                 <Badge
@@ -134,7 +134,7 @@ export function ReceiptsView({
                 >
                   {active.exit_code === null ? "原始" : `退出码 ${active.exit_code}`}
                 </Badge>
-                <span className="inline-flex items-center gap-1 font-mono text-[11px] text-faint-foreground">
+                <span className="inline-flex items-center gap-1 font-mono text-micro text-faint-foreground">
                   <Clock className="h-3 w-3" />
                   {formatDuration(active.duration_ms)}
                 </span>
@@ -159,7 +159,7 @@ export function ReceiptsView({
             </div>
 
             {active.command ? (
-              <div className="border-b border-surface-border/70 px-4 py-2 font-mono text-[11.5px] text-primary">
+              <div className="border-b border-surface-border/70 px-4 py-2 font-mono text-micro text-primary">
                 $ {active.command}
               </div>
             ) : null}
@@ -169,7 +169,7 @@ export function ReceiptsView({
                 type="button"
                 onClick={() => setStreamTab("stdout")}
                 className={cn(
-                  "cursor-pointer rounded-md px-2.5 py-1 font-mono text-[11px] transition-colors",
+                  "cursor-pointer rounded-md px-2.5 py-1 font-mono text-micro transition-colors",
                   streamTab === "stdout"
                     ? "bg-surface-selected text-foreground"
                     : "text-muted-foreground hover:text-foreground",
@@ -181,7 +181,7 @@ export function ReceiptsView({
                 type="button"
                 onClick={() => setStreamTab("stderr")}
                 className={cn(
-                  "cursor-pointer rounded-md px-2.5 py-1 font-mono text-[11px] transition-colors",
+                  "cursor-pointer rounded-md px-2.5 py-1 font-mono text-micro transition-colors",
                   streamTab === "stderr"
                     ? "bg-surface-selected text-foreground"
                     : "text-muted-foreground hover:text-foreground",
@@ -191,14 +191,14 @@ export function ReceiptsView({
               </button>
             </div>
 
-            <pre className="m-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-4 font-mono text-[12px] leading-relaxed text-foreground/90">
+            <pre className="m-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-4 font-mono text-caption leading-relaxed text-foreground/90">
               {streamTab === "stdout"
                 ? active.stdout || "（无 stdout 输出）"
                 : active.stderr || "（无 stderr 输出）"}
             </pre>
           </>
         ) : (
-          <div className="grid flex-1 place-items-center p-8 text-xs text-muted-foreground">
+          <div className="grid flex-1 place-items-center p-8 text-caption text-muted-foreground">
             选择一条运行记录，查看解析后的 stdout/stderr 输出。
           </div>
         )}

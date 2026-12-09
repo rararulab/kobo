@@ -31,7 +31,7 @@ const segBtn = (active: boolean) =>
   cn(
     "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-label transition-[background-color,color] duration-150",
     active
-      ? "bg-surface text-foreground shadow-[var(--surface-shadow)]"
+      ? "bg-[var(--seg-active)] text-foreground shadow-[var(--surface-shadow)]"
       : "text-muted-foreground hover:text-foreground",
   );
 
@@ -133,7 +133,10 @@ export function Topbar(p: TopbarProps) {
                   : "bg-faint-foreground",
             )}
           />
-          {p.autoRefresh ? "在线" : "已暂停"} · <span className="tabular-nums">{p.connLabel}</span>
+          {!p.connected ? "已断开" : p.autoRefresh ? "在线" : "已暂停"}
+          {p.connected ? (
+            <span className="hidden tabular-nums sm:inline">· {p.connLabel}</span>
+          ) : null}
         </button>
       </div>
     </div>

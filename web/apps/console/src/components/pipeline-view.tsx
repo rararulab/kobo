@@ -108,7 +108,7 @@ export function PipelineView({
             ) : null}
             <span
               className={cn(
-                "hidden w-[74px] items-center justify-end gap-1 font-mono text-caption sm:inline-flex",
+                "hidden min-w-[74px] items-center justify-end gap-1 font-mono text-caption sm:inline-flex",
                 pinned ? "text-[var(--state-live)]" : "text-faint-foreground",
               )}
             >
@@ -119,7 +119,7 @@ export function PipelineView({
                   <GitCommitHorizontal className="h-3 w-3 shrink-0" />
                 )
               ) : null}
-              {shortSha(t.candidate_sha)}
+              {t.candidate_sha ? shortSha(t.candidate_sha) : null}
             </span>
           </div>
         </button>
@@ -145,10 +145,8 @@ export function PipelineView({
       {attention.length > 0 ? (
         <section aria-label="需要关注的工单">
           <div className="mb-2 flex items-center gap-2 px-1">
-            <span className="text-caption font-semibold uppercase tracking-[0.08em] text-[var(--state-danger)]">
-              需要关注
-            </span>
-            <span className="text-caption tabular-nums text-faint-foreground">
+            <span className="text-label font-medium text-[var(--state-danger)]">需要关注</span>
+            <span className="text-label tabular-nums text-faint-foreground">
               {attention.length}
             </span>
             <span className="ml-auto hidden text-caption text-muted-foreground sm:inline">
@@ -163,10 +161,8 @@ export function PipelineView({
       {groups.map((g) => (
         <section key={g.stage} aria-label={`${g.label}的工单`}>
           <div className="mb-2 flex items-center gap-2 px-1">
-            <span className="text-caption font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-              {g.label}
-            </span>
-            <span className="text-caption tabular-nums text-faint-foreground">
+            <span className="text-label font-medium text-muted-foreground">{g.label}</span>
+            <span className="text-label tabular-nums text-faint-foreground">
               {g.tickets.length}
             </span>
           </div>

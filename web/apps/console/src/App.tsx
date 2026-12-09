@@ -219,7 +219,7 @@ export function App() {
   }
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-app-shell text-foreground">
+    <div className="flex h-dvh flex-col overflow-hidden bg-app-shell text-foreground">
       <TopNav
         view={view}
         badges={{ gates: pendingGates, incidents: openIncidents }}
@@ -237,7 +237,7 @@ export function App() {
       />
 
       <div className="scrollbar-slim min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex min-h-full w-full max-w-[1280px] flex-col">
+        <div className="mx-auto flex min-h-full w-full max-w-[1120px] flex-col">
           {selectedTicket ? (
             <div className="m-2 flex-1 overflow-hidden rounded-2xl border border-surface-border bg-surface shadow-[var(--surface-shadow)] sm:m-4">
               <TicketDetail
@@ -300,17 +300,26 @@ export function App() {
                 />
               )}
 
-              <main className="flex-1 px-3 pb-10 sm:px-6">
+              <main className="flex-1 px-3 pb-24 sm:px-6 md:pb-10">
                 {loading ? (
-                  <div className="grid grid-cols-1 gap-3 p-4 md:grid-cols-3">
-                    <div className="h-64 rounded-xl bg-surface opacity-70" />
-                    <div className="h-64 rounded-xl bg-surface opacity-70" />
-                    <div className="h-64 rounded-xl bg-surface opacity-70" />
-                  </div>
+                  <output
+                    aria-label="加载中"
+                    className="block animate-pulse divide-y divide-border rounded-2xl border border-surface-border bg-surface"
+                  >
+                    {["w-32", "w-44", "w-24"].map((w) => (
+                      <span key={w} className="flex items-center gap-3.5 px-5 py-4">
+                        <span className="h-8 w-8 rounded-lg bg-muted" />
+                        <span className="flex flex-col gap-2">
+                          <span className={`h-3.5 rounded-md bg-muted ${w}`} />
+                          <span className="h-3 w-56 rounded-md bg-muted" />
+                        </span>
+                      </span>
+                    ))}
+                  </output>
                 ) : error && !data ? (
                   <div className="px-6 py-20 text-center">
-                    <h2 className="mb-1.5 text-sm font-semibold">无法连接 Kobo 遥测</h2>
-                    <p className="mx-auto mb-4 max-w-[46ch] text-xs text-muted-foreground">
+                    <h2 className="mb-1.5 text-body font-semibold">无法连接 Kobo 遥测</h2>
+                    <p className="mx-auto mb-4 max-w-[46ch] text-caption text-muted-foreground">
                       {error}。请确认工作节点上的 <code className="font-mono">kobo serve</code>{" "}
                       正在运行，或检查 Cloudflare Tunnel 状态。
                     </p>
@@ -332,7 +341,6 @@ export function App() {
                     onOpenInbox={(pid) => navigate({ view: "gates", ticketId: "", project: pid })}
                     onOpenAgents={() => setView("gateway")}
                     onOpenSpend={() => setView("spend")}
-                    onOpenComposer={openComposer}
                   />
                 ) : view === "pipeline" ? (
                   <>
@@ -479,7 +487,7 @@ export function App() {
       {toastMsg ? (
         <div
           aria-live="polite"
-          className="fixed bottom-20 right-4 md:bottom-4 z-40 rounded-lg border border-surface-border bg-popover px-3.5 py-2 text-xs font-medium text-popover-foreground shadow-lg"
+          className="fixed bottom-20 right-4 md:bottom-4 z-40 rounded-lg border border-surface-border bg-popover px-3.5 py-2 text-caption font-medium text-popover-foreground shadow-lg"
         >
           {toastMsg}
         </div>

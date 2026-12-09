@@ -21,7 +21,7 @@ import {
   type Ticket,
   formatUsd,
 } from "@kobo/sdk";
-import { ArrowRight, ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronRight } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 interface OverviewViewProps {
@@ -42,7 +42,6 @@ interface OverviewViewProps {
   onOpenInbox: (projectId: string) => void;
   onOpenAgents: () => void;
   onOpenSpend: () => void;
-  onOpenComposer: () => void;
 }
 
 /** Color only for meaning: green moving, amber waiting, muted red stuck, gray resting. */
@@ -92,7 +91,7 @@ function BigNumber({
       className="flex cursor-pointer flex-col items-start rounded-lg px-2 py-1 text-left transition-colors duration-150 hover:bg-surface-hover"
     >
       <span
-        className="text-[28px] leading-8 font-semibold tabular-nums text-foreground"
+        className="text-figure font-semibold tabular-nums text-foreground"
         style={tone ? { color: tone } : undefined}
       >
         {value}
@@ -206,23 +205,18 @@ export function OverviewView(p: OverviewViewProps) {
         <div className="mb-2 flex items-center gap-2 px-1 text-label">
           <span className="font-medium text-muted-foreground">项目</span>
           <span className="tabular-nums text-faint-foreground">{rows.length}</span>
-          {rows.length > 0 ? (
-            <button
-              type="button"
-              onClick={p.onOpenComposer}
-              className="ml-auto inline-flex cursor-pointer items-center gap-1 text-muted-foreground hover:text-foreground"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              新需求
-            </button>
-          ) : null}
         </div>
         {rows.length === 0 ? (
           <NoProjects inCluster={p.inCluster} />
         ) : (
           <div className="divide-y divide-border overflow-hidden rounded-2xl border border-surface-border bg-surface">
             {shown.map((r) => (
-              <ProjectRow key={r.proj.id} {...p} {...r} />
+              <ProjectRow
+                key={r.proj.id}
+                {...p}
+                {...r}
+                anyPending={rows.some((x) => x.pending > 0)}
+              />
             ))}
             {rows.length > COLLAPSE_AFTER && !showAll ? (
               <button
@@ -258,7 +252,7 @@ function progressFact(row: Row): string {
     .join(" · ");
 }
 
-function ProjectRow(p: OverviewViewProps & Row) {
+function ProjectRow(p: OverviewViewProps & Row & { anyPending: boolean }) {
   const { proj, status } = p;
   const name = proj.name || proj.id;
   const progress = ticketProgress(p.tickets);
@@ -316,23 +310,30 @@ function ProjectRow(p: OverviewViewProps & Row) {
           </div>
         </div>
         <div className="flex w-full shrink-0 items-center gap-3 pl-[46px] sm:w-auto sm:pl-0">
-          <div className="flex w-full flex-col gap-1 sm:w-36">
-            <div className="h-1 overflow-hidden rounded-full bg-[var(--seg-track)]">
-              <div
-                className="h-full rounded-full bg-[var(--state-live)]"
-                style={{ width: `${progress.pct}%` }}
-              />
-            </div>
-            <span className="text-caption tabular-nums text-muted-foreground">
-              {progress.total > 0
-                ? `完成 ${progress.pct}% · ${progress.done}/${progress.total}`
-                : "—"}
-            </span>
+          <div
+            className={cn(
+              "w-full flex-col gap-1 sm:flex sm:w-36",
+              progress.total > 0 ? "flex" : "hidden",
+            )}
+          >
+            {progress.total > 0 ? (
+              <>
+                <div className="h-1 overflow-hidden rounded-full bg-[var(--seg-track)]">
+                  <div
+                    className="h-full rounded-full bg-[var(--state-live)]"
+                    style={{ width: `${progress.pct}%` }}
+                  />
+                </div>
+                <span className="text-caption tabular-nums text-muted-foreground">
+                  完成 {progress.pct}% · {progress.done}/{progress.total}
+                </span>
+              </>
+            ) : null}
           </div>
           <span
             title="已花 / 预算"
             className={cn(
-              "shrink-0 rounded-full bg-[var(--seg-track)] px-2.5 py-1 text-caption tabular-nums",
+              "shrink-0 text-right text-caption tabular-nums sm:w-28",
               over ? "text-[var(--state-warn)]" : "text-muted-foreground",
             )}
           >
@@ -341,16 +342,19 @@ function ProjectRow(p: OverviewViewProps & Row) {
           </span>
         </div>
       </button>
-      {p.pending > 0 ? (
-        <button
-          type="button"
-          onClick={() => p.onOpenInbox(proj.id)}
-          className="mx-4 mb-3 inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-full bg-[var(--state-warn-soft)] px-3 py-1 text-label font-medium text-[var(--state-warn)] transition-opacity hover:opacity-80 sm:mx-0 sm:mr-5 sm:mb-0"
-        >
-          待你处理 {p.pending}
-          <ChevronRight className="h-3.5 w-3.5" />
-        </button>
-      ) : null}
+      {/* The slot stays when empty, so progress and spend line up down the list. */}
+      <div className={cn("shrink-0 sm:flex sm:w-32 sm:justify-end", !p.anyPending && "sm:hidden")}>
+        {p.pending > 0 ? (
+          <button
+            type="button"
+            onClick={() => p.onOpenInbox(proj.id)}
+            className="mb-3.5 ml-[62px] inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-full bg-[var(--state-warn-soft)] px-3 py-1 text-label font-medium text-[var(--state-warn)] transition-opacity hover:opacity-80 sm:mx-0 sm:mr-5 sm:mb-0"
+          >
+            待你处理 {p.pending}
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+      </div>
     </div>
   );
 }

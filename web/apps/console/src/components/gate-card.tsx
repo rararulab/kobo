@@ -19,6 +19,9 @@ export function suggestedTopUpCents(ticket?: Ticket): number {
 export const CATEGORY_LABEL: Record<string, string> = {
   billing_budget: "超出预算",
   compliance_security: "需要你确认",
+  external_auth_domain: "需要你授权",
+  destructive_op: "确认危险操作",
+  strategic_decision: "需要你拍板",
   research_exhausted: "智能体卡住了",
   promote_live: "上线实盘",
   plan_approval: "确认计划",

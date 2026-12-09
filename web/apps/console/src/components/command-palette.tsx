@@ -108,9 +108,9 @@ export function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="跳转到视图、工单或操作…"
-            className="flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+            className="flex-1 bg-transparent text-label text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
-          <kbd className="rounded border border-surface-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+          <kbd className="rounded border border-surface-border px-1.5 py-0.5 font-mono text-micro text-muted-foreground">
             ESC
           </kbd>
         </div>
@@ -124,10 +124,10 @@ export function CommandPalette({
                 setQuery("");
                 a.run();
               }}
-              className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-surface-hover"
+              className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-caption transition-colors hover:bg-surface-hover"
             >
               <span className="truncate">{a.label}</span>
-              <span className="ml-2 shrink-0 font-mono text-[11px] text-muted-foreground">
+              <span className="ml-2 shrink-0 font-mono text-micro text-muted-foreground">
                 {a.hint}
               </span>
             </button>

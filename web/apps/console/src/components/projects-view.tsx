@@ -61,8 +61,7 @@ interface ProjectsViewProps {
   onResolved: (msg: string) => void;
 }
 
-function RepoLink({ slug }: { slug?: string }) {
-  if (!slug) return <span className="text-faint-foreground">—</span>;
+function RepoLink({ slug }: { slug: string }) {
   return (
     <a
       href={`https://github.com/${slug}`}
@@ -83,10 +82,10 @@ export function BudgetBar({ spent, budget }: { spent: number; budget: number }) 
       <div className="h-1.5 w-24 overflow-hidden rounded-full bg-surface-border">
         <div
           className={cn("h-full rounded-full", pct > 85 ? "bg-[var(--state-warn)]" : "bg-primary")}
-          style={{ width: `${Math.max(2, pct)}%` }}
+          style={{ width: spent > 0 ? `${Math.max(2, pct)}%` : 0 }}
         />
       </div>
-      <span className="font-mono text-caption tabular-nums text-muted-foreground">
+      <span className="w-28 text-caption tabular-nums text-muted-foreground">
         {formatUsd(spent)} / {formatUsd(budget)}
       </span>
     </div>
@@ -123,7 +122,7 @@ export function ProjectsView(p: ProjectsViewProps) {
             onClick={() => p.onOpenProject(proj.id)}
             className="flex w-full cursor-pointer flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-surface-hover sm:px-5"
           >
-            <div className="flex min-w-0 flex-1 basis-64 items-center gap-3.5">
+            <div className="flex min-w-0 flex-1 basis-56 items-center gap-3.5">
               <ProjectInitial name={name} />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-title-sm font-medium text-foreground">{name}</div>
@@ -139,10 +138,12 @@ export function ProjectsView(p: ProjectsViewProps) {
               </div>
             </div>
             <BudgetBar spent={proj.spent_cents} budget={proj.budget_cents} />
-            <span className="shrink-0 rounded-full bg-[var(--seg-track)] px-2.5 py-1 text-caption tabular-nums text-muted-foreground">
-              每日 {capLabel(proj)}
+            <span className="shrink-0 text-caption tabular-nums text-muted-foreground sm:w-24">
+              {dailyCapCents(proj) === null
+                ? "每日不限"
+                : `每日 ${formatUsd(dailyCapCents(proj) ?? 0)}`}
             </span>
-            <span className="w-32 truncate text-caption text-muted-foreground">
+            <span className="truncate text-caption sm:w-24 text-muted-foreground">
               {release ? (
                 <>
                   {release.created_at ? `${shortDay(release.created_at)} ` : ""}
@@ -290,7 +291,7 @@ function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
       <Section label="设置" aside="只读">
         <dl className="grid grid-cols-[120px_1fr] gap-x-4 gap-y-2.5 px-4 py-3.5 text-label">
           <Row label="验证命令">
-            <code className="font-mono text-caption">{proj.verify_cmd || "—"}</code>
+            <code className="font-mono text-caption">{proj.verify_cmd || "未设置"}</code>
           </Row>
           <Row label="预算">
             <BudgetBar spent={proj.spent_cents} budget={proj.budget_cents} />

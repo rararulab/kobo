@@ -52,7 +52,7 @@ export const STAGE_LABELS: Record<TicketStage, string> = {
 };
 
 export function shortSha(sha: string | undefined | null): string {
-  if (!sha) return "—";
+  if (!sha) return "无";
   return sha.length > 10 ? sha.slice(0, 7) : sha;
 }
 
@@ -375,7 +375,7 @@ export function formatUsd(cents: number): string {
 }
 
 export function formatDuration(ms: number | null | undefined): string {
-  if (ms === null || ms === undefined) return "—";
+  if (ms === null || ms === undefined) return "无";
   if (ms < 1000) return `${ms}ms`;
   if (ms < 60_000) return `${(Math.round(ms / 100) / 10).toFixed(1)}s`;
   const mins = Math.floor(ms / 60_000);

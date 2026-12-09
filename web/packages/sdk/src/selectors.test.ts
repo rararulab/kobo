@@ -61,7 +61,7 @@ const sampleTickets: Ticket[] = [
 describe("@kobo/sdk pure selectors", () => {
   test("shortSha truncates long SHAs and handles empty values", () => {
     expect(shortSha("7a2f2461999000")).toBe("7a2f246");
-    expect(shortSha("")).toBe("—");
+    expect(shortSha("")).toBe("无");
   });
 
   test("isShaPinned requires candidate, verified, and reviewed SHAs to match", () => {

@@ -13,15 +13,8 @@ import { type KoboClient, type Project, type SpendReport, formatUsd } from "@kob
 import { useEffect, useState } from "react";
 
 const WINDOWS = [7, 14, 30] as const;
-/** Bar colours, one per project in ledger order. */
-const PALETTE = [
-  "var(--brand)",
-  "var(--state-live)",
-  "var(--state-warn)",
-  "var(--pr-merged)",
-  "var(--state-danger)",
-  "var(--muted-foreground)",
-];
+/** One hue per project in ledger order, none of them a status colour; the rest share gray. */
+const SERIES = [1, 2, 3, 4, 5].map((n) => `var(--series-${n})`);
 const ESTIMATE_HINT = "按运行时长估算，不是账单金额";
 
 /** Dollars, prefixed "约" with a tooltip when any of it is a duration estimate. */
@@ -41,7 +34,7 @@ const segBtn = (active: boolean) =>
   cn(
     "inline-flex h-7 cursor-pointer items-center rounded-md px-2.5 text-label transition-[background-color,color] duration-150",
     active
-      ? "bg-surface text-foreground shadow-[var(--surface-shadow)]"
+      ? "bg-[var(--seg-active)] text-foreground shadow-[var(--surface-shadow)]"
       : "text-muted-foreground hover:text-foreground",
   );
 
@@ -68,10 +61,7 @@ export function SpendView({ client, projects }: { client: KoboClient; projects: 
   }, [client, days]);
 
   const order = projects.map((p) => p.id);
-  const color = (id: string) => {
-    const i = order.indexOf(id);
-    return PALETTE[(i < 0 ? order.length : i) % PALETTE.length];
-  };
+  const color = (id: string) => SERIES[order.indexOf(id)] ?? "var(--faint-foreground)";
   const name = (id: string) => projects.find((p) => p.id === id)?.name || id || "未归属";
 
   const switcher = (
@@ -118,13 +108,13 @@ export function SpendView({ client, projects }: { client: KoboClient; projects: 
       <div className="flex flex-wrap items-end gap-x-10 gap-y-4">
         <div>
           <div className="text-caption text-muted-foreground">近 {report.days} 天</div>
-          <div className="text-title-lg font-semibold">
+          <div className="text-figure font-semibold">
             <Money cents={report.total_cents} estimated={report.estimated_cents} />
           </div>
         </div>
         <div>
           <div className="text-caption text-muted-foreground">今天（UTC）</div>
-          <div className="text-title-lg font-semibold">
+          <div className="text-figure font-semibold">
             <Money cents={today?.cents ?? 0} estimated={today?.estimated_cents ?? 0} />
           </div>
         </div>
@@ -148,7 +138,7 @@ export function SpendView({ client, projects }: { client: KoboClient; projects: 
                   .join("")}`}
               >
                 <div
-                  className="flex flex-col-reverse overflow-hidden rounded-t-[3px]"
+                  className="mx-auto flex w-full max-w-9 flex-col-reverse gap-0.5 overflow-hidden rounded-t-[4px]"
                   style={{ height: `${(b.cents / max) * 100}%` }}
                 >
                   {b.parts.map((p) => (
@@ -169,7 +159,7 @@ export function SpendView({ client, projects }: { client: KoboClient; projects: 
             {bars.map((b, i) => (
               <div
                 key={b.day}
-                className="min-w-0 flex-1 overflow-visible whitespace-nowrap text-center font-mono text-[10px] text-faint-foreground"
+                className="min-w-0 flex-1 overflow-visible whitespace-nowrap text-center text-micro tabular-nums text-faint-foreground"
               >
                 {(bars.length - 1 - i) % labelEvery === 0 ? b.day.slice(5) : ""}
               </div>
@@ -194,8 +184,8 @@ export function SpendView({ client, projects }: { client: KoboClient; projects: 
             <TableRow>
               <TableHead>项目</TableHead>
               <TableHead className="text-right">近 {report.days} 天</TableHead>
-              <TableHead className="text-right">累计 / 预算</TableHead>
-              <TableHead className="text-right">每日上限</TableHead>
+              <TableHead className="hidden text-right sm:table-cell">累计 / 预算</TableHead>
+              <TableHead className="hidden text-right sm:table-cell">每日上限</TableHead>
               <TableHead>今天</TableHead>
             </TableRow>
           </TableHeader>
@@ -216,17 +206,17 @@ export function SpendView({ client, projects }: { client: KoboClient; projects: 
                   <TableCell className="text-right">
                     <Money cents={s?.cents ?? 0} estimated={s?.estimated_cents ?? 0} />
                   </TableCell>
-                  <TableCell className="text-right tabular-nums">
+                  <TableCell className="hidden text-right tabular-nums sm:table-cell">
                     {formatUsd(p.spent_cents)} / {formatUsd(p.budget_cents)}
                   </TableCell>
-                  <TableCell className="text-right tabular-nums">
+                  <TableCell className="hidden text-right tabular-nums sm:table-cell">
                     {cap === null ? "不限" : formatUsd(cap)}
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2">
                       <span className="w-14 tabular-nums">{formatUsd(todayCents)}</span>
                       {cap ? (
-                        <div className="h-1.5 w-20 overflow-hidden rounded-full bg-surface-border">
+                        <div className="hidden h-1.5 w-20 overflow-hidden sm:block rounded-full bg-surface-border">
                           <div
                             className={cn(
                               "h-full rounded-full",
@@ -236,7 +226,7 @@ export function SpendView({ client, projects }: { client: KoboClient; projects: 
                                   ? "bg-[var(--state-warn)]"
                                   : "bg-primary",
                             )}
-                            style={{ width: `${Math.max(2, pct)}%` }}
+                            style={{ width: todayCents > 0 ? `${Math.max(2, pct)}%` : 0 }}
                           />
                         </div>
                       ) : null}
@@ -267,7 +257,7 @@ export function SpendView({ client, projects }: { client: KoboClient; projects: 
             <TableBody>
               {report.by_profile.map((p) => (
                 <TableRow key={p.profile_id}>
-                  <TableCell className="font-mono">{p.profile_id || "—"}</TableCell>
+                  <TableCell className="font-mono">{p.profile_id || "未知"}</TableCell>
                   <TableCell className="text-muted-foreground">{p.agent_kind}</TableCell>
                   <TableCell className="text-right">
                     <Money cents={p.cents} estimated={p.estimated_cents} />

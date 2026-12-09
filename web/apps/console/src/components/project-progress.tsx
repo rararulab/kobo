@@ -19,7 +19,7 @@ export function ProgressBar({ progress, className }: { progress: Progress; class
           style={{ width: `${pct}%` }}
         />
       </div>
-      <span className="shrink-0 font-mono text-caption tabular-nums text-muted-foreground">
+      <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
         {total > 0 ? `${done}/${total} · ${pct}%` : "还没有工单"}
       </span>
     </div>
@@ -126,7 +126,7 @@ export function RequirementRow({
         </Badge>
         <span className="min-w-0 flex-1 truncate text-foreground">{req.title}</span>
         {req.progress.total > 0 ? (
-          <span className="shrink-0 font-mono text-caption tabular-nums text-muted-foreground">
+          <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
             {req.progress.done}/{req.progress.total}
           </span>
         ) : null}

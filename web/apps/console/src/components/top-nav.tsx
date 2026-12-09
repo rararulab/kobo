@@ -1,7 +1,9 @@
+import { Button } from "@/components/ui/button";
 import type { ThemeMode } from "@/hooks/use-theme";
 import { cn } from "@/lib/utils";
 import type { AuthUser } from "@kobo/sdk";
 import { Loader2, LogOut, Moon, Play, Plus, RefreshCw, Search, Sun } from "lucide-react";
+import { useEffect, useRef } from "react";
 
 export type ConsoleView =
   | "overview"
@@ -47,20 +49,29 @@ const iconBtn =
 
 /** One bar: brand, the views as a segmented control, and the few global actions. */
 export function TopNav(p: TopNavProps) {
+  // On a phone the tabs scroll sideways: keep the current one in sight.
+  const navRef = useRef<HTMLElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new view, or a badge widening the tabs, is the trigger
+  useEffect(() => {
+    navRef.current
+      ?.querySelector('[aria-current="page"]')
+      ?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [p.view, p.badges.gates, p.badges.incidents]);
   return (
-    <header className="flex h-14 shrink-0 items-center gap-3 px-3 sm:px-5">
+    <header className="mx-auto flex h-14 w-full max-w-[1120px] shrink-0 items-center gap-3 px-3 sm:px-6 lg:grid lg:grid-cols-[1fr_auto_1fr]">
       <button
         type="button"
         onClick={() => p.onSelectView("overview")}
-        className="flex shrink-0 cursor-pointer items-center gap-2"
+        className="flex shrink-0 cursor-pointer items-center gap-2 justify-self-start"
       >
-        <span className="grid h-7 w-7 place-items-center rounded-lg bg-primary text-label font-bold text-primary-foreground">
+        <span className="grid h-7 w-7 place-items-center rounded-lg bg-primary text-label font-semibold text-primary-foreground">
           工
         </span>
         <span className="hidden text-title-sm font-semibold tracking-tight sm:inline">kobo</span>
       </button>
 
       <nav
+        ref={navRef}
         aria-label="视图"
         className="scrollbar-slim mx-auto flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-xl bg-[var(--seg-track)] p-1"
       >
@@ -82,13 +93,13 @@ export function TopNav(p: TopNavProps) {
               onClick={() => p.onSelectView(t.id)}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 transition-[background-color,color] duration-150 sm:px-4",
+                "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 transition-[background-color,color] duration-150 sm:px-3.5",
                 t.secondary ? "text-label" : "text-body",
                 active
-                  ? "bg-surface text-foreground shadow-[var(--surface-shadow)]"
+                  ? "bg-[var(--seg-active)] text-foreground shadow-[var(--surface-shadow)]"
                   : t.secondary
-                    ? "text-faint-foreground hover:text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
+                    ? "text-muted-foreground hover:text-foreground"
+                    : "text-foreground/80 hover:text-foreground",
               )}
             >
               {t.label}
@@ -109,15 +120,11 @@ export function TopNav(p: TopNavProps) {
         })}
       </nav>
 
-      <div className="flex shrink-0 items-center gap-0.5">
-        <button
-          type="button"
-          onClick={p.onOpenComposer}
-          className="hidden h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-label font-medium text-foreground transition-colors duration-150 hover:bg-surface-hover md:inline-flex"
-        >
+      <div className="flex shrink-0 items-center gap-0.5 justify-self-end">
+        <Button onClick={p.onOpenComposer} className="mr-1.5 hidden md:inline-flex">
           <Plus className="h-4 w-4" />
           新需求
-        </button>
+        </Button>
         <button
           type="button"
           onClick={p.onTriggerLoop}
