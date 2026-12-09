@@ -128,7 +128,8 @@ fn recordCiIncident(l: *ledger_mod.Ledger, project_id: []const u8, wf: []const u
         .severity = severity,
         .summary = msg,
     };
-    const plan = try ops.beginAlert(l, alert);
+    var plan = try ops.beginAlert(l, alert);
+    plan.should_run_rollback = false; // a red CI run deployed nothing: there is nothing to roll back
     const res = try ops.finalizeAlert(l, alert, plan, false);
     return !res.deduplicated;
 }
@@ -183,7 +184,7 @@ test "Sans-I/O ci_watch detects failed main CI, deduplicates polls, and blocks s
     const gpa = std.testing.allocator;
     var l = ledger_mod.Ledger.init(gpa);
     defer l.deinit();
-    _ = try l.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." });
+    _ = try l.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = ".", .previous_good_sha = "a1b2c3d" });
 
     const sample =
         \\[
@@ -194,6 +195,8 @@ test "Sans-I/O ci_watch detects failed main CI, deduplicates polls, and blocks s
 
     const s1 = try applyCiRunsJson(&l, "META", sample);
     try std.testing.expect(s1.main_ci_red and s1.failures_detected == 1 and s1.incidents_opened == 1);
+    // A red CI run is not a deploy: nothing ran a rollback, so no release receipt says one failed.
+    try std.testing.expectEqual(@as(usize, 0), l.releases.items.len);
     const s2 = try applyCiRunsJson(&l, "META", sample);
     try std.testing.expect(s2.main_ci_red and s2.incidents_opened == 0);
 
