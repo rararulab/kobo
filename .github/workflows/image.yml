@@ -62,7 +62,7 @@ jobs:
           import base64, json, os, pathlib
           p = pathlib.Path.home() / ".docker" / "config.json"
           c = json.loads(p.read_text()) if p.exists() else {}
-          auth = base64.b64encode(f"{os.environ["HARBOR_USER"]}:{os.environ["HARBOR_TOKEN"]}".encode()).decode()
+          auth = base64.b64encode(f"{os.environ['HARBOR_USER']}:{os.environ['HARBOR_TOKEN']}".encode()).decode()
           c.setdefault("auths", {})[os.environ["HARBOR"]] = {"auth": auth}
           p.parent.mkdir(exist_ok=True)
           p.write_text(json.dumps(c))
