@@ -47,11 +47,9 @@ the same failure into one row with a count. Never show raw JSON first.
 
 ## Adding things
 
-- 「添加…」 opens a full panel: a searchable grid of tiles (icon, name, gray subline).
-- Tiles are grouped under plain-language headers, e.g. 「订阅 · 登录即可，无需密钥」, 「API Key」, 「本机」.
-- Tiles already configured are dimmed with a ✓.
-- A dashed 「+ 自定义」 tile ends the grid.
-- Picking a tile opens a minimal form: paste a key, or 「登录」 for subscriptions.
+- A provider (Claude, Codex, Gemini) is one row and one credential. Kobo's profiles per role never show.
+- 「接入」 opens a small dialog: one input, one button. Kobo works out which kind of key was pasted and saves it for every profile of that provider.
+- Anything that needs a terminal is folded under the input.
 
 ## Live state
 
@@ -102,4 +100,4 @@ the same failure into one row with a count. Never show raw JSON first.
 - 项目 (`pages/projects/projects-page.tsx`):
   - the same row pattern;
   - the detail page shows each 需求 as a disclosure row, with its tickets grouped by stage.
-- 智能体: the Magpie Agents and Add-provider pattern.
+- 智能体: the Magpie Agents list, one row per provider.

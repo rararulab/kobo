@@ -1,17 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentConnectProfile, AgentConnectReport } from "./agent-connect";
 import {
-  AGENT_TILES,
-  agentDisplayName,
+  PROVIDER_SETUP,
   agentLoginCommand,
-  agentRowRank,
   agentStatusLine,
   credentialErrorText,
   credentialValueError,
-  filterAgentTiles,
   formatRecoverIn,
-  isTileConfigured,
   selectAgentCounts,
+  selectAgentProviders,
+  selectProviderAlerts,
 } from "./agent-credentials";
 import { KoboClient } from "./client";
 
@@ -34,38 +32,26 @@ const report = (...profiles: AgentConnectProfile[]): AgentConnectReport => ({
   shared_secret: "kobo-agent-env",
   profiles,
 });
-const tile = (id: string) => {
-  const t = AGENT_TILES.find((x) => x.id === id);
-  if (!t) throw new Error(id);
-  return t;
-};
+const prof = (id: string, kind: string, unavailable_reason = "") => ({
+  id,
+  kind,
+  bin: kind,
+  model: "",
+  approval_mode: "",
+  print_timeout: "",
+  cooldown_secs: 0,
+  cooldown_until: 0,
+  unavailable_reason,
+  enabled: true,
+});
 
 describe("agent credential helpers", () => {
-  test("only allowlisted keys appear on tiles", () => {
-    const keys = AGENT_TILES.flatMap((t) => (t.key ? [t.key] : []));
-    expect(keys.sort()).toEqual(
-      ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "GEMINI_API_KEY"].sort(),
-    );
-  });
-
-  test("search matches name, sub line and kind", () => {
-    expect(filterAgentTiles(AGENT_TILES, "").length).toBe(AGENT_TILES.length);
-    expect(filterAgentTiles(AGENT_TILES, "codex").map((t) => t.id)).toEqual([
-      "chatgpt-sub",
-      "openai",
-    ]);
-    expect(filterAgentTiles(AGENT_TILES, "GEMINI").length).toBe(2);
-  });
-
-  test("a tile is configured by a saved key or, login-only, a home login", () => {
-    const r = report(entry({ set_keys: ["CODEX_API_KEY"] }));
-    expect(isTileConfigured(tile("openai"), r)).toBe(true);
-    expect(isTileConfigured(tile("chatgpt-sub"), r)).toBe(false);
-    expect(isTileConfigured(tile("chatgpt-sub"), report(entry({ credentials: "home" })))).toBe(
-      true,
-    );
-    expect(isTileConfigured(tile("anthropic"), r)).toBe(false);
-    expect(isTileConfigured(tile("openai"), null)).toBe(false);
+  test("a pasted value finds its own key", () => {
+    const keyFor = (kind: string, v: string) => PROVIDER_SETUP[kind]?.keyFor(v);
+    expect(keyFor("claude", "sk-ant-api03-x")).toBe("ANTHROPIC_API_KEY");
+    expect(keyFor("claude", "sk-ant-oat01-x")).toBe("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(keyFor("codex", "sk-proj-x")).toBe("CODEX_API_KEY");
+    expect(keyFor("gemini", "AIza")).toBe("GEMINI_API_KEY");
   });
 
   test("values are one printable token, like the server checks", () => {
@@ -101,37 +87,7 @@ describe("agent credential helpers", () => {
     expect(formatRecoverIn(5)).toBe("5 秒后恢复");
   });
 
-  test("display name is brand and role; the id stays secondary", () => {
-    expect(agentDisplayName({ id: "claude-impl", kind: "claude" })).toBe("Claude · 开发");
-    expect(agentDisplayName({ id: "codex-impl", kind: "codex" })).toBe("Codex · 开发");
-    expect(agentDisplayName({ id: "gemini-plan", kind: "gemini" })).toBe("Gemini · 规划/评审");
-    expect(agentDisplayName({ id: "codex-review", kind: "codex" })).toBe("Codex");
-  });
-
-  test("rows sort usable first and unsupported last", () => {
-    const line = (tone: "live" | "warn" | "danger" | "off") => ({ tone, text: "" });
-    const ranks = [
-      agentRowRank({ kind: "agy" }, line("off")),
-      agentRowRank({ kind: "claude" }, line("danger")),
-      agentRowRank({ kind: "codex" }, line("live")),
-      agentRowRank({ kind: "gemini" }, line("warn")),
-    ];
-    expect(ranks).toEqual([4, 2, 0, 1]);
-  });
-
   test("counts: auth failures and agy are not connected; stale missing is ignored", () => {
-    const prof = (id: string, kind: string, unavailable_reason = "") => ({
-      id,
-      kind,
-      bin: kind,
-      model: "",
-      approval_mode: "",
-      print_timeout: "",
-      cooldown_secs: 0,
-      cooldown_until: 0,
-      unavailable_reason,
-      enabled: true,
-    });
     const gw = {
       profiles: [
         prof("agy-impl", "agy"),
@@ -144,11 +100,53 @@ describe("agent credential helpers", () => {
       entry({ id: "codex-impl" }),
       entry({ id: "agy-impl", kind: "agy", bin: "agy", binary: false }),
     );
-    expect(selectAgentCounts(gw, rep, 100)).toEqual({ enabled: 3, connected: 0, available: 0 });
+    expect(selectAgentCounts(gw, rep, 100)).toEqual({ enabled: 2, connected: 0, available: 0 });
     const stale = { profiles: [prof("gemini-impl", "gemini", "missing: agent binary not found")] };
     const gem = report(entry({ id: "gemini-impl", kind: "gemini", bin: "gemini" }));
     expect(selectAgentCounts(stale, gem, 100)).toEqual({ enabled: 1, connected: 1, available: 1 });
     expect(selectAgentCounts(stale, null, 100)).toEqual({ enabled: 1, connected: 0, available: 0 });
+  });
+
+  test("one provider is one row, whatever its profiles", () => {
+    const gw = {
+      profiles: [
+        prof("agy-impl", "agy"),
+        prof("gemini-impl", "gemini"),
+        prof("gemini-plan", "gemini"),
+        prof("claude-impl", "claude", "auth: Not logged in"),
+      ],
+    };
+    const gem = (id: string, over: Partial<AgentConnectProfile> = {}) =>
+      entry({ id, kind: "gemini", bin: "gemini", ...over });
+    const on = { state: "connected", credentials: "secret", set_keys: ["GEMINI_API_KEY"] } as const;
+    const both = report(
+      gem("gemini-impl", { ...on, set_keys: ["GEMINI_API_KEY"] }),
+      gem("gemini-plan", { ...on, set_keys: ["GEMINI_API_KEY"] }),
+    );
+    const rows = selectAgentProviders(gw, both, 100);
+    expect(rows.map((r) => [r.name, r.connected, r.profiles.length])).toEqual([
+      ["Gemini", true, 2],
+      ["Claude", false, 1],
+    ]);
+    expect(rows[0]?.savedKeys).toEqual(["GEMINI_API_KEY"]);
+    expect(selectAgentCounts(gw, both, 100)).toEqual({ enabled: 2, connected: 1, available: 1 });
+    expect(selectProviderAlerts(gw, 100, both).map((a) => a.kind)).toEqual(["claude"]);
+
+    const half = report(
+      gem("gemini-impl", { ...on, set_keys: ["GEMINI_API_KEY"] }),
+      gem("gemini-plan", { state: "unconnected", credentials: "none" }),
+    );
+    expect(selectAgentProviders(gw, half, 100)[0]).toMatchObject({
+      connected: false,
+      line: { tone: "warn" },
+    });
+
+    // A second login directory is a second account.
+    const pool = [prof("claude-a", "claude"), { ...prof("claude-b", "claude"), account_dir: "/b" }];
+    expect(selectAgentProviders({ profiles: pool }, null, 100).map((r) => r.name)).toEqual([
+      "Claude（claude-a）",
+      "Claude（claude-b）",
+    ]);
   });
 
   test("login command and error names", () => {

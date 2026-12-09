@@ -17,6 +17,7 @@ import {
   type UsageRecord,
   isShaPinned,
   matchesTicketId,
+  providerName,
   selectTicketActiveRuns,
   shortSha,
 } from "@kobo/sdk";
@@ -215,12 +216,12 @@ export function TicketBoard({
                             {latestUsage ? (
                               <div className="flex min-w-0 items-center gap-1.5">
                                 <AgentAvatar
-                                  name={latestUsage.profile_id}
+                                  name={providerName(latestUsage.agent_kind)}
                                   kind={latestUsage.agent_kind}
                                   size="xs"
                                 />
                                 <span className="truncate text-caption text-muted-foreground">
-                                  {latestUsage.profile_id}
+                                  {providerName(latestUsage.agent_kind)}
                                 </span>
                               </div>
                             ) : (

@@ -1,4 +1,4 @@
-import { type ParsedRunRecord, type RunStep, type RunStepRow, agentDisplayName } from "@kobo/sdk";
+import { type ParsedRunRecord, type RunStep, type RunStepRow, providerName } from "@kobo/sdk";
 
 export interface RunStory {
   /** The kind of work, "开发". */
@@ -36,7 +36,7 @@ export function runWhat(runId: string): string {
 /** "Claude" from `impl-META-T3-2-try1-claude-impl`. */
 export function runWho(runId: string): string {
   const kind = runId.match(/-try\d+-([a-z0-9]+)/i)?.[1];
-  return kind ? agentDisplayName({ id: kind, kind: kind as never }) : "";
+  return kind ? providerName(kind) : "";
 }
 
 const UNAVAILABLE: [RegExp, string][] = [

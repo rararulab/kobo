@@ -4,6 +4,7 @@ import type {
   LedgerEvent,
   Project,
   ReleaseReceipt,
+  SpendProfileTotal,
   SpendReport,
   Ticket,
   TicketStage,
@@ -337,4 +338,20 @@ export function deliveryChain(t: Ticket, slug?: string): DeliveryStep[] {
     },
     { label: "部署", value: live ? "已上线" : null },
   ];
+}
+
+/** Spend per provider, highest first: its profiles are one agent to the reader. */
+export function spendByProvider(rows: readonly SpendProfileTotal[]): SpendProfileTotal[] {
+  const out = new Map<string, SpendProfileTotal>();
+  for (const r of rows) {
+    const sum = out.get(r.agent_kind);
+    if (!sum) {
+      out.set(r.agent_kind, { ...r });
+      continue;
+    }
+    sum.cents += r.cents;
+    sum.estimated_cents += r.estimated_cents;
+    sum.attempts += r.attempts;
+  }
+  return [...out.values()].sort((a, b) => b.cents - a.cents);
 }

@@ -7,9 +7,15 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { dailyCapCents, spendByProject, spendDays } from "@/lib/console";
+import { dailyCapCents, spendByProject, spendByProvider, spendDays } from "@/lib/console";
 import { cn } from "@/lib/utils";
-import { type KoboClient, type Project, type SpendReport, formatUsd } from "@kobo/sdk";
+import {
+  type KoboClient,
+  type Project,
+  type SpendReport,
+  formatUsd,
+  providerName,
+} from "@kobo/sdk";
 import { useEffect, useState } from "react";
 
 const WINDOWS = [7, 14, 30] as const;
@@ -249,16 +255,14 @@ export function SpendPage({ client, projects }: { client: KoboClient; projects: 
             <TableHeader>
               <TableRow>
                 <TableHead>智能体</TableHead>
-                <TableHead>类型</TableHead>
                 <TableHead className="text-right">花费</TableHead>
                 <TableHead className="text-right">调用</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {report.by_profile.map((p) => (
-                <TableRow key={p.profile_id}>
-                  <TableCell className="font-mono">{p.profile_id || "未知"}</TableCell>
-                  <TableCell className="text-muted-foreground">{p.agent_kind}</TableCell>
+              {spendByProvider(report.by_profile).map((p) => (
+                <TableRow key={p.agent_kind}>
+                  <TableCell>{providerName(p.agent_kind) || "未知"}</TableCell>
                   <TableCell className="text-right">
                     <Money cents={p.cents} estimated={p.estimated_cents} />
                   </TableCell>
