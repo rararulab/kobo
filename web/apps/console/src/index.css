@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@kobo/tokens/tokens.css";
+@import "./site.css" layer(components);
 
 /* Helix Mono (SIL OFL 1.1, src/fonts/OFL.txt). The range leaves out quotes, dashes and the middle
    dot, so Chinese punctuation comes from the Chinese face.
