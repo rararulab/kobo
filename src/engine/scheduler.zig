@@ -6,14 +6,12 @@ const ledger_mod = @import("../core/ledger.zig");
 const budget = @import("billing/budget.zig");
 const plan_approval = @import("intake/plan_approval.zig");
 
-/// 100% Sans-I/O Scheduler Queue & Verify-Slot State Machine.
+/// 100% Sans-I/O scheduler queue: which ticket a worker claims next.
 /// ZERO threads, ZERO mutexes, ZERO `std.Io`.
 /// Concrete worker threads & mutexes live in `src/runtime/pool.zig`.
 pub const ScheduleQueue = struct {
     gpa: Allocator,
     in_flight: std.StringHashMapUnmanaged(void) = .empty,
-    active_verify_slots: u32 = 0,
-    max_verify_slots: u32 = 1,
     /// Stages whose next step needs an agent group that is entirely cooling down (quota/auth).
     /// Tickets there are left untouched this cycle instead of failing with AllAgentsUnavailable.
     skip_stages: std.EnumSet(model.Stage) = .initEmpty(),
@@ -23,9 +21,8 @@ pub const ScheduleQueue = struct {
     claims: u64 = 0,
     last_claim: std.StringHashMapUnmanaged(u64) = .empty,
 
-    pub fn init(gpa: Allocator, max_verify_slots: u32) ScheduleQueue {
-        limits.assert(max_verify_slots >= 1);
-        return .{ .gpa = gpa, .max_verify_slots = max_verify_slots };
+    pub fn init(gpa: Allocator) ScheduleQueue {
+        return .{ .gpa = gpa };
     }
 
     pub fn deinit(self: *ScheduleQueue) void {
@@ -91,18 +88,6 @@ pub const ScheduleQueue = struct {
     pub fn releaseTicket(self: *ScheduleQueue, ticket_id: []const u8) void {
         if (self.in_flight.fetchRemove(ticket_id)) |kv| self.gpa.free(kv.key);
     }
-
-    pub fn tryAcquireVerifySlot(self: *ScheduleQueue) bool {
-        if (self.active_verify_slots >= self.max_verify_slots) return false;
-        self.active_verify_slots += 1;
-        limits.assert(self.active_verify_slots <= self.max_verify_slots);
-        return true;
-    }
-
-    pub fn releaseVerifySlot(self: *ScheduleQueue) void {
-        limits.assert(self.active_verify_slots > 0);
-        self.active_verify_slots -= 1;
-    }
 };
 
 /// A dependency blocks until it is `.live`. A failed/cancelled dependency keeps blocking: a human
@@ -142,7 +127,7 @@ test "Sans-I/O ScheduleQueue claims priority order without overlap and bounds ve
     _ = try l.createTicket("P1", "Low", "L", .feature, 2, null);
     _ = try l.createTicket("P1", "High", "H", .feature, 0, null);
 
-    var q = ScheduleQueue.init(gpa, 1);
+    var q = ScheduleQueue.init(gpa);
     defer q.deinit();
 
     const first = (try q.claimNext(&l, "P1")).?;
@@ -153,11 +138,6 @@ test "Sans-I/O ScheduleQueue claims priority order without overlap and bounds ve
     defer gpa.free(second);
     try std.testing.expectEqualStrings("P1-T1", second);
     try std.testing.expect((try q.claimNext(&l, "P1")) == null);
-
-    try std.testing.expect(q.tryAcquireVerifySlot());
-    try std.testing.expect(!q.tryAcquireVerifySlot());
-    q.releaseVerifySlot();
-    try std.testing.expect(q.tryAcquireVerifySlot());
 }
 
 test "Sans-I/O ScheduleQueue alternates projects within a priority instead of draining one" {
@@ -171,7 +151,7 @@ test "Sans-I/O ScheduleQueue alternates projects within a priority instead of dr
     for (0..2) |_| _ = try l.createTicket("V", "v", "v", .feature, 2, null);
     _ = try l.createTicket("V", "urgent", "u", .feature, 0, null);
 
-    var q = ScheduleQueue.init(gpa, 1);
+    var q = ScheduleQueue.init(gpa);
     defer q.deinit();
     const want = [_][]const u8{ "V-T6", "META-T1", "V-T4", "META-T2", "V-T5", "META-T3" };
     for (want) |id| {
@@ -192,7 +172,7 @@ test "Sans-I/O ScheduleQueue leaves tickets alone when their stage's agent group
     l.findTicket("P1-T1").?.stage = .implementing;
     l.findTicket("P1-T2").?.stage = .verifying;
 
-    var q = ScheduleQueue.init(gpa, 1);
+    var q = ScheduleQueue.init(gpa);
     defer q.deinit();
     q.skip_stages.insert(.implementing);
     try std.testing.expectEqual(@as(usize, 1), q.countClaimable(&l, null));
@@ -211,7 +191,7 @@ test "Sans-I/O ScheduleQueue holds a ticket until every dependency is live" {
     _ = try l.createTicket("P1", "API", "A", .feature, 0, null);
     try l.setBlockedBy("P1-T2", &.{ "P1-T1", "P1-T404" });
 
-    var q = ScheduleQueue.init(gpa, 1);
+    var q = ScheduleQueue.init(gpa);
     defer q.deinit();
     // T2 has higher priority but waits on T1; the unknown T404 never blocks.
     const first = (try q.claimNext(&l, null)).?;
@@ -238,7 +218,7 @@ test "Sans-I/O ScheduleQueue stops claiming a project at its daily cap until the
     _ = try budget.charge(&l, "V", "V-T1", 50);
     _ = try budget.charge(&l, "META", "META-T2", 5000);
 
-    var q = ScheduleQueue.init(gpa, 1);
+    var q = ScheduleQueue.init(gpa);
     defer q.deinit();
     const only = (try q.claimNext(&l, null)).?;
     defer gpa.free(only);
@@ -258,7 +238,7 @@ test "the scheduler claims no planned ticket while its plan_approval gate is pen
     _ = try l.registerProject(.{ .id = "V", .name = "V", .repo_path = "." });
     const tid = (try l.createTicket("V", "Planned", "P", .feature, 1, null)).id;
     const gate_id = (try plan_approval.holdForApproval(&l, "V", &.{tid})).?;
-    var q = ScheduleQueue.init(gpa, 1);
+    var q = ScheduleQueue.init(gpa);
     defer q.deinit();
     try std.testing.expect((try q.claimNext(&l, null)) == null);
     _ = try l.resolveHumanGate(gate_id, true, "go", 0);

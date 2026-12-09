@@ -77,7 +77,7 @@ pub fn apply(gpa: Allocator, l: *ledger_mod.Ledger, op: Op, body: []const u8) ![
             defer p.deinit();
             const v = p.value;
             if (v.title.len == 0 or v.blocked_by.len > limits.max_ticket_deps) return error.InvalidRequest;
-            const kind = model.ticketKindFromString(v.kind) orelse .feature;
+            const kind = std.meta.stringToEnum(model.TicketKind, v.kind) orelse .feature;
             const t = try l.createTicket(v.project_id, v.title, if (v.brief.len > 0) v.brief else v.title, kind, @min(@as(u8, 3), v.priority), v.budget_cents);
             if (v.blocked_by.len > 0) try l.setBlockedBy(t.id, v.blocked_by);
             return t.id;

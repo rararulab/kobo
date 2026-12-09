@@ -23,7 +23,7 @@ test "full-stack zero-I/O DST verifies core + engine invariants across 2,000 ran
 
     var l = ledger_mod.Ledger.init(gpa);
     defer l.deinit();
-    var q = scheduler.ScheduleQueue.init(gpa, 1);
+    var q = scheduler.ScheduleQueue.init(gpa);
     defer q.deinit();
     var up: self_upgrade.SelfUpgradeMachine = .{};
     var aud: audit.AuditMachine = .{};

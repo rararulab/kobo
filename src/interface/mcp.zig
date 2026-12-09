@@ -183,7 +183,7 @@ fn toolIngestAlert(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMa
         .project_id = reqStr(a, "project_id") orelse return error.MissingProjectId,
         .fingerprint = fp,
         .release_sha = reqStr(a, "release_sha") orelse return error.MissingReleaseSha,
-        .severity = model.severityFromString(reqStr(a, "severity") orelse "p1") orelse .p1,
+        .severity = std.meta.stringToEnum(model.Severity, reqStr(a, "severity") orelse "p1") orelse .p1,
         .summary = reqStr(a, "summary") orelse fp,
     });
     return std.json.Stringify.valueAlloc(gpa, .{ .incident_id = res.incident_id, .deduplicated = res.deduplicated, .rolled_back = res.rolled_back, .ticket_id = res.ticket_id, .occurrences = res.occurrences }, .{});
@@ -191,7 +191,7 @@ fn toolIngestAlert(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMa
 
 fn toolOpenHumanGate(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
     const a = args orelse return error.InvalidArguments;
-    const category = model.gateCategoryFromString(reqStr(a, "category") orelse "strategic_decision") orelse .strategic_decision;
+    const category = std.meta.stringToEnum(model.GateCategory, reqStr(a, "category") orelse "strategic_decision") orelse .strategic_decision;
     if (category == .promote_live) return error.PromoteGateIsKoboOnly; // opened from paper evidence only
     if (category == .plan_approval) return error.PlanGateIsKoboOnly; // opened by planner intake only
     const g = try s.ledger.openHumanGate(

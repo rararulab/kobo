@@ -169,7 +169,6 @@ fn handleConnection(sh: *Shared, stream: Io.net.Stream) !void {
         .keep_alive = false,
         .extra_headers = &.{
             .{ .name = "content-type", .value = resp.content_type },
-            .{ .name = "x-kobo", .value = "zig-0.16-sans-io" },
         },
     });
 }
@@ -335,7 +334,7 @@ fn handleOpsAlert(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteR
         .project_id = a.project_id,
         .fingerprint = a.fingerprint,
         .release_sha = a.release_sha,
-        .severity = model.severityFromString(a.severity) orelse .p1,
+        .severity = std.meta.stringToEnum(model.Severity, a.severity) orelse .p1,
         .summary = a.summary,
     }) catch return jsonResponse(gpa, .not_found, "{\"error\":\"project not found\"}\n");
 

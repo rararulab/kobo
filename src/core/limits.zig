@@ -53,14 +53,6 @@ pub inline fn assert(ok: bool) void {
     }
 }
 
-/// Always-on assertion with explicit diagnostic context.
-pub inline fn assertFmt(ok: bool, comptime fmt: []const u8, args: anytype) void {
-    if (!ok) {
-        @branchHint(.cold);
-        std.debug.panic("meta-factory invariant failed: " ++ fmt, args);
-    }
-}
-
 comptime {
     if (max_workers == 0 or max_workers > 64) @compileError("max_workers out of safe range");
     if (max_steps_per_ticket == 0) @compileError("max_steps_per_ticket must be positive");
@@ -77,5 +69,4 @@ comptime {
 test "limits comptime bounds and always-on assert" {
     assert(max_workers >= 1 and max_workers <= 64);
     assert(max_tickets > max_projects);
-    assertFmt(max_budget_cents > 0, "budget ceiling must be positive: {d}", .{max_budget_cents});
 }

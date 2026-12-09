@@ -49,10 +49,6 @@ pub const ProjectBlueprint = struct {
     }
 };
 
-pub fn stackFromString(s: []const u8) ?Stack {
-    return std.meta.stringToEnum(Stack, s);
-}
-
 /// The CI step that installs the stack's toolchain (runners ship none of these at our versions).
 fn toolchainStep(stack: Stack) []const u8 {
     return switch (stack) {

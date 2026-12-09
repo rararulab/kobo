@@ -145,10 +145,6 @@ pub const Store = struct {
         self.ledger.setClock(secs);
     }
 
-    pub fn loadIfExists(self: *Store) !void {
-        return self.reload();
-    }
-
     /// Rebuilds the in-memory ledger from the database (picks up other processes' commits).
     pub fn reload(self: *Store) !void {
         var json: std.ArrayList(u8) = .empty;
