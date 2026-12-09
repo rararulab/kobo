@@ -7,6 +7,7 @@ const feedback_mod = @import("../engine/github/feedback.zig");
 const delivery = @import("../engine/github/delivery.zig");
 const limits = @import("../core/limits.zig");
 const store_mod = @import("store.zig");
+const proc = @import("proc.zig");
 
 /// Imperative I/O Shell for GitHub Issue Sync & PR Release Automation (`gh` + `git`).
 /// All parsing, deduplication, and SHA-pinning policy lives in Sans-I/O `src/engine/github.zig`.
@@ -106,7 +107,7 @@ pub fn syncIssueLifecycle(store: *store_mod.Store, project_id: []const u8, repo_
         const body = try std.fmt.allocPrint(gpa, feedback_mod.bot_marker ++ "Kobo: `{s}` is now **{s}** (`{s}`).", .{ t.id, @tagName(t.stage), u.add });
         defer gpa.free(body);
         var num_buf: [24]u8 = undefined;
-        _ = runGh(gpa, store.io, repo_slug, &.{ "issue", "comment", try std.fmt.bufPrint(&num_buf, "{d}", .{u.issue}), "--body", body });
+        _ = proc.ghOk(gpa, store.io, null, repo_slug, &.{ "issue", "comment", try std.fmt.bufPrint(&num_buf, "{d}", .{u.issue}), "--body", body });
         t.issue_label = u.add;
         sum.updated += 1;
     }
@@ -117,41 +118,20 @@ pub fn syncIssueLifecycle(store: *store_mod.Store, project_id: []const u8, repo_
 fn editIssueLabel(gpa: Allocator, io: Io, repo_slug: ?[]const u8, u: gh_engine.IssueUpdate) !bool {
     var num_buf: [24]u8 = undefined;
     const num = try std.fmt.bufPrint(&num_buf, "{d}", .{u.issue});
-    if (u.remove.len > 0) return runGh(gpa, io, repo_slug, &.{ "issue", "edit", num, "--add-label", u.add, "--remove-label", u.remove });
-    return runGh(gpa, io, repo_slug, &.{ "issue", "edit", num, "--add-label", u.add });
+    if (u.remove.len > 0) return proc.ghOk(gpa, io, null, repo_slug, &.{ "issue", "edit", num, "--add-label", u.add, "--remove-label", u.remove });
+    return proc.ghOk(gpa, io, null, repo_slug, &.{ "issue", "edit", num, "--add-label", u.add });
 }
 
 fn ensureLifecycleLabels(gpa: Allocator, io: Io, repo_slug: ?[]const u8) void {
     for (gh_engine.lifecycle_labels) |name| {
-        _ = runGh(gpa, io, repo_slug, &.{ "label", "create", name, "--force", "--color", "5319e7", "--description", "Kobo ticket status" });
+        _ = proc.ghOk(gpa, io, null, repo_slug, &.{ "label", "create", name, "--force", "--color", "5319e7", "--description", "Kobo ticket status" });
     }
-}
-
-/// `gh <args> [-R slug]`; true on exit 0.
-fn runGh(gpa: Allocator, io: Io, repo_slug: ?[]const u8, args: []const []const u8) bool {
-    var argv: std.ArrayList([]const u8) = .empty;
-    defer argv.deinit(gpa);
-    argv.append(gpa, "gh") catch return false;
-    argv.appendSlice(gpa, args) catch return false;
-    if (repo_slug) |slug| if (slug.len > 0) argv.appendSlice(gpa, &.{ "-R", slug }) catch return false;
-    const res = std.process.run(gpa, io, .{ .argv = argv.items }) catch return false;
-    gpa.free(res.stdout);
-    gpa.free(res.stderr);
-    return exitOk(res.term);
 }
 
 fn fetchIssueCommentsJson(gpa: Allocator, io: Io, repo_slug: ?[]const u8, num: u64) ![]u8 {
     var num_buf: [24]u8 = undefined;
     const num_str = try std.fmt.bufPrint(&num_buf, "{d}", .{num});
-    var argv: std.ArrayList([]const u8) = .empty;
-    defer argv.deinit(gpa);
-    try argv.appendSlice(gpa, &.{ "gh", "issue", "view", num_str, "--json", "comments" });
-    if (repo_slug) |slug| if (slug.len > 0) try argv.appendSlice(gpa, &.{ "-R", slug });
-    const res = try std.process.run(gpa, io, .{ .argv = argv.items });
-    defer gpa.free(res.stderr);
-    errdefer gpa.free(res.stdout);
-    if (!exitOk(res.term)) return error.GhIssueViewFailed;
-    return res.stdout;
+    return proc.gh(gpa, io, null, repo_slug, &.{ "issue", "view", num_str, "--json", "comments" }) orelse error.GhIssueViewFailed;
 }
 
 /// Open issues in `gh issue list --json number,title,body,url` shape plus `authorAssociation`,
@@ -164,16 +144,9 @@ fn fetchOpenIssuesJson(gpa: Allocator, io: Io, repo_slug: ?[]const u8, label: []
     defer gpa.free(path);
     const label_param = try std.fmt.allocPrint(gpa, "labels={s}", .{label});
     defer gpa.free(label_param);
-    var argv: std.ArrayList([]const u8) = .empty;
-    defer argv.deinit(gpa);
-    try argv.appendSlice(gpa, &.{ "gh", "api", "-X", "GET", path, "-f", "state=open", "-f", "per_page=20", "--jq", issues_jq });
-    if (label.len > 0) try argv.appendSlice(gpa, &.{ "-f", label_param });
-
-    const res = try std.process.run(gpa, io, .{ .argv = argv.items });
-    defer gpa.free(res.stderr);
-    errdefer gpa.free(res.stdout);
-    if (!exitOk(res.term)) return error.GhIssueListFailed;
-    return res.stdout;
+    const base = [_][]const u8{ "gh", "api", "-X", "GET", path, "-f", "state=open", "-f", "per_page=20", "--jq", issues_jq };
+    const argv: []const []const u8 = if (label.len > 0) &(base ++ [_][]const u8{ "-f", label_param }) else &base;
+    return proc.capture(gpa, io, null, argv) orelse error.GhIssueListFailed;
 }
 
 pub fn publishTicketPr(
@@ -186,7 +159,7 @@ pub fn publishTicketPr(
     var plan = try gh_engine.buildPrPlan(store.gpa, ticket, opts.base_branch);
     defer plan.deinit(store.gpa);
 
-    if (!runInDirOk(store.gpa, store.io, proj.repo_path, &.{ "git", "push", "--force-with-lease", "-u", "origin", plan.branch })) {
+    if (!proc.ok(store.gpa, store.io, proj.repo_path, &.{ "git", "push", "--force-with-lease", "-u", "origin", plan.branch })) {
         return makeOutcome(store.gpa, false, false, false, false, plan.head_sha, "", "git push failed");
     }
 
@@ -210,7 +183,7 @@ pub fn publishTicketPr(
     if (opts.auto_merge) {
         merged = mergePrPinned(store.gpa, store.io, proj.repo_path, &plan, opts.repo_slug);
         if (merged) {
-            _ = runInDirOk(store.gpa, store.io, proj.repo_path, &.{ "git", "pull", "--ff-only", "origin", plan.base_branch });
+            _ = proc.ok(store.gpa, store.io, proj.repo_path, &.{ "git", "pull", "--ff-only", "origin", plan.base_branch });
             try store.ledger.appendEvent("github.pr_merged", "github-io", proj.id, ticket.id, plan.head_sha);
         }
     }
@@ -220,52 +193,25 @@ pub fn publishTicketPr(
 }
 
 fn ensurePrExists(gpa: Allocator, io: Io, cwd: []const u8, plan: *const gh_engine.PrReleasePlan, repo_slug: ?[]const u8) ![]u8 {
-    var view_argv: std.ArrayList([]const u8) = .empty;
-    defer view_argv.deinit(gpa);
-    try view_argv.appendSlice(gpa, &.{ "gh", "pr", "view", plan.branch, "--json", "url", "--jq", ".url" });
-    if (repo_slug) |s| if (s.len > 0) try view_argv.appendSlice(gpa, &.{ "-R", s });
-
-    if (runInDirCapture(gpa, io, cwd, view_argv.items)) |existing| {
+    if (proc.gh(gpa, io, cwd, repo_slug, &.{ "pr", "view", plan.branch, "--json", "url", "--jq", ".url" })) |existing| {
+        defer gpa.free(existing);
         const trimmed = std.mem.trim(u8, existing, " \r\n\t");
-        if (trimmed.len > 0) {
-            const out = try gpa.dupe(u8, trimmed);
-            gpa.free(existing);
-            return out;
-        }
-        gpa.free(existing);
-    } else |_| {}
-
-    var create_argv: std.ArrayList([]const u8) = .empty;
-    defer create_argv.deinit(gpa);
-    try create_argv.appendSlice(gpa, &.{
-        "gh",        "pr",             "create",
-        "--base",    plan.base_branch, "--head",
-        plan.branch, "--title",        plan.title,
-        "--body",    plan.body,
-    });
-    if (repo_slug) |s| if (s.len > 0) try create_argv.appendSlice(gpa, &.{ "-R", s });
-    const raw = try runInDirCapture(gpa, io, cwd, create_argv.items);
+        if (trimmed.len > 0) return gpa.dupe(u8, trimmed);
+    }
+    const raw = proc.gh(gpa, io, cwd, repo_slug, &.{
+        "pr",        "create",  "--base",   plan.base_branch, "--head",
+        plan.branch, "--title", plan.title, "--body",         plan.body,
+    }) orelse return error.SubprocessFailed;
     defer gpa.free(raw);
     return gpa.dupe(u8, std.mem.trim(u8, raw, " \r\n\t"));
 }
 
 fn watchPrChecks(gpa: Allocator, io: Io, cwd: []const u8, branch: []const u8, repo_slug: ?[]const u8) bool {
-    var argv: std.ArrayList([]const u8) = .empty;
-    defer argv.deinit(gpa);
-    argv.appendSlice(gpa, &.{ "gh", "pr", "checks", branch, "--watch", "--interval", "15" }) catch return false;
-    if (repo_slug) |s| if (s.len > 0) argv.appendSlice(gpa, &.{ "-R", s }) catch return false;
-    return runInDirOk(gpa, io, cwd, argv.items);
+    return proc.ghOk(gpa, io, cwd, repo_slug, &.{ "pr", "checks", branch, "--watch", "--interval", "15" });
 }
 
 fn mergePrPinned(gpa: Allocator, io: Io, cwd: []const u8, plan: *const gh_engine.PrReleasePlan, repo_slug: ?[]const u8) bool {
-    var argv: std.ArrayList([]const u8) = .empty;
-    defer argv.deinit(gpa);
-    argv.appendSlice(gpa, &.{
-        "gh",       "pr",                  "merge",       plan.branch,
-        "--squash", "--match-head-commit", plan.head_sha, "--delete-branch",
-    }) catch return false;
-    if (repo_slug) |s| if (s.len > 0) argv.appendSlice(gpa, &.{ "-R", s }) catch return false;
-    return runInDirOk(gpa, io, cwd, argv.items);
+    return proc.ghOk(gpa, io, cwd, repo_slug, &.{ "pr", "merge", plan.branch, "--squash", "--match-head-commit", plan.head_sha, "--delete-branch" });
 }
 
 pub fn publishAuditProposals(
@@ -292,36 +238,7 @@ pub fn publishAuditProposals(
 }
 
 fn createProposalIssue(gpa: Allocator, io: Io, repo_slug: ?[]const u8, title: []const u8, body: []const u8) bool {
-    var argv: std.ArrayList([]const u8) = .empty;
-    defer argv.deinit(gpa);
-    argv.appendSlice(gpa, &.{ "gh", "issue", "create", "--label", "kobo:proposal", "--title", title, "--body", body }) catch return false;
-    if (repo_slug) |s| if (s.len > 0) argv.appendSlice(gpa, &.{ "-R", s }) catch return false;
-    const res = std.process.run(gpa, io, .{ .argv = argv.items }) catch return false;
-    defer gpa.free(res.stdout);
-    defer gpa.free(res.stderr);
-    return exitOk(res.term);
-}
-
-fn runInDirOk(gpa: Allocator, io: Io, cwd: []const u8, argv: []const []const u8) bool {
-    const res = std.process.run(gpa, io, .{ .argv = argv, .cwd = .{ .path = cwd } }) catch return false;
-    defer gpa.free(res.stdout);
-    defer gpa.free(res.stderr);
-    return exitOk(res.term);
-}
-
-fn runInDirCapture(gpa: Allocator, io: Io, cwd: []const u8, argv: []const []const u8) ![]u8 {
-    const res = try std.process.run(gpa, io, .{ .argv = argv, .cwd = .{ .path = cwd } });
-    defer gpa.free(res.stderr);
-    errdefer gpa.free(res.stdout);
-    if (!exitOk(res.term)) return error.SubprocessFailed;
-    return res.stdout;
-}
-
-fn exitOk(term: std.process.Child.Term) bool {
-    return switch (term) {
-        .exited => |c| c == 0,
-        else => false,
-    };
+    return proc.ghOk(gpa, io, null, repo_slug, &.{ "issue", "create", "--label", "kobo:proposal", "--title", title, "--body", body });
 }
 
 fn makeOutcome(gpa: Allocator, pushed: bool, pr_ready: bool, ci_green: bool, merged: bool, sha: []const u8, url: []const u8, note: []const u8) !PrPublishOutcome {

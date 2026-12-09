@@ -113,19 +113,7 @@ pub const StateDb = struct {
         limits.assert(limit > 0);
         self.lock();
         defer self.unlock();
-        var q = try self.side.db.query(struct { doc: []const u8 }, "SELECT doc FROM (SELECT id, doc FROM usage ORDER BY id DESC LIMIT ?1) u ORDER BY id", .{limit});
-        defer q.deinit();
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(gpa);
-        try out.append(gpa, '[');
-        var n: u32 = 0;
-        while (try q.next()) |row| : (n += 1) {
-            limits.assert(n < limit);
-            if (n > 0) try out.append(gpa, ',');
-            try out.appendSlice(gpa, row.doc);
-        }
-        try out.append(gpa, ']');
-        return out.toOwnedSlice(gpa);
+        return self.side.db.docsJoinedAlloc(gpa, "SELECT doc FROM (SELECT id, doc FROM usage ORDER BY id DESC LIMIT ?1) u ORDER BY id", .{limit}, limit, "[", ",", "]");
     }
 
     /// Feeds usage docs to `sink.add(doc) !bool`, newest first, until it returns false or

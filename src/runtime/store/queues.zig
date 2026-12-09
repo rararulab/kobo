@@ -21,13 +21,8 @@ pub fn leaseRelease(db: *db_mod.Db, ticket_id: []const u8, owner: []const u8) !v
 }
 
 pub fn leasesActiveJsonAlloc(db: *db_mod.Db, gpa: Allocator, now: i64) ![]u8 {
-    return db.scalarTextAlloc(gpa, db.pick(
-        \\SELECT coalesce(json_group_array(json_object('ticket_id', ticket_id, 'owner', owner, 'expires_at', expires_at)), '[]')
-        \\FROM (SELECT * FROM leases WHERE expires_at > ?1 ORDER BY ticket_id)
-    ,
-        \\SELECT coalesce(json_agg(json_build_object('ticket_id', ticket_id, 'owner', owner, 'expires_at', expires_at)
-        \\  ORDER BY ticket_id), '[]')::text FROM leases WHERE expires_at > ?1
-    ), .{now});
+    const Lease = struct { ticket_id: []const u8, owner: []const u8, expires_at: i64 };
+    return db.rowsJsonAlloc(gpa, Lease, "SELECT ticket_id, owner, expires_at FROM leases WHERE expires_at > ?1 ORDER BY ticket_id", .{now}, limits.max_tickets);
 }
 
 pub fn intakeInsert(db: *db_mod.Db, project_id: []const u8, requirement: []const u8, actor: []const u8, now: i64) !i64 {
@@ -68,31 +63,20 @@ pub fn intakeFinish(db: *db_mod.Db, id: i64, status: []const u8, result: []const
     _ = try db.run("UPDATE intake_jobs SET status = ?1, result = ?2, updated_at = ?3 WHERE id = ?4", .{ status, result, now, id });
 }
 
+const IntakeRow = struct { id: i64, project_id: []const u8, requirement: []const u8, actor: []const u8, status: []const u8, result: []const u8, created_at: i64 };
+
 /// Newest 20 jobs as a JSON array.
 pub fn intakeRecentJsonAlloc(db: *db_mod.Db, gpa: Allocator) ![]u8 {
-    return db.scalarTextAlloc(gpa, db.pick(
-        \\SELECT coalesce(json_group_array(json_object('id', id, 'project_id', project_id, 'requirement', requirement,
-        \\  'actor', actor, 'status', status, 'result', result, 'created_at', created_at)), '[]')
-        \\FROM (SELECT * FROM intake_jobs ORDER BY id DESC LIMIT 20)
-    ,
-        \\SELECT coalesce(json_agg(json_build_object('id', id, 'project_id', project_id, 'requirement', requirement,
-        \\  'actor', actor, 'status', status, 'result', result, 'created_at', created_at) ORDER BY id DESC), '[]')::text
-        \\FROM (SELECT * FROM intake_jobs ORDER BY id DESC LIMIT 20) j
-    ), .{});
+    return db.rowsJsonAlloc(gpa, IntakeRow, "SELECT id, project_id, requirement, actor, status, result, created_at FROM intake_jobs ORDER BY id DESC LIMIT 20", .{}, 20);
 }
 
 /// One project's newest `max_project_intake_jobs` jobs as a JSON array, newest first. Each
-/// `requirement` is cut to `max_intake_title_chars`: the console shows its first line.
+/// `requirement` is cut to `max_intake_title_chars` characters: the console shows its first line.
 pub fn intakeProjectJsonAlloc(db: *db_mod.Db, gpa: Allocator, project_id: []const u8) ![]u8 {
-    return db.scalarTextAlloc(gpa, db.pick(
-        \\SELECT coalesce(json_group_array(json_object('id', id, 'project_id', project_id, 'requirement', substr(requirement, 1, ?2),
-        \\  'actor', actor, 'status', status, 'result', result, 'created_at', created_at)), '[]')
-        \\FROM (SELECT * FROM intake_jobs WHERE project_id = ?1 ORDER BY id DESC LIMIT ?3)
-    ,
-        \\SELECT coalesce(json_agg(json_build_object('id', id, 'project_id', project_id, 'requirement', substr(requirement, 1, ?2::int),
-        \\  'actor', actor, 'status', status, 'result', result, 'created_at', created_at) ORDER BY id DESC), '[]')::text
-        \\FROM (SELECT * FROM intake_jobs WHERE project_id = ?1 ORDER BY id DESC LIMIT ?3) j
-    ), .{ project_id, limits.max_intake_title_chars, limits.max_project_intake_jobs });
+    return db.rowsJsonAlloc(gpa, IntakeRow,
+        \\SELECT id, project_id, substr(requirement, 1, CAST(?2 AS INTEGER)), actor, status, result, created_at
+        \\FROM intake_jobs WHERE project_id = ?1 ORDER BY id DESC LIMIT ?3
+    , .{ project_id, limits.max_intake_title_chars, limits.max_project_intake_jobs }, limits.max_project_intake_jobs);
 }
 
 /// Feeds the newest `max_intake_count_rows` jobs to `tally`.
@@ -108,13 +92,7 @@ pub fn intakeTally(db: *db_mod.Db, tally: *requirements.Tally) !void {
 
 /// One entity's newest `limit` events, oldest first, as a JSON array (uses `events_by_entity`).
 pub fn entityEventsJsonAlloc(db: *db_mod.Db, gpa: Allocator, entity_id: []const u8, limit: u32) ![]u8 {
-    return db.scalarTextAlloc(gpa, db.pick(
-        \\SELECT coalesce(json_group_array(json(doc)), '[]')
-        \\FROM (SELECT id, doc FROM (SELECT id, doc FROM events WHERE entity_id = ?1 ORDER BY id DESC LIMIT ?2) ORDER BY id)
-    ,
-        \\SELECT coalesce(json_agg(doc::json ORDER BY id), '[]')::text
-        \\FROM (SELECT id, doc FROM events WHERE entity_id = ?1 ORDER BY id DESC LIMIT ?2) e
-    ), .{ entity_id, limit });
+    return db.docsJoinedAlloc(gpa, "SELECT doc FROM (SELECT id, doc FROM events WHERE entity_id = ?1 ORDER BY id DESC LIMIT ?2) e ORDER BY id", .{ entity_id, limit }, limit, "[", ",", "]");
 }
 
 /// "projects=1 tickets=3 ... events=12" for `kobo db stats`.

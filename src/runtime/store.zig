@@ -208,23 +208,10 @@ pub const Store = struct {
     }
 
     fn recentEventsJoined(self: *Store, gpa: Allocator, limit: u32, since_unix: i64, open: []const u8, sep: []const u8, close: []const u8) ![]u8 {
-        var q = try self.db.query(struct { doc: []const u8 }, self.db.pick(
-            "SELECT doc FROM (SELECT id, doc FROM events WHERE json_extract(doc, '$.timestamp') >= ?2 ORDER BY id DESC LIMIT ?1) ORDER BY id",
+        return self.db.docsJoinedAlloc(gpa, self.db.pick(
+            "SELECT doc FROM (SELECT id, doc FROM events WHERE json_extract(doc, '$.timestamp') >= ?2 ORDER BY id DESC LIMIT ?1) e ORDER BY id",
             "SELECT doc FROM (SELECT id, doc FROM events WHERE (doc::jsonb->>'timestamp')::bigint >= ?2 ORDER BY id DESC LIMIT ?1) e ORDER BY id",
-        ), .{ limit, since_unix });
-        defer q.deinit();
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(gpa);
-        try out.appendSlice(gpa, open);
-        var n: u32 = 0;
-        while (try q.next()) |ev| : (n += 1) {
-            limits.assert(n < limit);
-            if (n > 0) try out.appendSlice(gpa, sep);
-            try out.appendSlice(gpa, ev.doc);
-        }
-        // JSONL (no opener) ends with a newline only when it has lines; an array always closes.
-        if (n > 0 or open.len > 0) try out.appendSlice(gpa, close);
-        return out.toOwnedSlice(gpa);
+        ), .{ limit, since_unix }, limit, open, sep, close);
     }
 
     /// Assembles the `LedgerSnapshot` JSON from the tables and records each row's hash.

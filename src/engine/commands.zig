@@ -18,6 +18,8 @@ pub const CreateTicketReq = struct {
     blocked_by: []const []const u8 = &.{},
 };
 pub const ResolveGateReq = struct { gate_id: []const u8, approve: bool, note: []const u8 = "Resolved via platform", extra_budget_cents: u64 = 0 };
+/// Only Kobo opens `promote_live` (from paper evidence) and `plan_approval` (from planner intake).
+pub const OpenGateReq = struct { project_id: []const u8, ticket_id: []const u8, category: model.GateCategory = .strategic_decision, prompt: []const u8 };
 pub const CommentReq = struct { ticket_id: []const u8, body: []const u8, actor: []const u8 = "platform" };
 pub const DescribeProjectReq = struct { project_id: []const u8, description: []const u8, actor: []const u8 = "platform" };
 pub const IntakeReq = struct { project_id: []const u8, requirement: []const u8, actor: []const u8 = "" };
@@ -69,24 +71,37 @@ pub fn ticketActionOp(gpa: Allocator, body: []const u8) !Op {
 
 const parse_opts: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
 
+/// The typed commands that callers with structs (CLI, MCP) apply without a JSON body.
+pub fn createTicket(l: *ledger_mod.Ledger, v: CreateTicketReq) ![]const u8 {
+    if (v.title.len == 0 or v.blocked_by.len > limits.max_ticket_deps) return error.InvalidRequest;
+    const kind = std.meta.stringToEnum(model.TicketKind, v.kind) orelse .feature;
+    const t = try l.createTicket(v.project_id, v.title, if (v.brief.len > 0) v.brief else v.title, kind, @min(@as(u8, 3), v.priority), v.budget_cents);
+    if (v.blocked_by.len > 0) try l.setBlockedBy(t.id, v.blocked_by);
+    return t.id;
+}
+
+pub fn resolveGate(l: *ledger_mod.Ledger, v: ResolveGateReq) ![]const u8 {
+    return (try l.resolveHumanGate(v.gate_id, v.approve, v.note, v.extra_budget_cents)).id;
+}
+
+pub fn openGate(l: *ledger_mod.Ledger, v: OpenGateReq) ![]const u8 {
+    if (v.category == .promote_live or v.category == .plan_approval) return error.GateIsKoboOnly;
+    if (v.prompt.len == 0) return error.InvalidRequest;
+    return (try l.openHumanGate(v.project_id, v.ticket_id, v.category, v.prompt)).id;
+}
+
 /// Applies one command to the ledger. Returns the affected entity id (owned by the ledger).
 pub fn apply(gpa: Allocator, l: *ledger_mod.Ledger, op: Op, body: []const u8) ![]const u8 {
     switch (op) {
         .create_ticket => {
             var p = try std.json.parseFromSlice(CreateTicketReq, gpa, body, parse_opts);
             defer p.deinit();
-            const v = p.value;
-            if (v.title.len == 0 or v.blocked_by.len > limits.max_ticket_deps) return error.InvalidRequest;
-            const kind = std.meta.stringToEnum(model.TicketKind, v.kind) orelse .feature;
-            const t = try l.createTicket(v.project_id, v.title, if (v.brief.len > 0) v.brief else v.title, kind, @min(@as(u8, 3), v.priority), v.budget_cents);
-            if (v.blocked_by.len > 0) try l.setBlockedBy(t.id, v.blocked_by);
-            return t.id;
+            return createTicket(l, p.value);
         },
         .resolve_gate => {
             var p = try std.json.parseFromSlice(ResolveGateReq, gpa, body, parse_opts);
             defer p.deinit();
-            const g = try l.resolveHumanGate(p.value.gate_id, p.value.approve, p.value.note, p.value.extra_budget_cents);
-            return g.id;
+            return resolveGate(l, p.value);
         },
         .comment => {
             var p = try std.json.parseFromSlice(CommentReq, gpa, body, parse_opts);
@@ -375,4 +390,15 @@ test "create_ticket refuses bad input instead of tripping an assertion" {
     try std.testing.expectError(error.ProjectNotFound, apply(gpa, &l, .create_ticket, "{\"project_id\":\"\",\"title\":\"x\"}"));
     try std.testing.expectError(error.InvalidRequest, apply(gpa, &l, .create_ticket, "{\"project_id\":\"P\",\"title\":\"x\",\"blocked_by\":[\"P-T2\"]}"));
     try std.testing.expectError(error.InvalidRequest, l.createTicket("P", "", "b", .feature, 1, null));
+}
+
+test "only Kobo opens promote_live and plan_approval gates" {
+    const gpa = std.testing.allocator;
+    var l = try testLedger(gpa);
+    defer l.deinit();
+    for ([_]model.GateCategory{ .promote_live, .plan_approval }) |c| {
+        try std.testing.expectError(error.GateIsKoboOnly, openGate(&l, .{ .project_id = "P", .ticket_id = "P-T1", .category = c, .prompt = "ship?" }));
+    }
+    const id = try openGate(&l, .{ .project_id = "P", .ticket_id = "P-T1", .prompt = "which db?" });
+    try std.testing.expectEqual(model.GateStatus.pending, l.findGate(id).?.status);
 }

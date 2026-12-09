@@ -17,6 +17,7 @@ const intake_io = @import("../runtime/intake_io.zig");
 const lifecycle = @import("../runtime/lifecycle.zig");
 const runner = @import("../runtime/runner.zig");
 const platform_ops = @import("../runtime/platform_ops.zig");
+const commands = @import("../engine/commands.zig");
 const pool = @import("../runtime/pool.zig");
 const http_server = @import("http_server.zig");
 const mcp = @import("mcp.zig");
@@ -169,9 +170,9 @@ fn cmdTicket(ctx: *Context, argv: []const []const u8) !void {
 
 fn cmdTicketCreate(ctx: *Context, argv: []const []const u8) !void {
     const p = try ctx.parse("ticket create", "--brief <text>\n--kind <kind>\n--priority <0-3>\n--budget <cents>\n<id>\n<text>\n", argv);
-    const title = p.positionals[1].?;
-    const t = try ctx.store.ledger.createTicket(p.positionals[0].?, title, p.args.brief orelse title, p.args.kind orelse .feature, p.args.priority orelse 2, p.args.budget);
-    try ctx.store.save();
+    const req: commands.CreateTicketReq = .{ .project_id = p.positionals[0].?, .title = p.positionals[1].?, .brief = p.args.brief orelse "", .kind = @tagName(p.args.kind orelse .feature), .priority = p.args.priority orelse 2, .budget_cents = p.args.budget };
+    const id = try platform_ops.applyTyped(ctx.store, commands.createTicket, req);
+    const t = ctx.store.ledger.findTicketConst(id).?;
     try ctx.out.print("Created ticket {s} [{t}] stage={t}\n", .{ t.id, t.kind, t.stage });
 }
 
@@ -445,9 +446,9 @@ fn cmdGateList(ctx: *Context, argv: []const []const u8) !void {
 
 fn cmdGateResolve(ctx: *Context, argv: []const []const u8) !void {
     const p = try ctx.parse("gate resolve", "--budget <cents>\n<id>\n<approve|reject>\n<text>\n", argv);
-    const g = try ctx.store.ledger.resolveHumanGate(p.positionals[0].?, p.positionals[1].? == .approve, p.positionals[2].?, p.args.budget orelse 0);
-    try ctx.store.save();
-    try ctx.out.print("Resolved {s} -> {t}\n", .{ g.id, g.status });
+    const req: commands.ResolveGateReq = .{ .gate_id = p.positionals[0].?, .approve = p.positionals[1].? == .approve, .note = p.positionals[2].?, .extra_budget_cents = p.args.budget orelse 0 };
+    const id = try platform_ops.applyTyped(ctx.store, commands.resolveGate, req);
+    try ctx.out.print("Resolved {s} -> {t}\n", .{ id, ctx.store.ledger.findGate(id).?.status });
 }
 
 fn cmdStatus(ctx: *Context, argv: []const []const u8) !void {

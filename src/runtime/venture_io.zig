@@ -7,6 +7,7 @@ const venture_gitops = @import("../engine/venture/gitops.zig");
 const repo_sync = @import("../engine/github/repo_sync.zig");
 const promotion = @import("../engine/venture/promotion.zig");
 const store_mod = @import("store.zig");
+const proc = @import("proc.zig");
 const bootstrap_io = @import("bootstrap_io.zig");
 
 /// Ventures are their own GitHub repos (rararulab/<name>). `kobo project adopt` takes one over,
@@ -134,7 +135,7 @@ pub fn pullVentures(store: *store_mod.Store) u32 {
     var pulled: u32 = 0;
     for (store.ledger.projects.items) |p| {
         if (std.mem.eql(u8, p.repo_path, ".") or !isGit(store.gpa, store.io, p.repo_path)) continue;
-        if (run(store.gpa, store.io, p.repo_path, &.{ "git", "pull", "--ff-only", "-q" })) pulled += 1;
+        if (proc.ok(store.gpa, store.io, p.repo_path, &.{ "git", "pull", "--ff-only", "-q" })) pulled += 1;
     }
     return pulled;
 }
@@ -207,7 +208,7 @@ fn cloneOrPull(gpa: Allocator, io: Io, state_dir: []const u8, slug: []const u8, 
 /// an empty one gets the template's. `lists` are app lists the branch adds an entry to.
 fn propose(gpa: Allocator, io: Io, dir: []const u8, branch: []const u8, title: []const u8, files: []const templates.GeneratedFile, lists: []const venture_gitops.ListEntry) !bool {
     if (!run(gpa, io, dir, &.{ "git", "checkout", "-q", "-B", branch, "origin/HEAD" })) return error.BranchFailed;
-    defer _ = run(gpa, io, dir, &.{ "git", "checkout", "-q", "-" });
+    defer _ = proc.ok(gpa, io, dir, &.{ "git", "checkout", "-q", "-" });
     for (lists) |l| try listApp(gpa, io, dir, l.path, l.entry);
     const keep_sources = hasBuild(io, dir);
     for (files) |f| {
@@ -219,7 +220,7 @@ fn propose(gpa: Allocator, io: Io, dir: []const u8, branch: []const u8, title: [
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = full, .data = f.content });
     }
     if (!try commitAndPush(gpa, io, dir, branch, title)) return false;
-    _ = run(gpa, io, dir, &.{ "gh", "pr", "create", "--head", branch, "--title", title, "--body", "Opened by `kobo project adopt`; merging it is the review gate." });
+    _ = proc.ok(gpa, io, dir, &.{ "gh", "pr", "create", "--head", branch, "--title", title, "--body", "Opened by `kobo project adopt`; merging it is the review gate." });
     return true;
 }
 
@@ -312,7 +313,7 @@ fn observePaper(store: *store_mod.Store) !u32 {
     var moved: u32 = 0;
     for (store.ledger.projects.items) |p| {
         if (std.mem.eql(u8, p.repo_path, ".") or !isGit(gpa, store.io, p.repo_path)) continue;
-        const out = runOut(gpa, store.io, p.repo_path, &.{ "gh", "release", "view", "--json", "tagName", "-q", ".tagName" }) orelse continue;
+        const out = proc.capture(gpa, store.io, p.repo_path, &.{ "gh", "release", "view", "--json", "tagName", "-q", ".tagName" }) orelse continue;
         defer gpa.free(out);
         const tag = std.mem.trim(u8, out, " \r\n");
         if (!promotion.validVersion(tag)) continue;
@@ -333,7 +334,7 @@ fn proposeLive(gpa: Allocator, io: Io, state_dir: []const u8, slug: []const u8, 
     const branch = try std.fmt.allocPrint(gpa, "kobo/live-{s}-{s}", .{ name, version });
     defer gpa.free(branch);
     if (!run(gpa, io, dir, &.{ "git", "checkout", "-q", "-B", branch, "origin/HEAD" })) return error.BranchFailed;
-    defer _ = run(gpa, io, dir, &.{ "git", "checkout", "-q", "-" });
+    defer _ = proc.ok(gpa, io, dir, &.{ "git", "checkout", "-q", "-" });
 
     const rel = try venture_gitops.livePath(gpa, cluster, name);
     defer gpa.free(rel);
@@ -349,28 +350,14 @@ fn proposeLive(gpa: Allocator, io: Io, state_dir: []const u8, slug: []const u8, 
     defer gpa.free(title);
     if (!try commitAndPush(gpa, io, dir, branch, title)) return std.fmt.allocPrint(gpa, "https://github.com/{s}", .{slug});
     const body = "Opened by Kobo after a human approved the `promote_live` gate: paper ran this release incident-free. Merging this PR switches live trading on; Kobo never merges it.";
-    if (runOut(gpa, io, dir, &.{ "gh", "pr", "create", "--head", branch, "--title", title, "--body", body })) |url| return trimOwned(gpa, url);
-    const url = runOut(gpa, io, dir, &.{ "gh", "pr", "view", branch, "--json", "url", "-q", ".url" }) orelse return error.PrCreateFailed;
+    if (proc.capture(gpa, io, dir, &.{ "gh", "pr", "create", "--head", branch, "--title", title, "--body", body })) |url| return trimOwned(gpa, url);
+    const url = proc.capture(gpa, io, dir, &.{ "gh", "pr", "view", branch, "--json", "url", "-q", ".url" }) orelse return error.PrCreateFailed;
     return trimOwned(gpa, url);
 }
 
 fn trimOwned(gpa: Allocator, s: []u8) ![]u8 {
     defer gpa.free(s);
     return gpa.dupe(u8, std.mem.trim(u8, s, " \r\n"));
-}
-
-/// Stdout of a successful command (caller frees), or null.
-fn runOut(gpa: Allocator, io: Io, cwd: []const u8, argv: []const []const u8) ?[]u8 {
-    limits.assert(argv.len > 0);
-    const res = std.process.run(gpa, io, .{ .argv = argv, .cwd = .{ .path = cwd } }) catch return null;
-    gpa.free(res.stderr);
-    const ok = switch (res.term) {
-        .exited => |c| c == 0,
-        else => false,
-    };
-    if (ok) return res.stdout;
-    gpa.free(res.stdout);
-    return null;
 }
 
 fn isSource(path: []const u8) bool {
@@ -392,6 +379,7 @@ fn isGit(gpa: Allocator, io: Io, dir: []const u8) bool {
     return run(gpa, io, dir, &.{ "git", "rev-parse", "--git-dir" });
 }
 
+/// A probe: exit 0 or not, nothing logged (a non-zero exit is an answer, not a failure).
 fn run(gpa: Allocator, io: Io, cwd: []const u8, argv: []const []const u8) bool {
     limits.assert(argv.len > 0);
     const res = std.process.run(gpa, io, .{ .argv = argv, .cwd = .{ .path = cwd } }) catch return false;

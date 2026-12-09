@@ -53,7 +53,8 @@ test "postgres store: stale writer merges, leases exclude, intake is claimed onc
     try std.testing.expect(try loop.leaseAcquire("P-T1", "host:a", 60));
     const leases = try api.leasesActiveJsonAlloc(gpa);
     defer gpa.free(leases);
-    try std.testing.expect(std.mem.indexOf(u8, leases, "host:a") != null);
+    // Serialized in Zig, so the bytes match SQLite's exactly.
+    try std.testing.expect(std.mem.startsWith(u8, leases, "[{\"ticket_id\":\"P-T1\",\"owner\":\"host:a\",\"expires_at\":"));
 
     _ = try api.intakeInsert("P", "build it", "boss");
     const job = (try loop.intakeClaim(3600)).?;
@@ -65,7 +66,7 @@ test "postgres store: stale writer merges, leases exclude, intake is claimed onc
     try std.testing.expectEqualStrings("[{\"project_id\":\"P\",\"total\":1,\"done\":0,\"planning\":1}]", counts);
     const listed = try platform_ops.projectIntakeJsonAlloc(&api, gpa, "P");
     defer gpa.free(listed);
-    try std.testing.expect(std.mem.indexOf(u8, listed, "build it") != null);
+    try std.testing.expect(std.mem.indexOf(u8, listed, "\"requirement\":\"build it\",\"actor\":\"boss\",\"status\":\"running\"") != null);
 
     try api.holdoutPut("P", "P-T1.sh", "exit 1\n");
     try loop.holdoutPut("P", "P-T1.sh", "exit 0\n");
