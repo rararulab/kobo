@@ -304,11 +304,8 @@
 
 .kobo-prose a {
   color: var(--brand);
-  text-decoration: none;
-}
-
-.kobo-prose a:hover {
   text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 
 .kobo-prose table {

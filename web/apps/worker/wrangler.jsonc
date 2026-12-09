@@ -8,6 +8,11 @@
     {
       "pattern": "kobo.crownni.com",
       "custom_domain": true
+    },
+    // The API origin (Cloudflare Tunnel): the Worker blocks everything but /healthz and /api/*.
+    {
+      "pattern": "api-kobo.crownni.com/*",
+      "zone_name": "crownni.com"
     }
   ],
   "observability": {
@@ -17,13 +22,21 @@
   "assets": {
     "directory": "../console/dist",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/auth/*", "/healthz"]
+    "not_found_handling": "404-page",
+    "run_worker_first": ["/*", "!/assets/*"]
   },
   "vars": {
     "KOBO_ALLOWED_GITHUB_USERS": "crrow,crrowbot",
     "KOBO_UPSTREAM_URL": "https://api-kobo.crownni.com"
   },
+  // Sign-in attempts per IP.
+  "ratelimits": [
+    {
+      "name": "AUTH_LIMIT",
+      "namespace_id": "8787",
+      "simple": { "limit": 20, "period": 60 }
+    }
+  ],
   "kv_namespaces": [
     {
       "binding": "KOBO_STATE",

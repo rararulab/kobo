@@ -7,29 +7,37 @@ interface LoginGateProps {
 
 export function LoginGate({ oauthConfigured }: LoginGateProps) {
   return (
-    <div className="grid min-h-dvh place-items-center bg-app-shell px-4 text-foreground">
-      <div className="w-full max-w-sm rounded-2xl border border-surface-border bg-surface p-6 shadow-[var(--floating-shadow)]">
-        <div className="mb-4 flex items-center gap-3">
-          <span className="grid h-8 w-8 place-items-center rounded-lg bg-primary text-label font-semibold text-primary-foreground shadow-[var(--surface-shadow)]">
+    <div className="flex min-h-dvh flex-col bg-app-shell px-4 text-foreground">
+      <main className="mx-auto flex w-full max-w-[560px] flex-1 flex-col justify-center gap-6 py-12">
+        <p className="flex items-center gap-2.5 text-title-sm font-semibold">
+          <span
+            aria-hidden="true"
+            className="grid h-8 w-8 place-items-center rounded-lg bg-primary text-label text-primary-foreground"
+          >
             工
           </span>
-          <div>
-            <h1 className="text-body font-semibold leading-tight">Kobo 控制台</h1>
-            <p className="text-caption text-muted-foreground">登录后继续</p>
-          </div>
-        </div>
+          Kobo 工房
+        </p>
+        <h1 className="text-figure font-semibold">
+          <span className="inline-block">说出需求，</span>
+          <span className="inline-block">工厂把它做完。</span>
+        </h1>
+        <p className="text-title-sm text-muted-foreground">
+          Kobo
+          是一座自动运转的软件工厂：智能体负责规划、开发、验证和发布，人只做关键决定。它也用同一套流程开发自己。
+        </p>
 
         {oauthConfigured ? (
-          <div className="flex flex-col gap-3">
-            <p className="text-label text-muted-foreground">
-              请使用已授权的 GitHub 账号登录，查看实时的工厂流水线、智能体和运行记录。
-            </p>
-            <Button asChild className="w-full">
+          <div className="flex flex-col items-start gap-3">
+            <Button asChild className="h-11 px-5 text-body">
               <a href="/auth/login">
                 <ShieldCheck className="h-3.5 w-3.5" />
                 使用 GitHub 登录
               </a>
             </Button>
+            <p className="text-label text-muted-foreground">
+              公开构建中，控制台目前只对获授权的账号开放。
+            </p>
           </div>
         ) : (
           <div className="flex flex-col gap-2.5">
@@ -51,7 +59,18 @@ export function LoginGate({ oauthConfigured }: LoginGateProps) {
             </p>
           </div>
         )}
-      </div>
+      </main>
+      <footer className="mx-auto flex w-full max-w-[560px] flex-wrap gap-x-5 pb-6 text-label text-muted-foreground">
+        {[
+          ["/privacy", "隐私政策"],
+          ["/terms", "服务条款"],
+          ["https://github.com/rararulab", "GitHub"],
+        ].map(([href, label]) => (
+          <a key={href} href={href} className="py-3 hover:text-foreground">
+            {label}
+          </a>
+        ))}
+      </footer>
     </div>
   );
 }

@@ -1,0 +1,5 @@
+User-agent: *
+Disallow: /api/
+Disallow: /auth/
+
+Sitemap: https://kobo.crownni.com/sitemap.xml

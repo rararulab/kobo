@@ -18,6 +18,62 @@ describe("@kobo/worker routes", () => {
     };
   }
 
+  test("plain HTTP is redirected to HTTPS, method and path kept", async () => {
+    const res = await worker.fetch(
+      new Request("http://kobo.crownni.com/privacy?a=1", { headers: { "cf-ray": "x" } }),
+      makeEnv(),
+    );
+    expect(res.status).toBe(308);
+    expect(res.headers.get("location")).toBe("https://kobo.crownni.com/privacy?a=1");
+  });
+
+  test("pages carry security headers and keep the asset status", async () => {
+    const env = makeEnv({
+      ASSETS: { fetch: async () => new Response("nope", { status: 404 }) } as unknown as Fetcher,
+    });
+    const res = await worker.fetch(new Request("https://kobo.crownni.com/nope"), env);
+    expect(res.status).toBe(404);
+    expect(res.headers.get("strict-transport-security")).toContain("max-age=");
+    expect(res.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+  });
+
+  test("the API origin's hostname exposes only /healthz and /api/*", async () => {
+    const env = makeEnv({ KOBO_UPSTREAM_URL: "https://api-kobo.crownni.com" });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("origin")) as unknown as typeof fetch;
+    try {
+      const status = async (path: string) =>
+        (await worker.fetch(new Request(`https://api-kobo.crownni.com${path}`), env)).status;
+      for (const path of ["/", "/?x", "/metrics", "/api/../metrics", "/auth/me"]) {
+        expect(await status(path)).toBe(404);
+      }
+      expect(await status("/healthz")).toBe(200);
+      expect(await status("/api/v1/telemetry")).toBe(200);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a signed-in POST from another origin is refused", async () => {
+    const token = await signSessionToken({ login: "crrow", name: "", avatar_url: "" }, secret);
+    const post = (origin: string) =>
+      worker.fetch(
+        new Request("https://kobo.crownni.com/api/v1/loop/trigger", {
+          method: "POST",
+          headers: { cookie: `kobo_session=${token}`, origin },
+        }),
+        makeEnv(),
+      );
+    expect((await post("https://other.crownni.com")).status).toBe(403);
+    expect((await post("https://kobo.crownni.com")).status).toBe(503); // past the check, no upstream
+  });
+
+  test("sign-in is rate limited", async () => {
+    const env = makeEnv({ AUTH_LIMIT: { limit: async () => ({ success: false }) } });
+    const res = await worker.fetch(new Request("https://kobo.crownni.com/auth/login"), env);
+    expect(res.status).toBe(429);
+  });
+
   test("POST /api/v1/loop/trigger requires auth and routes to proxyMutation", async () => {
     const env = makeEnv();
 

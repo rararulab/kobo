@@ -25,6 +25,7 @@ export interface Env {
   GITHUB_CLIENT_SECRET?: string;
   KOBO_SESSION_SECRET?: string;
   KOBO_ALLOWED_GITHUB_USERS?: string;
+  AUTH_LIMIT?: RateLimit;
 }
 
 const MAX_INGEST_BYTES = 2 * 1024 * 1024;
@@ -148,16 +149,11 @@ async function handleAuthCallback(request: Request, env: Env): Promise<Response>
   const login = ghUser.login ?? "";
   if (!isAllowedGitHubUser(login, env.KOBO_ALLOWED_GITHUB_USERS)) {
     console.warn(JSON.stringify({ event: "kobo.auth_denied", login }));
-    return new Response(
-      `Access denied: GitHub account "@${login}" is not in KOBO_ALLOWED_GITHUB_USERS.`,
-      {
-        status: 403,
-        headers: {
-          "content-type": "text/plain; charset=utf-8",
-          "set-cookie": buildClearOAuthStateCookie(secure),
-        },
-      },
-    );
+    const page = await servePage(new Request(new URL("/denied", url)), env);
+    const headers = new Headers(page.headers);
+    headers.set("cache-control", "no-store");
+    headers.append("set-cookie", buildClearOAuthStateCookie(secure));
+    return new Response(page.body, { status: 403, headers });
   }
 
   const sessionToken = await signSessionToken(
@@ -398,11 +394,53 @@ async function proxyStream(request: Request, env: Env): Promise<Response> {
   });
 }
 
+/** A page or static file from the console build. Cloudflare copies the CSP nonce onto the bot-check
+ *  script it injects; cloudflareinsights.com is Cloudflare Web Analytics. */
+async function servePage(request: Request, env: Env): Promise<Response> {
+  const asset = await env.ASSETS.fetch(request);
+  const headers = new Headers(asset.headers);
+  headers.set("strict-transport-security", "max-age=31536000");
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  headers.set(
+    "content-security-policy",
+    [
+      "default-src 'self'",
+      `script-src 'self' 'nonce-${randomHex(16)}' https://static.cloudflareinsights.com`,
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data:",
+      "connect-src 'self' https://cloudflareinsights.com",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+    ].join("; "),
+  );
+  return new Response(asset.body, { status: asset.status, headers });
+}
+
+/** Public requests to the API origin's own hostname pass through here too (see `routes` in
+ *  wrangler.jsonc). Only the health probe and the token-protected API are reachable; this Worker's
+ *  own fetches to that hostname go straight to the origin. */
+function guardOrigin(request: Request, path: string): Promise<Response> | Response {
+  if (path === "/healthz" || path.startsWith("/api/")) return fetch(request);
+  return json({ error: "not found" }, 404);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
       const url = new URL(request.url);
       const path = url.pathname;
+
+      // `cf-ray` is absent in local dev, which has no HTTPS to go to.
+      if (url.protocol === "http:" && request.headers.has("cf-ray")) {
+        url.protocol = "https:";
+        return new Response(null, { status: 308, headers: { location: url.toString() } });
+      }
+      if (env.KOBO_UPSTREAM_URL && url.hostname === new URL(env.KOBO_UPSTREAM_URL).hostname) {
+        return await guardOrigin(request, path);
+      }
 
       // Public health probe & machine-to-machine Bearer-authenticated ingest
       if (request.method === "GET" && path === "/healthz") {
@@ -413,6 +451,12 @@ export default {
       }
 
       // GitHub OAuth endpoints
+      if (path === "/auth/login" || path === "/auth/callback") {
+        const ip = request.headers.get("cf-connecting-ip") ?? "";
+        if (env.AUTH_LIMIT && !(await env.AUTH_LIMIT.limit({ key: ip })).success) {
+          return json({ error: "too many sign-in attempts, try again in a minute" }, 429);
+        }
+      }
       if (request.method === "GET" && path === "/auth/login") return handleAuthLogin(request, env);
       if (request.method === "GET" && path === "/auth/callback")
         return await handleAuthCallback(request, env);
@@ -445,13 +489,18 @@ export default {
         if (request.method === "GET" && path === "/api/v1/stream") {
           return await proxyStream(request, env);
         }
+        // SameSite cookies still travel from sibling crownni.com sites, so check the origin as well.
+        const origin = request.headers.get("origin");
+        if (request.method === "POST" && origin && origin !== url.origin) {
+          return json({ error: "cross-origin request refused" }, 403);
+        }
         if (request.method === "POST" && MUTATION_PATHS.has(path)) {
           return await proxyMutation(request, env, path, user.login);
         }
         return json({ error: "not found" }, 404);
       }
 
-      return await env.ASSETS.fetch(request);
+      return await servePage(request, env);
     } catch (err) {
       const message = err instanceof Error ? err.message : "internal error";
       console.error(JSON.stringify({ event: "kobo.worker_error", message }));
