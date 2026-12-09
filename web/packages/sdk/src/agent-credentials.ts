@@ -5,7 +5,7 @@ import {
   selectAgentConnection,
 } from "./agent-connect";
 import { selectAgentAlerts } from "./selectors";
-import type { AgentProfile, GatewaySnapshot } from "./types";
+import type { AgentAlert, AgentProfile, GatewaySnapshot } from "./types";
 
 /** `POST /api/v1/agents/credentials`: write-only, the value is never returned. */
 export interface SetAgentCredentialInput {
@@ -33,101 +33,40 @@ export interface SetAgentEnabledInput {
   enabled: boolean;
 }
 
-/** One tile of the 接入智能体 grid. */
-export interface AgentTile {
-  id: string;
-  section: "subscription" | "api_key";
-  /** The agent CLI it connects (`AgentProfile.kind`). */
-  kind: string;
-  name: string;
-  sub: string;
-  /** Secret key the tile's paste form writes; absent for login-only tiles. */
-  key?: string;
-  /** Where to get the key or token. */
-  link?: { href: string; label: string };
-  /** How to get the value, one plain sentence. */
-  steps?: string;
+/** How a provider's one credential is obtained. */
+export interface ProviderSetup {
+  /** What the input takes, "令牌或 API Key". */
+  accepts: string;
+  /** Where to create an API key. */
+  keyUrl: string;
+  /** For subscribers: run this on your own computer and paste what it prints. */
+  tokenCommand?: string;
+  /** The subscription has no token to paste: log in through a terminal. */
+  login?: { name: string; command: string };
+  /** The secret key a pasted value belongs to. */
+  keyFor: (value: string) => string;
 }
 
-export const AGENT_TILES: AgentTile[] = [
-  {
-    id: "claude-sub",
-    section: "subscription",
-    kind: "claude",
-    name: "Claude 订阅",
-    sub: "Pro · Max · Team",
-    key: "CLAUDE_CODE_OAUTH_TOKEN",
-    steps: "在你自己的电脑上运行 claude setup-token，按提示登录，把打印出的令牌粘贴到这里。",
+/** The providers the console can connect, by `AgentProfile.kind`. */
+export const PROVIDER_SETUP: Record<string, ProviderSetup> = {
+  claude: {
+    accepts: "订阅令牌或 API Key",
+    keyUrl: "https://console.anthropic.com/settings/keys",
+    tokenCommand: "claude setup-token",
+    keyFor: (v) => (v.startsWith("sk-ant-api") ? "ANTHROPIC_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN"),
   },
-  {
-    id: "chatgpt-sub",
-    section: "subscription",
-    kind: "codex",
-    name: "ChatGPT 订阅",
-    sub: "Plus · Pro · Business",
+  codex: {
+    accepts: "API Key",
+    keyUrl: "https://platform.openai.com/api-keys",
+    login: { name: "ChatGPT 订阅", command: "codex login --device-auth" },
+    keyFor: () => "CODEX_API_KEY",
   },
-  {
-    id: "gemini-sub",
-    section: "subscription",
-    kind: "gemini",
-    name: "Gemini 订阅",
-    sub: "Google AI Pro · Ultra · 免费",
+  gemini: {
+    accepts: "API Key",
+    keyUrl: "https://aistudio.google.com/apikey",
+    keyFor: () => "GEMINI_API_KEY",
   },
-  {
-    id: "anthropic",
-    section: "api_key",
-    kind: "claude",
-    name: "Anthropic",
-    sub: "Claude Code · API Key",
-    key: "ANTHROPIC_API_KEY",
-    link: { href: "https://console.anthropic.com/settings/keys", label: "console.anthropic.com" },
-  },
-  {
-    id: "openai",
-    section: "api_key",
-    kind: "codex",
-    name: "OpenAI",
-    sub: "Codex · API Key",
-    key: "CODEX_API_KEY",
-    link: { href: "https://platform.openai.com/api-keys", label: "platform.openai.com" },
-  },
-  {
-    id: "gemini",
-    section: "api_key",
-    kind: "gemini",
-    name: "Google Gemini",
-    sub: "Gemini CLI · API Key",
-    key: "GEMINI_API_KEY",
-    link: { href: "https://aistudio.google.com/apikey", label: "aistudio.google.com" },
-  },
-];
-
-export const AGENT_TILE_SECTIONS: { id: AgentTile["section"]; label: string }[] = [
-  { id: "subscription", label: "订阅登录 · 用你已有的订阅" },
-  { id: "api_key", label: "API Key · 粘贴密钥即可" },
-];
-
-/** Tiles whose name, sub line or kind contains `query` (case-insensitive). */
-export function filterAgentTiles(tiles: AgentTile[], query: string): AgentTile[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return tiles;
-  return tiles.filter((t) => `${t.name} ${t.sub} ${t.kind}`.toLowerCase().includes(q));
-}
-
-/**
- * A tile is configured when a profile of its kind already uses it: its key was saved from the
- * console, or (login-only tiles) the profile has a login on its home volume.
- */
-export function isTileConfigured(
-  tile: AgentTile,
-  report: AgentConnectReport | null | undefined,
-): boolean {
-  return (report?.profiles ?? []).some(
-    (c) =>
-      c.kind === tile.kind &&
-      (tile.key ? (c.set_keys ?? []).includes(tile.key) : c.credentials === "home"),
-  );
-}
+};
 
 /** Mirrors the server: one line of printable ASCII, no spaces, at most 2048 characters. */
 export function credentialValueError(value: string): string | null {
@@ -220,50 +159,121 @@ const BRAND_NAME: Record<string, string> = {
   shell: "Shell",
 };
 
-const ROLE_NAME: Record<string, string> = { impl: "开发", plan: "规划/评审" };
-
-/** "Claude · 开发" from kind `claude` and id `claude-impl`; the id itself stays secondary text. */
-export function agentDisplayName(p: Pick<AgentProfile, "id" | "kind">): string {
-  const brand = BRAND_NAME[p.kind] ?? p.kind.charAt(0).toUpperCase() + p.kind.slice(1);
-  const dash = p.id.lastIndexOf("-");
-  const role = dash > 0 ? ROLE_NAME[p.id.slice(dash + 1)] : undefined;
-  return role ? `${brand} · ${role}` : brand;
+/** "Claude" from kind `claude`. */
+export function providerName(kind: string): string {
+  return BRAND_NAME[kind] ?? kind.charAt(0).toUpperCase() + kind.slice(1);
 }
 
-/** List order on the 智能体 page: usable first, then needs a login, then off; unsupported last. */
-export function agentRowRank(p: Pick<AgentProfile, "kind">, line: AgentStatusLine): number {
-  if (isAgentUnsupported(p)) return 4;
-  return { live: 0, warn: 1, danger: 2, off: 3 }[line.tone];
+/**
+ * One account at one provider. Kobo keeps a profile per role (`gemini-impl`, `gemini-plan`), but
+ * they share the login, so people see and connect them as one.
+ */
+export interface AgentProvider {
+  key: string;
+  kind: string;
+  name: string;
+  profiles: AgentProfile[];
+  /** At least one profile takes part in routing. */
+  enabled: boolean;
+  connected: boolean;
+  line: AgentStatusLine;
+  /** Names of the keys saved from the console. */
+  savedKeys: string[];
+}
+
+/** The gateway's own rule for "same account" (`gateway.zig`, shared health). */
+function accountKey(p: AgentProfile): string {
+  return [p.kind, p.account_dir ?? "", p.bin].join("|");
+}
+
+const TONE_RANK = { live: 0, warn: 1, danger: 2, off: 3 } as const;
+
+/** The 智能体 rows, usable first. agy is left out: it cannot be connected. */
+export function selectAgentProviders(
+  gw: Pick<GatewaySnapshot, "profiles">,
+  report: AgentConnectReport | null | undefined,
+  nowSec: number,
+): AgentProvider[] {
+  const accounts = new Map<string, AgentProfile[]>();
+  for (const p of gw.profiles) {
+    if (isAgentUnsupported(p)) continue;
+    accounts.set(accountKey(p), [...(accounts.get(accountKey(p)) ?? []), p]);
+  }
+  const kinds = [...accounts.values()].map((ps) => ps[0]?.kind);
+  const out: AgentProvider[] = [];
+  for (const [key, profiles] of accounts) {
+    const first = profiles[0];
+    if (!first) continue;
+    const states = profiles
+      .map((p) => {
+        const conn = selectAgentConnection(p, report, nowSec);
+        return { conn, line: agentStatusLine(p, conn, nowSec) };
+      })
+      .sort((a, b) => TONE_RANK[a.line.tone] - TONE_RANK[b.line.tone]);
+    const best = states[0];
+    if (!best) continue;
+    const partly = best.line.tone === "live" && states.some((s) => s.line.tone === "danger");
+    const saved = profiles.flatMap(
+      (p) => report?.profiles.find((c) => c.id === p.id)?.set_keys ?? [],
+    );
+    const severalAccounts = kinds.filter((k) => k === first.kind).length > 1;
+    out.push({
+      key,
+      kind: first.kind,
+      name: severalAccounts
+        ? `${providerName(first.kind)}（${first.id}）`
+        : providerName(first.kind),
+      profiles,
+      enabled: profiles.some((p) => p.enabled),
+      connected: !partly && (best.conn?.label === "已接入" || best.conn?.label === "冷却中"),
+      line: partly ? { tone: "warn", text: "只接入了一部分 · 重新保存一次密钥" } : best.line,
+      savedKeys: [...new Set(saved)],
+    });
+  }
+  return out.sort((a, b) => TONE_RANK[a.line.tone] - TONE_RANK[b.line.tone]);
+}
+
+/** One alert per provider account, and only when none of its profiles can work. */
+export function selectProviderAlerts(
+  gw: Pick<GatewaySnapshot, "profiles">,
+  nowSec: number,
+  report?: AgentConnectReport | null,
+): AgentAlert[] {
+  const alerts = new Map(selectAgentAlerts(gw, nowSec, report).map((a) => [a.profile_id, a]));
+  return selectAgentProviders(gw, report, nowSec).flatMap((provider) => {
+    const on = provider.profiles.filter((p) => p.enabled);
+    const first = alerts.get(on[0]?.id ?? "");
+    return first && on.every((p) => alerts.has(p.id)) ? [first] : [];
+  });
 }
 
 export interface AgentCounts {
-  /** Enabled profiles. */
+  /** Providers that are turned on. */
   enabled: number;
-  /** Enabled, supported profiles with a credential, or no sign that they lack one. */
+  /** Those with a credential, or no sign that they lack one. */
   connected: number;
-  /** Connected profiles that can take work right now. */
+  /** Connected ones that can take work right now. */
   available: number;
 }
 
-/** What the 总览 live strip counts, by the same rules as the 智能体 rows. */
+/** What the 总览 live strip counts: providers, by the same rules as the 智能体 rows. */
 export function selectAgentCounts(
   gw: Pick<GatewaySnapshot, "profiles">,
-  connect: AgentConnectReport | null | undefined,
+  report: AgentConnectReport | null | undefined,
   nowSec: number,
 ): AgentCounts {
-  const alerts = new Map(selectAgentAlerts(gw, nowSec, connect).map((a) => [a.profile_id, a]));
+  const alerts = new Map(selectAgentAlerts(gw, nowSec, report).map((a) => [a.profile_id, a]));
   const out: AgentCounts = { enabled: 0, connected: 0, available: 0 };
-  for (const p of gw.profiles) {
-    if (!p.enabled) continue;
+  for (const provider of selectAgentProviders(gw, report, nowSec)) {
+    if (!provider.enabled) continue;
     out.enabled += 1;
-    if (isAgentUnsupported(p)) continue;
-    const alert = alerts.get(p.id);
-    const conn = selectAgentConnection(p, connect, nowSec);
-    if (conn?.label === "未接入" || alert?.category === "auth" || alert?.category === "missing") {
-      continue;
-    }
-    out.connected += 1;
-    if (!alert) out.available += 1;
+    const connected = provider.profiles.filter((p) => {
+      const category = alerts.get(p.id)?.category;
+      const label = selectAgentConnection(p, report, nowSec)?.label;
+      return p.enabled && label !== "未接入" && category !== "auth" && category !== "missing";
+    });
+    if (connected.length > 0) out.connected += 1;
+    if (connected.some((p) => !alerts.has(p.id))) out.available += 1;
   }
   return out;
 }

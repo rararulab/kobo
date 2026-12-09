@@ -150,9 +150,10 @@ kubectl -n kobo create secret generic kobo-agent-gemini-impl --from-literal=GEMI
 kubectl -n kobo create secret generic kobo-agent-env --from-literal=GEMINI_API_KEY='<key>'
 ```
 
-**From the console (no kubectl).** On the 智能体 page, 「接入智能体」 (or a row's 「接入/管理」)
-opens a tile grid. An API Key tile (Anthropic, OpenAI for Codex, Gemini), or the Claude 订阅 tile
-(paste the token from `claude setup-token`), takes a pasted key. 保存 sends it to
+**From the console (no kubectl).** The 智能体 page has one row per provider.
+「接入」 takes one pasted value: an API key, or for Claude also the token from `claude setup-token`
+(told apart by its prefix). It is saved for every profile of that provider, and a key of the other
+sort saved earlier is cleared. 保存 sends it to
 `POST /api/v1/agents/credentials` (`{profile_id, key, value}`, or `action: "clear"`). The API pod
 writes it to `kobo-agent-<id>` with `kubectl apply --server-side`, the secret on stdin, under a
 field manager of its own per key (`kobo-api/<KEY>`). So a clear removes only that key, keys written

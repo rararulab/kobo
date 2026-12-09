@@ -166,6 +166,8 @@ export interface AgentProfile {
   cooldown_until: number;
   /** "<auth|quota|missing>: <detail>" after an agent-health failure; empty once a run passes. */
   unavailable_reason?: string;
+  /** The login directory, for several accounts at one provider; "" is the default one. */
+  account_dir?: string;
   enabled: boolean;
 }
 

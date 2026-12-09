@@ -21,7 +21,7 @@ import { type IssueLayoutMode, PageHead } from "@/shell/page-head";
 import { PageError, PageLoading } from "@/shell/page-states";
 import { type ConsoleView, TopNav, VIEW_TABS } from "@/shell/top-nav";
 import { useShortcuts } from "@/shell/use-shortcuts";
-import { extractRuns, filterTickets, selectAgentAlerts, selectAgentCounts } from "@kobo/sdk";
+import { extractRuns, filterTickets, selectAgentCounts, selectProviderAlerts } from "@kobo/sdk";
 import { Plus } from "lucide-react";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 
@@ -31,7 +31,7 @@ const VIEW_LEADS: Record<ConsoleView, string> = {
   inbox: "只有你能做的决定。你回复之前，工厂会一直在这里等。",
   projects: "每个项目的进度、花费和最近一次发布。点开看它的需求。",
   spend: "智能体花了多少钱：按天、按项目、按智能体。",
-  agents: "Kobo 可调用的智能体：每个现在能不能跑，各花了多少钱。",
+  agents: "接入一家就能开工，接入多家会自动换着用。",
   ops: "事故、金丝雀状态和事件流：工厂自己做了些什么。",
   runs: "每一次智能体运行和验证运行，以及输出和结果。",
 };
@@ -125,7 +125,7 @@ export function App() {
     .filter((j) => !selectedProject || j.project_id === selectedProject)
     .slice(0, 5);
   const agentAlerts = useMemo(
-    () => (data ? selectAgentAlerts(data.gateway, data.node.timestamp, data.agent_connect) : []),
+    () => (data ? selectProviderAlerts(data.gateway, data.node.timestamp, data.agent_connect) : []),
     [data],
   );
   const agentCounts = useMemo(

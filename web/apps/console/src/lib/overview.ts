@@ -137,11 +137,11 @@ export const PROJECT_STATUS_LABEL: Record<ProjectStatus, string> = {
 };
 
 export interface AgentAvailability {
-  /** Enabled agent profiles. */
+  /** Providers that are turned on. */
   enabled: number;
-  /** Enabled profiles with a working login or key. 0 means the factory cannot run at all. */
+  /** Those with a working login or key. 0 means the factory cannot run at all. */
   connected: number;
-  /** Connected profiles without a health alert. */
+  /** Connected ones without a health alert. */
   available: number;
 }
 
