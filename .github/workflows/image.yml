@@ -70,6 +70,11 @@ jobs:
           curl -sf -o /dev/null -u "$HARBOR_USER:$HARBOR_TOKEN" \
             "http://$HARBOR/service/token?service=harbor-registry&scope=repository:ci-cache/kobo:pull,push" \
             && echo "Harbor accepts the robot login"
+          # Which docker config buildx reads (keys only, no secrets).
+          echo "DOCKER_CONFIG=${DOCKER_CONFIG:-unset} HOME=$HOME"
+          for f in "${DOCKER_CONFIG:-$HOME/.docker}/config.json" "$HOME/.docker/config.json"; do
+            [ -f "$f" ] && python3 -c "import json,sys;c=json.load(open(sys.argv[1]));print(sys.argv[1],{k:(list(v) if isinstance(v,dict) else v) for k,v in c.items() if k!='auths'},list(c.get('auths',{})))" "$f"
+          done
       - uses: docker/build-push-action@v6
         with:
           context: .
