@@ -3,6 +3,7 @@
 //! instead of burning ticket retries/budget against dead agents.
 const std = @import("std");
 const limits = @import("../../core/limits.zig");
+const utf8 = @import("../../core/utf8.zig");
 
 const quota_markers = [_][]const u8{ "quota", "Quota", "usage limit", "Usage limit", "insufficient_quota", "payment is past due", "billing" };
 const auth_markers = [_][]const u8{ "Please set an Auth method", "GEMINI_API_KEY", "Unauthorized", "authentication", "API key", "access token", "sign in again", "Not logged in" };
@@ -92,7 +93,7 @@ fn findLineIgnoreCase(text: []const u8, needles: []const []const u8) ?[]const u8
         for (needles) |n| {
             if (std.ascii.indexOfIgnoreCase(line, n) != null) {
                 const trimmed = std.mem.trim(u8, line, " \t\r");
-                return trimmed[0..@min(trimmed.len, 200)];
+                return utf8.head(trimmed, 200);
             }
         }
     }
@@ -106,7 +107,7 @@ fn findLine(text: []const u8, needles: []const []const u8) ?[]const u8 {
         for (needles) |n| {
             if (std.mem.indexOf(u8, line, n) != null) {
                 const trimmed = std.mem.trim(u8, line, " \t\r");
-                return trimmed[0..@min(trimmed.len, 200)];
+                return utf8.head(trimmed, 200);
             }
         }
     }
@@ -122,11 +123,12 @@ fn parseResetSecs(text: []const u8) ?i64 {
     var saw_unit = false;
     for (text[start..@min(text.len, start + 32)]) |c| {
         switch (c) {
-            '0'...'9' => num = num * 10 + (c - '0'),
-            'd' => total += num * 86400,
-            'h' => total += num * 3600,
-            'm' => total += num * 60,
-            's' => total += num,
+            // Saturating: 32 bytes of a CLI's stderr may hold more digits than an i64.
+            '0'...'9' => num = num *| 10 +| (c - '0'),
+            'd' => total +|= num *| 86400,
+            'h' => total +|= num *| 3600,
+            'm' => total +|= num *| 60,
+            's' => total +|= num,
             else => break,
         }
         if (c < '0' or c > '9') {
@@ -183,6 +185,7 @@ test "auth and missing-binary cooldowns escalate 1h, 4h, 12h and stay capped" {
     try std.testing.expectEqual(@as(i64, 4 * 3600), cooldownFor(classifyFailure(127, "", ""), 2));
     const quota = classifyFailure(3, "", "Individual quota reached. Resets in 2h\n");
     try std.testing.expectEqual(@as(i64, 2 * 3600), cooldownFor(quota, 3));
+    try std.testing.expectEqual(@as(?i64, std.math.maxInt(i64)), parseResetSecs("Resets in 99999999999999999999999d"));
 }
 
 test "a CLI that rejects Kobo's flags is an unusable agent, not a failed ticket" {

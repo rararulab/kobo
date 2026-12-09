@@ -5,6 +5,7 @@ const model = @import("../core/model.zig");
 const problems = @import("../engine/agent/problems.zig");
 const problems_io = @import("agent/problems_io.zig");
 const limits = @import("../core/limits.zig");
+const utf8 = @import("../core/utf8.zig");
 const blueprint = @import("../engine/blueprint.zig");
 const research_mod = @import("../engine/blueprint/research.zig");
 const review_mod = @import("../engine/blueprint/review.zig");
@@ -387,8 +388,7 @@ fn execReleaseStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
     const t_prio = try std.fmt.allocPrint(store.gpa, "P{d}", .{if (t_snap) |t| t.priority else 2});
     defer store.gpa.free(t_prio);
     const raw_brief = if (t_snap) |t| t.brief else "";
-    const brief_cap = @min(raw_brief.len, 1600);
-    const t_brief = try store.gpa.dupe(u8, raw_brief[0..brief_cap]);
+    const t_brief = try store.gpa.dupe(u8, utf8.head(raw_brief, 1600));
     defer store.gpa.free(t_brief);
 
     var outcome = blk: {
@@ -412,7 +412,7 @@ fn execReleaseStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
     };
     defer outcome.deinit(store.gpa);
 
-    const log_tail = if (outcome.stdout.len > 3000) outcome.stdout[outcome.stdout.len - 3000 ..] else outcome.stdout;
+    const log_tail = utf8.tail(outcome.stdout, 3000);
     const cents = try budget_io.chargeShell(store.gpa, store.io, &store.state, .from(pid, "release", run_id, outcome));
     const res = try applyAndSave(store, hooks, tid, .{ .release = .{ .passed = outcome.passed, .exit_code = outcome.exit_code, .failure_summary = log_tail, .cost_cents = cents, .log = outcome.stdout } });
     return res;

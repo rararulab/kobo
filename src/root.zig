@@ -4,6 +4,7 @@ pub const core = struct {
     pub const limits = @import("core/limits.zig");
     pub const model = @import("core/model.zig");
     pub const ledger = @import("core/ledger.zig");
+    pub const utf8 = @import("core/utf8.zig");
 };
 
 pub const engine = struct {
@@ -99,6 +100,7 @@ test {
     _ = core.limits;
     _ = core.model;
     _ = core.ledger;
+    _ = core.utf8;
     _ = engine.acceptance;
     _ = engine.audit;
     _ = engine.blueprint;

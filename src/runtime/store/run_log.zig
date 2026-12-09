@@ -2,6 +2,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../../core/limits.zig");
+const utf8 = @import("../../core/utf8.zig");
 const db_mod = @import("db.zig");
 
 /// The `runs` table: one row per subprocess run (`runner.zig`). A row is written when the run
@@ -69,8 +70,8 @@ pub const RunLog = struct {
         self.side.lock();
         defer self.side.unlock();
         _ = self.side.db.run("UPDATE runs SET stdout = ?1, stderr = ?2 WHERE id = ?3 AND finished_at = 0", .{
-            utf8Tail(stdout, limits.max_run_log_tail_bytes),
-            utf8Tail(stderr, limits.max_run_log_tail_bytes),
+            utf8.tail(stdout, limits.max_run_log_tail_bytes),
+            utf8.tail(stderr, limits.max_run_log_tail_bytes),
             run_id,
         }) catch |err| {
             std.log.warn("run_log: progress {s}: {s}", .{ run_id, @errorName(err) });
@@ -89,8 +90,8 @@ pub const RunLog = struct {
             run.finished_at,
             run.exit_code,
             run.duration_ms,
-            utf8Tail(run.stdout, limits.max_run_log_tail_bytes),
-            utf8Tail(run.stderr, limits.max_run_log_tail_bytes),
+            utf8.tail(run.stdout, limits.max_run_log_tail_bytes),
+            utf8.tail(run.stderr, limits.max_run_log_tail_bytes),
             run.run_id,
         });
         if (prunesOnFinish(run.run_id)) {
@@ -198,23 +199,6 @@ fn collect(comptime Row: type, arena: Allocator, q: *db_mod.Query(Row), limit: u
     }
     return rows.items;
 }
-
-/// The last at most `max_bytes` of `input`, starting on a UTF-8 character boundary.
-pub fn utf8Tail(input: []const u8, max_bytes: usize) []const u8 {
-    limits.assert(max_bytes > 0);
-    if (input.len <= max_bytes) return input;
-    var start = input.len - max_bytes;
-    // Skip UTF-8 continuation bytes (10xxxxxx) so truncated tails remain valid UTF-8.
-    for (0..3) |_| {
-        if (start >= input.len) break;
-        if ((input[start] & 0b1100_0000) != 0b1000_0000) break;
-        start += 1;
-    }
-    const result = input[start..];
-    limits.assert(result.len <= max_bytes);
-    return result;
-}
-
 test "run log records a run from start to finish and lists active and finished runs" {
     const store_mod = @import("../store.zig");
     const gpa = std.testing.allocator;
