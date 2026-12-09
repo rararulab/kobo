@@ -33,9 +33,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: goto-bus-stop/setup-zig@v2
+      - uses: jdx/mise-action@v5
         with:
-          version: 0.16.0
+          install_args: zig
       - run: zig build && zig build check && ./holdout/verify.sh
 
   binaries:
@@ -49,9 +49,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: goto-bus-stop/setup-zig@v2
+      - uses: jdx/mise-action@v5
         with:
-          version: 0.16.0
+          install_args: zig
       - name: Build
         run: zig build -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }} -Dcpu=baseline -Dgit-sha=${{ github.sha }}
       - name: Attach to the release

@@ -22,9 +22,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: jdx/mise-action@v5
         with:
-          bun-version: latest
+          install_args: bun
       - uses: actions/setup-node@v4
         with:
           node-version: 22

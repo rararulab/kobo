@@ -1,0 +1,6 @@
+# Tool versions for local work (`mise install`), CI and deploy/Dockerfile. Tasks live in
+# `zig build` and web/package.json, not here.
+[tools]
+zig = "0.16.0"
+bun = "1.4.5"
+kubectl = "1.33.5"

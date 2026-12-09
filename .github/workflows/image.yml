@@ -7,6 +7,7 @@ on:
       - "src/**"
       - "build.zig"
       - "build.zig.zon"
+      - "mise.toml"
       - "deploy/**"
       - ".github/workflows/image.yml"
   workflow_dispatch:
