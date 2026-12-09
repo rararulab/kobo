@@ -8,7 +8,10 @@ const templates = @import("templates.zig");
 ///   `<name>-live`  is pinned and starts at 0 replicas: going live is a human-approved edit.
 /// rararulab/kobo-gitops `clusters/<cluster>/apps/<name>/` holds the workloads (`generate`). Flux
 /// applies it as `kobo-deployer`, which may change only namespaces bound to it, so the namespaces,
-/// those RoleBindings and the image policy go in rararulab/gitops `apps/<name>/` (`generateAccess`).
+/// those RoleBindings, the image policy and the venture's own Flux Kustomization go in
+/// rararulab/gitops `apps/<name>/` (`generateAccess`). Kobo's own sync (`clusters/<cluster>/`) never
+/// lists ventures, so a venture whose namespaces are missing or whose manifests fail cannot stop
+/// Kobo's own rollouts, and the two PRs may be merged in either order.
 /// `<cluster>` is the node Kobo runs on (`KOBO_NODE_NAME`). Secrets are never generated:
 /// `<name>-env` (e.g. exchange keys) and `ghcr` are created by a human in each namespace.
 /// Sans-I/O: returns files, `runtime/venture_io.zig` writes them.
@@ -33,10 +36,11 @@ pub fn generate(gpa: Allocator, cluster: []const u8, name: []const u8) !Files {
     return files;
 }
 
-/// rararulab/gitops: the two namespaces, `kobo-deployer`'s admin RoleBinding in each, and the
-/// image policy the paper deployment follows, in `apps/<name>/`.
-pub fn generateAccess(gpa: Allocator, name: []const u8) !Files {
-    limits.assert(validName(name));
+/// rararulab/gitops: the two namespaces, `kobo-deployer`'s admin RoleBinding in each, the image
+/// policy the paper deployment follows, and the Flux Kustomization that applies `generate`'s
+/// directory as `kobo-deployer`, in `apps/<name>/`.
+pub fn generateAccess(gpa: Allocator, cluster: []const u8, name: []const u8) !Files {
+    limits.assert(validName(cluster) and validName(name));
     const dir = try std.fmt.allocPrint(gpa, "apps/{s}/", .{name});
     defer gpa.free(dir);
     var files: Files = .empty;
@@ -45,6 +49,7 @@ pub fn generateAccess(gpa: Allocator, name: []const u8) !Files {
     try add(gpa, &files, dir, name, "image.yaml", image_yaml, "", "", "");
     try add(gpa, &files, dir, name, "paper.yaml", namespace_yaml, "paper", "", "");
     try add(gpa, &files, dir, name, "live.yaml", namespace_yaml, "live", "", "");
+    try add(gpa, &files, dir, name, "sync.yaml", sync_yaml, "", "", cluster); // MARKER = cluster
     return files;
 }
 
@@ -144,7 +149,7 @@ const access_kustomization =
     \\# Kobo venture NAME: its workloads are in rararulab/kobo-gitops, applied as kobo-deployer.
     \\apiVersion: kustomize.config.k8s.io/v1beta1
     \\kind: Kustomization
-    \\resources: [image.yaml, paper.yaml, live.yaml]
+    \\resources: [image.yaml, paper.yaml, live.yaml, sync.yaml]
     \\
 ;
 
@@ -181,6 +186,20 @@ const image_yaml =
     \\spec:
     \\  imageRepositoryRef: { name: NAME }
     \\  policy: { semver: { range: ">=0.1.0" } }
+    \\
+;
+
+const sync_yaml =
+    \\# Applies kobo-gitops clusters/MARKER/apps/NAME with only what kobo-deployer may change.
+    \\apiVersion: kustomize.toolkit.fluxcd.io/v1
+    \\kind: Kustomization
+    \\metadata: { name: NAME, namespace: flux-system }
+    \\spec:
+    \\  interval: 10m
+    \\  path: ./clusters/MARKER/apps/NAME
+    \\  prune: true
+    \\  serviceAccountName: kobo-deployer # admin in NAME-paper and NAME-live only (paper.yaml, live.yaml)
+    \\  sourceRef: { kind: GitRepository, name: kobo-gitops } # apps/kobo
     \\
 ;
 
@@ -225,7 +244,7 @@ test "a venture gets a paper deployment that follows releases and a pinned live 
     try std.testing.expect(std.mem.indexOf(u8, live, "replicas: 0") != null);
     try std.testing.expect(!validName("Bad_Name") and validName("trader-2"));
 
-    var access = try generateAccess(gpa, "trader");
+    var access = try generateAccess(gpa, "rara-linux", "trader");
     defer freeFiles(gpa, &access);
     try std.testing.expectEqualStrings("apps/trader/live.yaml", access.items[3].rel_path);
     const ns = access.items[3].content;
@@ -233,15 +252,20 @@ test "a venture gets a paper deployment that follows releases and a pinned live 
     try std.testing.expect(std.mem.indexOf(u8, ns, "namespace: trader-live }") != null);
     try std.testing.expect(std.mem.indexOf(u8, ns, "name: kobo-deployer,") != null);
     try std.testing.expect(std.mem.indexOf(u8, access.items[1].content, "name: trader, namespace: flux-system") != null);
+    try std.testing.expectEqualStrings("apps/trader/sync.yaml", access.items[4].rel_path);
+    const sync = access.items[4].content;
+    try std.testing.expect(std.mem.indexOf(u8, sync, "path: ./clusters/rara-linux/apps/trader\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sync, "serviceAccountName: kobo-deployer") != null);
+    try std.testing.expect(std.mem.indexOf(u8, access.items[0].content, "sync.yaml]") != null);
 }
 
 test "a venture joins an app list once, at the end of its resources" {
     const gpa = std.testing.allocator;
-    const cluster = "resources:\n  - ../local-rara/apps/kobo\npatches:\n  - patch: x\n";
-    const with_apps = (try addResource(gpa, cluster, "apps")).?;
-    defer gpa.free(with_apps);
-    try std.testing.expectEqualStrings("resources:\n  - ../local-rara/apps/kobo\n  - apps\npatches:\n  - patch: x\n", with_apps);
-    try std.testing.expect(try addResource(gpa, with_apps, "apps") == null);
+    const apps = "resources:\n  - rara\n  - kobo\npatches:\n  - patch: x\n";
+    const with_trader = (try addResource(gpa, apps, "trader")).?;
+    defer gpa.free(with_trader);
+    try std.testing.expectEqualStrings("resources:\n  - rara\n  - kobo\n  - trader\npatches:\n  - patch: x\n", with_trader);
+    try std.testing.expect(try addResource(gpa, with_trader, "trader") == null);
     const fresh = (try addResource(gpa, empty_list, "trader")).?;
     defer gpa.free(fresh);
     try std.testing.expect(std.mem.endsWith(u8, fresh, "resources:\n  - trader\n"));

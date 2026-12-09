@@ -245,15 +245,12 @@ fn proposeGitops(gpa: Allocator, io: Io, state_dir: []const u8, cluster: []const
     defer gpa.free(dir);
     var files = try venture_gitops.generate(gpa, cluster, name);
     defer venture_gitops.freeFiles(gpa, &files);
-    const apps = try std.fmt.allocPrint(gpa, "clusters/{s}/apps/kustomization.yaml", .{cluster});
-    defer gpa.free(apps);
-    const root = try std.fmt.allocPrint(gpa, "clusters/{s}/kustomization.yaml", .{cluster});
-    defer gpa.free(root);
-    const workloads = try propose(gpa, io, dir, branch, title, files.items, &.{ .{ .path = apps, .entry = name }, .{ .path = root, .entry = "apps" } });
+    // Not listed in the cluster's kustomization: the venture's own Flux Kustomization (gitops) applies it.
+    const workloads = try propose(gpa, io, dir, branch, title, files.items, &.{});
 
     const access_dir = try cloneOrPull(gpa, io, state_dir, opts.access_slug, "cluster-gitops");
     defer gpa.free(access_dir);
-    var access = try venture_gitops.generateAccess(gpa, name);
+    var access = try venture_gitops.generateAccess(gpa, cluster, name);
     defer venture_gitops.freeFiles(gpa, &access);
     const access_title = try std.fmt.allocPrint(gpa, "feat: namespaces for Kobo venture {s} (paper, live)", .{name});
     defer gpa.free(access_title);

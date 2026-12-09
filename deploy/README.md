@@ -56,12 +56,15 @@ Each venture is its own repo under rararulab, new or existing:
 - registers it, and the coordinator pulls it every cycle;
 - opens a paved-road PR with only the files it lacks: docs, holdout, CI, release-please,
   `release.yml` and a Dockerfile. A repo that has its own build keeps its build and sources;
-- opens a kobo-gitops PR for `clusters/<node>/apps/<name>/` (`<node>` is `KOBO_NODE_NAME`), with
-  the deployments, and lists `apps` in the cluster's kustomization if it is not there yet;
+- opens a kobo-gitops PR for `clusters/<node>/apps/<name>/` (`<node>` is `KOBO_NODE_NAME`, set
+  in `kobo-env`; `rara-linux` today) with the deployments. Kobo's own sync (`clusters/<node>/`)
+  never lists it;
 - opens a rararulab/gitops PR for `apps/<name>/`, with what `kobo-deployer` may not create: the
-  two namespaces, an admin RoleBinding for `kobo-deployer` in each, and the image policy.
+  two namespaces, an admin RoleBinding for `kobo-deployer` in each, the image policy, and the
+  venture's own Flux Kustomization, which applies `clusters/<node>/apps/<name>/` as `kobo-deployer`.
 
-Merge the rararulab/gitops PR first: the deployments need their namespaces. Two namespaces from
+The rararulab/gitops PR needs a human merge. The two PRs may be merged in either order: until both
+are in, only the venture's Flux Kustomization fails, never Kobo's own. Two namespaces from
 one image:
 - `<name>-paper` follows every release tag;
 - `<name>-live` is pinned and starts at 0 replicas, so going live is a human edit.
