@@ -95,11 +95,11 @@ fn executeSubprocess(
     run_id: []const u8,
     summary_cmd: []const u8,
 ) !RunOutcome {
-    const start_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+    const start = Io.Timestamp.now(io, .awake);
     log.start(run_id, summary_cmd, nowUnix(io));
 
     const result = runStreaming(gpa, io, argv, cwd, log, run_id, limits.max_subprocess_seconds) catch |err| {
-        const dur_ms = elapsedMs(io, start_ns);
+        const dur_ms = start.untilNow(io, .awake).toMilliseconds();
         const timed_out = err == error.Timeout;
         const msg = if (timed_out)
             try std.fmt.allocPrint(gpa, "killed {s}: exceeded {d}s wall-clock limit", .{ argv[0], limits.max_subprocess_seconds })
@@ -112,7 +112,7 @@ fn executeSubprocess(
         return finishRun(gpa, io, log, run_id, if (timed_out) 124 else 127, dur_ms, empty_out, msg);
     };
 
-    const dur_ms = elapsedMs(io, start_ns);
+    const dur_ms = start.untilNow(io, .awake).toMilliseconds();
     const exit_code: u8 = switch (result.term) {
         .exited => |c| c,
         .signal => 128,
@@ -275,12 +275,7 @@ const AgentStream = struct {
 };
 
 fn nowUnix(io: Io) i64 {
-    return @intCast(@divTrunc(Io.Clock.now(.real, io).nanoseconds, std.time.ns_per_s));
-}
-
-fn elapsedMs(io: Io, start_ns: i96) i64 {
-    const end_ns = Io.Timestamp.now(io, .awake).nanoseconds;
-    return @intCast(@divTrunc(end_ns - start_ns, std.time.ns_per_ms));
+    return Io.Timestamp.now(io, .real).toSeconds();
 }
 
 pub fn gitHeadSha(gpa: Allocator, io: Io, repo_path: []const u8) ![]u8 {
@@ -344,10 +339,10 @@ test "streaming runner kills a silent hung child at the wall-clock deadline" {
     var store = try @import("store.zig").Store.init(gpa, io, tmp_dir);
     defer store.deinit();
 
-    const start_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+    const start = Io.Timestamp.now(io, .awake);
     const res = runStreaming(gpa, io, &.{ "/bin/sh", "-c", "sleep 30" }, ".", store.runs, "run-timeout-1", 1);
     try std.testing.expectError(error.Timeout, res);
-    try std.testing.expect(elapsedMs(io, start_ns) < 10_000);
+    try std.testing.expect(start.untilNow(io, .awake).toMilliseconds() < 10_000);
 }
 
 test "a claude stream is logged as steps and leaves only its envelope as stdout" {

@@ -33,7 +33,7 @@ pub fn chargeShell(gpa: Allocator, io: Io, state: *state_db.StateDb, s: ShellSte
     limits.assert(s.project_id.len > 0 and s.step.len > 0);
     const cents = cost.estimateCents(@max(s.duration_ms, 0), cost.shell_rate);
     try gateway_mod.appendUsageRecord(gpa, state, .{
-        .timestamp = @intCast(@divTrunc(Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_s)),
+        .timestamp = Io.Timestamp.now(io, .real).toSeconds(),
         .run_id = s.run_id,
         .group = s.step,
         .profile_id = "shell",
@@ -54,17 +54,11 @@ pub fn chargeShell(gpa: Allocator, io: Io, state: *state_db.StateDb, s: ShellSte
 
 /// `GET /api/v1/spend?days=N`: the usage table's last N UTC days as `engine/billing/spend.zig` totals.
 pub fn spendJsonAlloc(gpa: Allocator, io: Io, state: *state_db.StateDb, query: []const u8) ![]u8 {
-    const now: i64 = @intCast(@divTrunc(Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_s));
+    const now: i64 = Io.Timestamp.now(io, .real).toSeconds();
     var report = spend.Spend.init(gpa, now, spend.parseDays(query));
     defer report.deinit();
     try state.scanUsageNewestFirst(limits.max_spend_scan_rows, &report);
     return report.toJsonAlloc(gpa);
-}
-
-/// Milliseconds since `start` on the monotonic clock.
-pub fn elapsedMs(io: Io, start: Io.Timestamp) i64 {
-    const ns = Io.Timestamp.now(io, .awake).nanoseconds - start.nanoseconds;
-    return @intCast(@divTrunc(ns, std.time.ns_per_ms));
 }
 
 /// Opt-out projects (`soft_budget`) keep running over budget; the ticket's issue hears about it.

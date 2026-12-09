@@ -108,7 +108,7 @@ pub const Gateway = struct {
     }
 
     pub fn nowUnix(self: *const Gateway) i64 {
-        return @intCast(@divTrunc(Io.Timestamp.now(self.io, .real).nanoseconds, std.time.ns_per_s));
+        return Io.Timestamp.now(self.io, .real).toSeconds();
     }
 
     pub fn seedDefaults(self: *Gateway) !void {

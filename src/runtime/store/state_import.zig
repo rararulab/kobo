@@ -76,7 +76,7 @@ fn importAudits(gpa: Allocator, io: Io, dir: Io.Dir, state: *state_db.StateDb) !
             error.FileNotFound => continue,
             else => |e| return e,
         };
-        const created_at: i64 = @intCast(@divTrunc(st.mtime.nanoseconds, std.time.ns_per_s));
+        const created_at: i64 = st.mtime.toSeconds();
         try state.putAudit(auditSeq(name).?, created_at, md);
         try markImported(gpa, io, dir, name);
         n += 1;
