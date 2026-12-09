@@ -537,9 +537,7 @@ const step_spec =
     \\--max-steps <n>
     \\--concurrency <n>
     \\--worktree
-    \\--sandbox <auto|docker|k8s|seatbelt|ssh|none>
-    \\--ssh-host <host>
-    \\--ssh-dir <path>
+    \\--sandbox <auto|docker|k8s|seatbelt|none>
     \\--impl-cmd <cmd>
     \\--verify-cmd <cmd>
     \\--review-cmd <cmd>
@@ -564,8 +562,6 @@ fn stepHooks(ctx: *const Context, a: anytype, default_sandbox_auto: bool) driver
         .use_worktree = worktree,
         .sandbox_policy = (sandbox_mod.SandboxPolicy{
             .backend = a.sandbox orelse from_env orelse default,
-            .ssh_host = a.@"ssh-host" orelse "",
-            .ssh_remote_dir = a.@"ssh-dir" orelse "~/code/rararulab/kobo",
             .home_dir = ctx.getEnv("HOME") orelse "/tmp",
         }).withK8sEnv(ctx.env),
     };
