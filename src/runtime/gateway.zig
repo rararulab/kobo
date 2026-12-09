@@ -219,7 +219,7 @@ pub const Gateway = struct {
             const run_id = try std.fmt.allocPrint(self.gpa, "{s}-try{d}-{s}", .{ base_run_id, attempts, prof.id });
             defer self.gpa.free(run_id);
 
-            const resume_session = try agent_cli.canResume(self.gpa, self.io, sb_handle, grp.name, prof);
+            const resume_session = try agent_cli.sessionToResume(self.gpa, self.io, sb_handle, grp.name, prof);
             var outcome = try self.invokeProfile(log, prof, resume_session, cwd, prompt, run_id, sb_handle, sb_policy);
             const charge = cost.charge(outcome.cost_cents, outcome.duration_ms, cost.agentRate(@tagName(prof.kind), prof.cents_per_minute));
             try self.recordUsage(grp.name, prof, run_id, attempts, outcome, charge);
@@ -227,7 +227,7 @@ pub const Gateway = struct {
             outcome.cost_cents = spent;
 
             if (outcome.passed) {
-                try agent_cli.markSession(self.gpa, self.io, sb_handle, grp.name, prof);
+                try agent_cli.markSession(self.gpa, self.io, sb_handle, grp.name, prof, outcome.session);
                 if (last_outcome) |*prev| prev.deinit(self.gpa);
                 prof.cooldown_until = 0;
                 prof.unavailable_reason = "";
@@ -239,7 +239,7 @@ pub const Gateway = struct {
 
             const unavailable = try self.recordFailure(prof, outcome);
             if (unavailable) unavailable_failures += 1;
-            if (!unavailable) try agent_cli.markSession(self.gpa, self.io, sb_handle, grp.name, prof);
+            if (!unavailable) try agent_cli.markSession(self.gpa, self.io, sb_handle, grp.name, prof, outcome.session);
             if (last_outcome) |*prev| prev.deinit(self.gpa);
             last_outcome = outcome;
         }
@@ -368,7 +368,7 @@ pub const Gateway = struct {
         self: *const Gateway,
         log: *RunLog,
         prof: *const AgentProfile,
-        resume_session: bool,
+        resume_session: agent_cli.Resume,
         cwd: []const u8,
         prompt: []const u8,
         run_id: []const u8,
@@ -382,7 +382,11 @@ pub const Gateway = struct {
         var argv: std.ArrayList([]const u8) = .empty;
         defer argv.deinit(self.gpa);
         try adapter.appendArgsFn(self.gpa, &argv, prof, bin, prompt);
-        if (resume_session) try argv.insertSlice(self.gpa, 1, adapter.resume_flags);
+        switch (resume_session) {
+            .fresh => {},
+            .latest => try argv.insertSlice(self.gpa, 1, adapter.resume_flags),
+            .id => |*id| try argv.insertSlice(self.gpa, 1, &.{ "--resume", id }),
+        }
 
         const env_buf = [_]runner.EnvKV{.{ .key = adapter.account_env_key, .value = prof.account_dir }};
         const envs: []const runner.EnvKV = if (prof.account_dir.len > 0 and adapter.account_env_key.len > 0) &env_buf else &.{};
@@ -393,6 +397,11 @@ pub const Gateway = struct {
             try sandbox_mod.execInSandbox(self.gpa, self.io, h, prof_policy, argv.items, log, run_id, prompt, envs)
         else
             try runner.runArgv(self.gpa, self.io, argv.items, cwd, log, run_id, prompt, envs);
+        if (resume_session == .id and !outcome.passed and std.mem.indexOf(u8, outcome.stderr, "No conversation found") != null) {
+            // The session file is gone (a new agent home): start over instead of failing the ticket.
+            outcome.deinit(self.gpa);
+            return self.invokeProfile(log, prof, .fresh, cwd, prompt, run_id, sb_handle, sb_policy);
+        }
         if (adapter.cost_envelope) try unwrapCostEnvelope(self.gpa, &outcome);
         return outcome;
     }
@@ -422,6 +431,7 @@ fn unwrapCostEnvelope(gpa: Allocator, outcome: *runner.RunOutcome) !void {
     gpa.free(outcome.stdout);
     outcome.stdout = text;
     outcome.cost_cents = r.cost_cents;
+    outcome.session = r.session;
 }
 
 const rate_limit_markers = [_][]const u8{ "429", "RESOURCE_EXHAUSTED", "rate limit", "Rate limit", "quota", "Quota", "Too Many Requests", "overloaded" };

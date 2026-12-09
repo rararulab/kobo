@@ -222,9 +222,30 @@ export interface ActiveRunRecord {
   stderr_tail: string;
 }
 
+/** One thing an agent did during a run (`GET /api/v1/runs/steps`). */
+export interface RunStep {
+  kind: "text" | "thinking" | "tool" | "output";
+  /** Pairs a `tool` with its `output`. */
+  id: string;
+  /** The tool's name. */
+  name: string;
+  text: string;
+  failed: boolean;
+  /** Done by a subagent. */
+  sub: boolean;
+}
+
+export interface RunStepRow {
+  seq: number;
+  at: number;
+  step: RunStep;
+}
+
 export interface RunRecord {
   run_id: string;
   command: string;
+  /** Absent from older backends. */
+  started_at?: number;
   exit_code: number;
   duration_ms: number;
   stdout: string;
@@ -235,6 +256,7 @@ export interface RunRecord {
 
 export interface ParsedRunRecord {
   run_id: string;
+  started_at?: number;
   file_name: string;
   size_bytes: number;
   command: string;

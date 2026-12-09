@@ -40,7 +40,6 @@ interface TicketPageProps {
   loopTriggering: boolean;
   onBack: () => void;
   onTriggerLoop: () => void;
-  onCopied: () => void;
   /** A decision this ticket is waiting on, answered right here. */
   pendingGate?: HumanGate;
   onGateResolved: (msg: string) => void;
@@ -58,7 +57,6 @@ export function TicketPage({
   loopTriggering,
   onBack,
   onTriggerLoop,
-  onCopied,
   client,
   onNotify,
   lease,
@@ -193,11 +191,11 @@ export function TicketPage({
             {ticketActiveRuns.length > 0 ? (
               <section aria-label="正在运行的智能体">
                 <h2 className="mb-2.5 text-label font-medium text-[var(--state-active)]">
-                  智能体实时输出（{ticketActiveRuns.length}）
+                  正在进行（{ticketActiveRuns.length}）
                 </h2>
                 <div className="flex flex-col gap-3">
                   {ticketActiveRuns.map((ar) => (
-                    <LiveRunCard key={ar.run_id} run={ar} onCopied={onCopied} />
+                    <LiveRunCard key={ar.run_id} run={ar} client={client} />
                   ))}
                 </div>
               </section>
@@ -210,7 +208,7 @@ export function TicketPage({
                 <div className="flex items-center gap-2">
                   <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
                   <h2 className="text-label font-medium text-muted-foreground">
-                    运行时间线（{ticketRuns.length}）
+                    运行记录（{ticketRuns.length}）
                   </h2>
                 </div>
                 {ticketUsage.length > 0 ? (
@@ -230,8 +228,8 @@ export function TicketPage({
                     <RunTimelineCard
                       key={run.file_name}
                       run={run}
+                      client={client}
                       defaultExpanded={idx === 0}
-                      onCopied={onCopied}
                     />
                   ))}
                 </div>

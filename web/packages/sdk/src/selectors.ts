@@ -288,6 +288,7 @@ export function extractRuns(
       const meta = inferMetaFromRunId(r.run_id || r.file_name);
       return {
         run_id: r.run_id,
+        started_at: r.started_at,
         file_name: r.file_name,
         size_bytes: r.size_bytes,
         command: r.command ?? "",

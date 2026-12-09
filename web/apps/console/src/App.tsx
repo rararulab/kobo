@@ -285,11 +285,13 @@ export function App() {
     runs: () => (
       <RunsPage
         runs={runs}
+        activeRuns={activeRuns}
+        tickets={data?.ledger.tickets ?? []}
+        client={client}
         search={search}
         selectedName={selectedReceipt}
         onSelect={setSelectedReceipt}
         onSelectTicket={openTicket}
-        onCopied={() => notify("已复制运行输出")}
       />
     ),
   };
@@ -329,7 +331,6 @@ export function App() {
                 loopTriggering={loopTriggering}
                 onBack={() => navigate({ ticketId: "" })}
                 onTriggerLoop={() => void handleTriggerLoop()}
-                onCopied={() => notify("已复制运行输出")}
                 client={client}
                 onNotify={notify}
                 project={projects.find((p) => p.id === selectedTicket.project_id)}

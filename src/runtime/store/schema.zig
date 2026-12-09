@@ -85,6 +85,10 @@ fn schemaSql(comptime d: Dialect) [:0]const u8 {
             "started_at " ++ d.int ++ " NOT NULL, finished_at " ++ d.int ++ " NOT NULL DEFAULT 0, exit_code " ++ d.int ++ " NOT NULL DEFAULT 0, " ++
             "duration_ms " ++ d.int ++ " NOT NULL DEFAULT 0, stdout TEXT NOT NULL DEFAULT '', stderr TEXT NOT NULL DEFAULT '', node TEXT NOT NULL DEFAULT '');\n";
         sql = sql ++ "CREATE INDEX IF NOT EXISTS runs_by_started ON runs(started_at);\n";
+        // What an agent did during a run, one readable step per row (`engine/agent/steps.zig`).
+        sql = sql ++ "CREATE TABLE IF NOT EXISTS run_steps(run_id TEXT NOT NULL, seq " ++ d.int ++ " NOT NULL, " ++
+            "at " ++ d.int ++ " NOT NULL, doc TEXT NOT NULL, PRIMARY KEY(run_id, seq));\n";
+        sql = sql ++ "CREATE INDEX IF NOT EXISTS run_steps_by_at ON run_steps(at);\n";
         sql = sql ++ "CREATE TABLE IF NOT EXISTS holdouts(project_id TEXT NOT NULL, name TEXT NOT NULL, script TEXT NOT NULL, " ++
             "created_at " ++ d.int ++ " NOT NULL, PRIMARY KEY(project_id, name));\n";
         // Small state that used to be files in the state dir (`state_db.zig`).
@@ -129,8 +133,8 @@ test "both dialects come from one declaration" {
     try std.testing.expect(std.mem.indexOf(u8, pg_schema_sql, "CREATE TABLE IF NOT EXISTS releases(rowid BIGSERIAL, id TEXT PRIMARY KEY") != null);
     try std.testing.expect(std.mem.indexOf(u8, sqlite_schema_sql, "events(id INTEGER PRIMARY KEY AUTOINCREMENT, doc TEXT NOT NULL") != null);
     inline for (.{ sqlite_schema_sql, pg_schema_sql }) |sql| {
-        try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, sql, "CREATE INDEX"));
-        try std.testing.expectEqual(@as(usize, entity_tables.len + 9), std.mem.count(u8, sql, "CREATE TABLE"));
+        try std.testing.expectEqual(@as(usize, 4), std.mem.count(u8, sql, "CREATE INDEX"));
+        try std.testing.expectEqual(@as(usize, entity_tables.len + 10), std.mem.count(u8, sql, "CREATE TABLE"));
     }
 }
 
