@@ -82,7 +82,7 @@ pub fn runParallelPool(
     limits.assert(worker_count <= limits.max_workers);
 
     // Allocation-free until the first claim, so it moves into `shared` below without a deinit here.
-    var queue = scheduler.ScheduleQueue.init(store.gpa, 1);
+    var queue = scheduler.ScheduleQueue.init(store.gpa);
     queue.skip_stages = try agentStarvedStages(store, opts.hooks);
     const runnable_count = queue.countClaimable(&store.ledger, opts.project_filter);
     if (runnable_count == 0) {

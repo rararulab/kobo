@@ -140,13 +140,7 @@ pub const Store = struct {
         return queues.eventsSseAlloc(&self.db, gpa, after_id, limit);
     }
     pub fn syncClock(self: *Store) void {
-        const ts = Io.Timestamp.now(self.io, .real);
-        const secs: i64 = @intCast(@divTrunc(ts.nanoseconds, std.time.ns_per_s));
-        self.ledger.setClock(secs);
-    }
-
-    pub fn loadIfExists(self: *Store) !void {
-        return self.reload();
+        self.ledger.setClock(Io.Timestamp.now(self.io, .real).toSeconds());
     }
 
     /// Rebuilds the in-memory ledger from the database (picks up other processes' commits).

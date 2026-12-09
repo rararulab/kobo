@@ -45,19 +45,11 @@ pub const RegressionSpec = struct {
     }
 };
 
-pub fn decidePriority(severity: model.Severity) u8 {
-    return switch (severity) {
-        .p0 => 0,
-        .p1 => 1,
-        .p2 => 2,
-    };
-}
-
 /// Step 1 (Pure): inspect ledger for existing incident storm & decide whether P0 rollback is required.
 pub fn beginAlert(l: *ledger_mod.Ledger, alert: AlertInput) !AlertPlan {
     limits.assert(alert.project_id.len > 0 and alert.fingerprint.len > 0);
     const proj = l.findProject(alert.project_id) orelse return error.ProjectNotFound;
-    const prio = decidePriority(alert.severity);
+    const prio: u8 = @intFromEnum(alert.severity); // p0 is priority 0
 
     if (l.findOpenIncident(alert.project_id, alert.fingerprint, alert.release_sha)) |existing| {
         existing.occurrences += 1;

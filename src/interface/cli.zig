@@ -242,7 +242,7 @@ fn cmdLoop(ctx: *Context, argv: []const []const u8) !void {
             const pr = try venture_io.syncPromotions(ctx.store);
             if (pr.paper_moved + pr.gates_opened + pr.prs_opened + pr.failed > 0) try ctx.out.print("  promote: paper_moved={d} gates_opened={d} live_prs={d} failed={d}\n", .{ pr.paper_moved, pr.gates_opened, pr.prs_opened, pr.failed });
             ci = try repo_sync_io.syncAllCi(ctx.store, cycle_arena.allocator(), home, p.args.repo);
-            try ctx.out.print("  ci-sync: repos={d} repo_failures={d} checked={d} failures={d} incidents_opened={d} resolved={d} main_red={s}\n", .{ ci.repos, ci.repo_failures, ci.sum.runs_checked, ci.sum.failures_detected, ci.sum.incidents_opened, ci.sum.incidents_resolved, if (ci.sum.main_ci_red) "true" else "false" });
+            try ctx.out.print("  ci-sync: repos={d} repo_failures={d} checked={d} failures={d} incidents_opened={d} resolved={d} main_red={}\n", .{ ci.repos, ci.repo_failures, ci.sum.runs_checked, ci.sum.failures_detected, ci.sum.incidents_opened, ci.sum.incidents_resolved, ci.sum.main_ci_red });
         }
         if (p.args.@"issue-sync" != 0) {
             const iss = try repo_sync_io.syncAllIssues(ctx.store, home, p.args.repo, p.args.label orelse "kobo:auto");
@@ -280,7 +280,7 @@ fn cmdLoop(ctx: *Context, argv: []const []const u8) !void {
             defer ctx.gpa.free(head);
             var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state = &ctx.store.state, .state_dir = ctx.state_dir, .log = ctx.store.runs, .candidate_sha = head });
             defer up.deinit(ctx.gpa);
-            try ctx.out.print("  self-upgrade: promoted={s} rolled_back={s} frozen={s} ({s})\n", .{ if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", up.note });
+            try ctx.out.print("  self-upgrade: promoted={} rolled_back={} frozen={} ({s})\n", .{ up.promoted, up.rolled_back, up.frozen, up.note });
             if (up.frozen) break;
         }
     }
@@ -315,15 +315,15 @@ fn cmdSelfUpgrade(ctx: *Context, argv: []const []const u8) !void {
     if (p.args.run != 0) {
         var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state = &ctx.store.state, .state_dir = ctx.state_dir, .log = ctx.store.runs, .canary_cmd = p.args.@"canary-cmd" orelse "./holdout/verify.sh" });
         defer up.deinit(ctx.gpa);
-        return ctx.out.print("Self-upgrade: promoted={s} rolled_back={s} frozen={s}\n  live: {s}\n  prev: {s}\n  note: {s}\n", .{
-            if (up.promoted) "true" else "false", if (up.rolled_back) "true" else "false", if (up.frozen) "true" else "false", up.live_binary_path, up.prev_binary_path, up.note,
+        return ctx.out.print("Self-upgrade: promoted={} rolled_back={} frozen={}\n  live: {s}\n  prev: {s}\n  note: {s}\n", .{
+            up.promoted, up.rolled_back, up.frozen, up.live_binary_path, up.prev_binary_path, up.note,
         });
     }
     var owned = try lifecycle.loadUpgradeState(ctx.gpa, &ctx.store.state);
     defer owned.deinit();
     const st = owned.state;
-    try ctx.out.print("Kobo Self-Upgrade Status (state={s})\n  frozen: {s} | consecutive_failures: {d}/{d}\n  succeeded: {d} | rolled_back: {d} | last_good_sha: {s}\n", .{
-        ctx.state_dir, if (st.frozen) "true" else "false", st.consecutive_failures, self_upgrade.max_consecutive_failures, st.upgrades_succeeded, st.upgrades_rolled_back, st.last_good_sha,
+    try ctx.out.print("Kobo Self-Upgrade Status (state={s})\n  frozen: {} | consecutive_failures: {d}/{d}\n  succeeded: {d} | rolled_back: {d} | last_good_sha: {s}\n", .{
+        ctx.state_dir, st.frozen, st.consecutive_failures, self_upgrade.max_consecutive_failures, st.upgrades_succeeded, st.upgrades_rolled_back, st.last_good_sha,
     });
 }
 
@@ -349,7 +349,7 @@ fn cmdResearch(ctx: *Context, argv: []const []const u8) !void {
     const adr_dir = try std.fmt.allocPrint(ctx.gpa, "{s}/adrs", .{ctx.state_dir});
     defer ctx.gpa.free(adr_dir);
     const res = try driver.executeResearch(ctx.store, .{ .project_id = p.positionals[0].?, .ticket_id = p.positionals[1].?, .question = p.positionals[2].?, .hypothesis = "Empirical PoC verifies solution", .poc_cmd = p.positionals[3].?, .adr_dir = adr_dir });
-    try ctx.out.print("Research {s} passed={s} adr={s}\n", .{ res.record_id, if (res.poc_passed) "true" else "false", res.adr_path });
+    try ctx.out.print("Research {s} passed={} adr={s}\n", .{ res.record_id, res.poc_passed, res.adr_path });
 }
 
 fn cmdOps(ctx: *Context, argv: []const []const u8) !void {
@@ -537,9 +537,7 @@ const step_spec =
     \\--max-steps <n>
     \\--concurrency <n>
     \\--worktree
-    \\--sandbox <auto|docker|k8s|seatbelt|ssh|none>
-    \\--ssh-host <host>
-    \\--ssh-dir <path>
+    \\--sandbox <auto|docker|k8s|seatbelt|none>
     \\--impl-cmd <cmd>
     \\--verify-cmd <cmd>
     \\--review-cmd <cmd>
@@ -564,8 +562,6 @@ fn stepHooks(ctx: *const Context, a: anytype, default_sandbox_auto: bool) driver
         .use_worktree = worktree,
         .sandbox_policy = (sandbox_mod.SandboxPolicy{
             .backend = a.sandbox orelse from_env orelse default,
-            .ssh_host = a.@"ssh-host" orelse "",
-            .ssh_remote_dir = a.@"ssh-dir" orelse "~/code/rararulab/kobo",
             .home_dir = ctx.getEnv("HOME") orelse "/tmp",
         }).withK8sEnv(ctx.env),
     };

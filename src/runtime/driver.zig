@@ -369,7 +369,7 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
     const run_ref = if (ext_opt) |e| (if (e.run_ref.len > 0) e.run_ref else repo_out.run_ref) else repo_out.run_ref;
 
     var spent: budget_io.ShellStep = .from(pid, "holdout", run_id, repo_out);
-    spent.duration_ms = budget_io.elapsedMs(store.io, started); // the repo command plus external holdouts
+    spent.duration_ms = started.untilNow(store.io, .awake).toMilliseconds(); // the repo command plus external holdouts
     const cents = try budget_io.chargeShell(store.gpa, store.io, &store.state, spent);
     const res = try applyAndSave(store, hooks, tid, .{ .holdout = .{ .passed = all_ok, .failure_summary = err_msg, .run_ref = run_ref, .cost_cents = cents } });
     return res;

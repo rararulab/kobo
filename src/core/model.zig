@@ -277,26 +277,6 @@ pub const LedgerSnapshot = struct {
     gates: []const HumanGate = &.{},
 };
 
-pub fn stageFromString(s: []const u8) ?Stage {
-    return std.meta.stringToEnum(Stage, s);
-}
-
-pub fn ticketKindFromString(s: []const u8) ?TicketKind {
-    return std.meta.stringToEnum(TicketKind, s);
-}
-
-pub fn runnerKindFromString(s: []const u8) ?RunnerKind {
-    return std.meta.stringToEnum(RunnerKind, s);
-}
-
-pub fn gateCategoryFromString(s: []const u8) ?GateCategory {
-    return std.meta.stringToEnum(GateCategory, s);
-}
-
-pub fn severityFromString(s: []const u8) ?Severity {
-    return std.meta.stringToEnum(Severity, s);
-}
-
 test "a project stored before agent_docs/stack existed still loads, with both empty" {
     const old = "{\"id\":\"V\",\"name\":\"v\",\"repo_path\":\"/w/v\",\"gitops_deploy_cmd\":\"\"}";
     const parsed = try std.json.parseFromSlice(Project, std.testing.allocator, old, .{ .ignore_unknown_fields = true });
@@ -328,5 +308,5 @@ test "stage helpers" {
     try std.testing.expect(!Stage.implementing.isTerminal());
     try std.testing.expect(Stage.verifying.isRunnable());
     try std.testing.expect(!Stage.waiting_human.isRunnable());
-    try std.testing.expectEqual(Stage.researching, stageFromString("researching").?);
+    try std.testing.expectEqual(Stage.researching, std.meta.stringToEnum(Stage, "researching").?);
 }

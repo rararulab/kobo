@@ -51,7 +51,7 @@ pub const StateDb = struct {
     }
 
     fn nowUnix(self: *const StateDb) i64 {
-        return @intCast(@divTrunc(Io.Timestamp.now(self.side.io, .real).nanoseconds, std.time.ns_per_s));
+        return Io.Timestamp.now(self.side.io, .real).toSeconds();
     }
 
     /// The JSON stored under `key`, or null. Caller frees.

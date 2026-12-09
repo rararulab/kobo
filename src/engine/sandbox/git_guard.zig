@@ -117,12 +117,7 @@ pub const head_args = [_][]const u8{ "rev-parse", "--verify", "HEAD" };
 /// A full lowercase hex object id (sha1 or sha256). A base sha handed to git in the workspace is
 /// always one, so it can never parse as an option or a revision expression.
 pub fn isFullSha(s: []const u8) bool {
-    if (s.len != 40 and s.len != 64) return false;
-    for (s) |c| switch (c) {
-        '0'...'9', 'a'...'f' => {},
-        else => return false,
-    };
-    return true;
+    return (s.len == 40 or s.len == 64) and std.mem.indexOfNone(u8, s, "0123456789abcdef") == null;
 }
 
 /// `commit` with the factory identity; `--no-verify` on top of the null hooks path.

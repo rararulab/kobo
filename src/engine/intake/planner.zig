@@ -82,7 +82,7 @@ pub fn applyDecomposition(
         try created.append(l.gpa, t.id);
     } else {
         for (parsed.value.tickets, 0..) |pt, i| {
-            const kind = model.ticketKindFromString(pt.kind) orelse .feature;
+            const kind = std.meta.stringToEnum(model.TicketKind, pt.kind) orelse .feature;
             const brief = if (pt.brief.len > 0) pt.brief else pt.title;
             const t = try l.createTicket(project_id, pt.title, brief, kind, @min(@as(u8, 3), pt.priority), clampBudget(pt.budget_cents, proj.blueprint.default_ticket_budget_cents));
             try created.append(l.gpa, t.id);

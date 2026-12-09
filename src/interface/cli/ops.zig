@@ -34,7 +34,7 @@ pub fn cmdWake(gpa: Allocator, io: Io, state_dir: []const u8, env: ?*const std.p
 pub fn cmdSandbox(ctx: *cli.Context, argv: []const []const u8) !void {
     if (argv.len > 0) return args.dispatch(ctx, "sandbox", .{.{ "gc-pods", cmdGcPods }}, argv);
     const resolved = sandbox_mod.resolveBackend(ctx.gpa, ctx.io, .auto);
-    try ctx.out.print("Kobo Sandbox Status\n  Auto-resolved backend: {s}\n  Supported backends:    auto | docker | k8s | seatbelt | ssh | none\n", .{@tagName(resolved)});
+    try ctx.out.print("Kobo Sandbox Status\n  Auto-resolved backend: {s}\n  Supported backends:    auto | docker | k8s | seatbelt | none\n", .{@tagName(resolved)});
 }
 
 fn cmdGcPods(ctx: *cli.Context, argv: []const []const u8) !void {
