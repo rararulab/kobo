@@ -5,6 +5,7 @@ const limits = @import("../core/limits.zig");
 const audit_mod = @import("../engine/ops/audit.zig");
 const ci_watch = @import("../engine/github/ci_watch.zig");
 const store_mod = @import("store.zig");
+const proc = @import("proc.zig");
 const github_io = @import("github_io.zig");
 
 /// Imperative I/O Shell for Lifecycle Services:
@@ -102,16 +103,7 @@ fn buildGhRunListArgv(gpa: Allocator, repo_slug: ?[]const u8, branch: []const u8
 fn fetchGhRunsForBranch(gpa: Allocator, io: Io, repo_slug: ?[]const u8, branch: []const u8) ![]u8 {
     var argv = try buildGhRunListArgv(gpa, repo_slug, branch);
     defer argv.deinit(gpa);
-
-    const res = try std.process.run(gpa, io, .{ .argv = argv.items });
-    defer gpa.free(res.stderr);
-    errdefer gpa.free(res.stdout);
-    const ok = switch (res.term) {
-        .exited => |c| c == 0,
-        else => false,
-    };
-    if (!ok) return error.GhCliFailed;
-    return res.stdout;
+    return proc.capture(gpa, io, null, argv.items) orelse error.GhCliFailed;
 }
 
 fn shouldFallbackToMaster(raw_json: []const u8) bool {

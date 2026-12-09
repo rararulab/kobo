@@ -60,6 +60,7 @@ pub const runtime = struct {
     pub const pg_db = @import("runtime/store/pg_db.zig");
     pub const runner = @import("runtime/runner.zig");
     pub const http_post = @import("runtime/http_post.zig");
+    pub const proc = @import("runtime/proc.zig");
     pub const worktree = @import("runtime/sandbox/worktree.zig");
     pub const git_ws = @import("runtime/sandbox/git_ws.zig");
     pub const intake_io = @import("runtime/intake_io.zig");
@@ -153,6 +154,7 @@ test {
     _ = @import("runtime/gateway/sim_test.zig");
     _ = runtime.runner;
     _ = runtime.http_post;
+    _ = runtime.proc;
     _ = runtime.worktree;
     _ = runtime.git_ws;
     _ = runtime.intake_io;
