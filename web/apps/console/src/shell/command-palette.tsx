@@ -1,5 +1,5 @@
-import type { ConsoleView } from "@/components/top-nav";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import type { ConsoleView } from "@/shell/top-nav";
 import { STAGE_LABELS, type Ticket } from "@kobo/sdk";
 import { useEffect, useRef, useState } from "react";
 
@@ -47,34 +47,34 @@ export function CommandPalette({
   const actions: CommandAction[] = [
     { id: "v-overview", label: "视图：项目总览", hint: "0", run: () => onSelectView("overview") },
     {
-      id: "v-pipeline",
+      id: "v-issues",
       label: "视图：工单与看板",
       hint: "1",
-      run: () => onSelectView("pipeline"),
+      run: () => onSelectView("issues"),
     },
     {
-      id: "v-gates",
+      id: "v-inbox",
       label: "视图：待办",
       hint: "2",
-      run: () => onSelectView("gates"),
+      run: () => onSelectView("inbox"),
     },
     {
-      id: "v-gateway",
+      id: "v-agents",
       label: "视图：智能体",
       hint: "3",
-      run: () => onSelectView("gateway"),
+      run: () => onSelectView("agents"),
     },
     {
-      id: "v-incidents",
+      id: "v-ops",
       label: "视图：运维",
       hint: "4",
-      run: () => onSelectView("incidents"),
+      run: () => onSelectView("ops"),
     },
     {
-      id: "v-receipts",
+      id: "v-runs",
       label: "视图：运行记录",
       hint: "5",
-      run: () => onSelectView("receipts"),
+      run: () => onSelectView("runs"),
     },
     { id: "a-new", label: "操作：新需求", hint: "C", run: onOpenComposer },
     { id: "a-loop", label: "操作：立即运行工厂循环", hint: "运行", run: onTriggerLoop },
@@ -85,7 +85,7 @@ export function CommandPalette({
       label: `工单 ${t.id}：${t.title}`,
       hint: STAGE_LABELS[t.stage],
       run: () => {
-        onSelectView("pipeline");
+        onSelectView("issues");
         onSelectTicket(t.id);
       },
     })),

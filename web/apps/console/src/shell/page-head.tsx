@@ -1,12 +1,12 @@
-import { NightHead } from "@/components/street";
 import { cn } from "@/lib/utils";
+import { NightHead } from "@/street/street";
 import type { Project } from "@kobo/sdk";
 import { Columns3, List, Search } from "lucide-react";
 import type { RefObject } from "react";
 
 export type IssueLayoutMode = "board" | "list";
 
-interface TopbarProps {
+interface PageHeadProps {
   title: string;
   /** One plain sentence saying what this view is for. */
   lead: string;
@@ -36,7 +36,7 @@ const segBtn = (active: boolean) =>
   );
 
 /** The page header under the nav: what the view is for, then its filters. */
-export function Topbar(p: TopbarProps) {
+export function PageHead(p: PageHeadProps) {
   return (
     <div className="mb-6">
       <NightHead counts={p.streetCounts}>

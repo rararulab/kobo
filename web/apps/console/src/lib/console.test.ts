@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { LedgerEvent, Project, ReleaseReceipt, SpendReport, Ticket } from "@kobo/sdk";
 import { suggestedTopUpCents } from "../components/gate-card";
-import { splitSummaryUrl } from "../components/incidents-view";
 import { formatRoute, parseRoute } from "../hooks/use-route";
+import { splitSummaryUrl } from "../pages/ops";
 import {
   addedBudgetFromNote,
   collapseEvents,
@@ -23,10 +23,10 @@ import {
 
 describe("console routes", () => {
   test("round-trip view, ticket and project through the hash", () => {
-    const r = { view: "pipeline" as const, ticketId: "META-T3", project: "META" };
+    const r = { view: "issues" as const, ticketId: "META-T3", project: "META" };
     expect(formatRoute(r)).toBe("#/issues/META-T3?project=META");
     expect(parseRoute(formatRoute(r))).toEqual(r);
-    expect(parseRoute("#/inbox")).toEqual({ view: "gates", ticketId: "", project: "" });
+    expect(parseRoute("#/inbox")).toEqual({ view: "inbox", ticketId: "", project: "" });
   });
   test("spend and project pages, with the project id as the second segment", () => {
     expect(parseRoute("#/spend")).toEqual({ view: "spend", ticketId: "", project: "" });
@@ -43,7 +43,7 @@ describe("console routes", () => {
   test("unknown or empty hashes land on the projects overview", () => {
     expect(parseRoute("").view).toBe("overview");
     expect(parseRoute("#/nope").view).toBe("overview");
-    expect(parseRoute("#/issues").view).toBe("pipeline");
+    expect(parseRoute("#/issues").view).toBe("issues");
   });
 });
 

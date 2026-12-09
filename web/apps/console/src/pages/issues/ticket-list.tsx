@@ -1,4 +1,3 @@
-import { PrChip } from "@/components/delivery-card";
 import {
   AgentAvatar,
   KindPill,
@@ -8,6 +7,7 @@ import {
 } from "@/components/status-glyphs";
 import { needsAttention } from "@/lib/console";
 import { cn } from "@/lib/utils";
+import { PrChip } from "@/pages/issues/delivery-card";
 import {
   type Project,
   type Ticket,
@@ -24,7 +24,7 @@ import { useState } from "react";
 /** Rows shown per stage before "Show N more" (Live alone grows without bound). */
 const COLLAPSED_ROWS = 6;
 
-interface PipelineViewProps {
+interface TicketListProps {
   tickets: Ticket[];
   projects: Project[];
   usage: UsageRecord[];
@@ -40,13 +40,13 @@ function findLatestAgent(ticketId: string, usage: UsageRecord[]): UsageRecord | 
   return null;
 }
 
-export function PipelineView({
+export function TicketList({
   tickets,
   projects,
   usage,
   selectedTicketId,
   onSelectTicket,
-}: PipelineViewProps) {
+}: TicketListProps) {
   const groups = groupTicketsByStage(tickets);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const nowSec = Date.now() / 1000;

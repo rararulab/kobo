@@ -14,7 +14,7 @@ const GATE_STATUS_LABEL: Record<string, string> = {
 
 const categoryLabel = (c: string) => CATEGORY_LABEL[c] ?? c.replace(/_/g, " ");
 
-interface GatesViewProps {
+interface InboxPageProps {
   gates: HumanGate[];
   tickets: Ticket[];
   projects: Project[];
@@ -23,14 +23,14 @@ interface GatesViewProps {
   onOpenTicket: (ticketId: string) => void;
 }
 
-export function GatesView({
+export function InboxPage({
   gates,
   tickets,
   projects,
   client,
   onResolved,
   onOpenTicket,
-}: GatesViewProps) {
+}: InboxPageProps) {
   const projectName = (id: string) => projects.find((p) => p.id === id)?.name || id;
   const pending = gates.filter((g) => g.status === "pending");
   const resolved = gates.filter((g) => g.status !== "pending");

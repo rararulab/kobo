@@ -5,7 +5,7 @@ import { type ParsedRunRecord, STAGE_LABELS, type TicketStage, formatDuration } 
 import { ArrowUpRight, Clock, Copy, Terminal } from "lucide-react";
 import { useState } from "react";
 
-interface ReceiptsViewProps {
+interface RunsPageProps {
   runs: ParsedRunRecord[];
   search: string;
   selectedName: string;
@@ -14,14 +14,14 @@ interface ReceiptsViewProps {
   onCopied: () => void;
 }
 
-export function ReceiptsView({
+export function RunsPage({
   runs,
   search,
   selectedName,
   onSelect,
   onSelectTicket,
   onCopied,
-}: ReceiptsViewProps) {
+}: RunsPageProps) {
   const [streamTab, setStreamTab] = useState<"stdout" | "stderr">("stdout");
   const q = search.trim().toLowerCase();
   const filtered = runs.filter(

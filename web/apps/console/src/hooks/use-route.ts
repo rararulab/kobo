@@ -1,4 +1,4 @@
-import type { ConsoleView } from "@/components/top-nav";
+import { type ConsoleView, VIEW_TABS } from "@/shell/top-nav";
 import { useCallback, useEffect, useState } from "react";
 
 /** Where the console is, kept in the URL hash so back/forward, reload and shared links work:
@@ -11,30 +11,16 @@ export interface Route {
   project: string;
 }
 
-const SLUGS: Record<ConsoleView, string> = {
-  overview: "overview",
-  pipeline: "issues",
-  gates: "inbox",
-  projects: "projects",
-  spend: "spend",
-  gateway: "agents",
-  incidents: "ops",
-  receipts: "runs",
-};
-const VIEWS = Object.fromEntries(Object.entries(SLUGS).map(([v, s]) => [s, v])) as Record<
-  string,
-  ConsoleView
->;
-
 export function parseRoute(hash: string): Route {
   const [path = "", query = ""] = hash.replace(/^#\/?/, "").split("?");
   const [slug = "", ticketId = ""] = path.split("/").map(decodeURIComponent);
   const project = new URLSearchParams(query).get("project") ?? "";
-  return { view: VIEWS[slug] ?? "overview", ticketId: ticketId, project };
+  const view = VIEW_TABS.find((t) => t.id === slug)?.id ?? "overview";
+  return { view, ticketId, project };
 }
 
 export function formatRoute(r: Route): string {
-  const path = `#/${SLUGS[r.view]}${r.ticketId ? `/${encodeURIComponent(r.ticketId)}` : ""}`;
+  const path = `#/${r.view}${r.ticketId ? `/${encodeURIComponent(r.ticketId)}` : ""}`;
   return r.project ? `${path}?project=${encodeURIComponent(r.project)}` : path;
 }
 

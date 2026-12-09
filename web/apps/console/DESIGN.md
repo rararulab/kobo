@@ -14,10 +14,10 @@ the client of [yetone/magpie](https://github.com/yetone/magpie), the quality flo
 ## Shell
 
 - Night is the default: blue-black canvas (`--app-shell`), indigo cards (`--surface`), hairline borders, no shadow. Light is a choice made with the toggle (`kobo-look`): cool gray canvas, white cards. The bar and the page head are night in both.
-- Top bar (`components/top-nav.tsx`): a full-width night bar. Logo, then plain text tabs with a lamp-yellow underline under the current one, then the live status, 新需求 and the icon buttons. No sidebar.
+- Top bar (`shell/top-nav.tsx`): a full-width night bar. Logo, then plain text tabs with a lamp-yellow underline under the current one, then the live status, 新需求 and the icon buttons. No sidebar.
 - The bar and the pages share one 1200px column.
 - Tabs: 总览 · 项目 · 智能体 · 待办 · 花费 · 运维. 工单 and 运行记录 are drill-down detail, after a thin divider.
-- Each page opens with `NightHead` (`components/street.tsx`): a 28px title and one plain sentence in the night sky, beside the street. A workshop is lit only while tickets are being worked on there, with their number under it (`streetCounts`); without a usable agent the street is dark. On a phone only 总览 shows the street.
+- Each page opens with `NightHead` (`street/street.tsx`): a 28px title and one plain sentence in the night sky, beside the street. A workshop is lit only while tickets are being worked on there, with their number under it (`streetCounts`); without a usable agent the street is dark. On a phone only 总览 shows the street.
 - 总览 and a project's page bring their own heading.
 
 ## Lists (the core pattern)
@@ -80,19 +80,19 @@ A run in flight leads with a pulsing dot. `lib/activity.ts` turns ledger events 
 
 - A street of old Japanese workshops at night, the same in both themes. 工房 is a craftsman's workshop, so no torii, pagodas or Mt Fuji. The manner is Kawase Hasui's: indigo sky, flat dark roofs, lit windows.
 - Kobo iterates on itself, and each step of a round is a building: 发现 町家 (shop), 开发 合掌造 (farmhouse), 验证 土蔵 (storehouse), 上线 登窯 (climbing kiln).
-- Yellow is lamplight. On the sign-in page (`components/street.tsx`) the light goes down the street, everything lights up when the round is done, and the next one starts. 暂停 stops it, and it starts paused under reduced motion.
+- Yellow is lamplight. On the sign-in page (`street/street.tsx`) the light goes down the street, everything lights up when the round is done, and the next one starts. 暂停 stops it, and it starts paused under reduced motion.
 - The story is a factory that builds itself. No order form, money or approvals here.
 - Elsewhere the same street: all lit (documents), dark (404), the shop closed (no access). `street.svg` is the unlit street, the other files are one building's lights each.
 
 ## Applied in Kobo
 
-- 总览 (`components/overview-view.tsx`):
+- 总览 (`pages/overview.tsx`):
   - the heading says what the factory is doing, with the usable agents under it, over the street;
   - one card with a row per project: name, status, the ticket line with its legend, why it is stuck, the latest outcome;
   - no money here: it is on 花费;
   - beside it (above it on a phone) the decision block, and 最近动态.
   - The status logic lives in `lib/overview.ts`: 进行中 / 空闲 / 受阻 / 暂停, pure and tested.
-- 项目 (`components/projects-view.tsx`):
+- 项目 (`pages/projects/projects-page.tsx`):
   - the same row pattern;
   - the detail page shows each 需求 as a disclosure row, with its tickets grouped by stage.
 - 智能体: the Magpie Agents and Add-provider pattern.

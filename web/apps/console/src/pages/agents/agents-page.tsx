@@ -1,8 +1,8 @@
-import { AgentConnectPanel } from "@/components/agent-connect-panel";
 import { BrandIcon } from "@/components/brand-icon";
 import { Section } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import { AgentConnectPanel } from "@/pages/agents/agent-connect-panel";
 import {
   type AgentConnectReport,
   type AgentProfile,
@@ -20,7 +20,7 @@ import {
 import { ChevronDown, Plus } from "lucide-react";
 import { useState } from "react";
 
-interface GatewayViewProps {
+interface AgentsPageProps {
   gateway?: GatewaySnapshot;
   /** k8s connection per profile; absent before the coordinator first saves one. */
   connect?: AgentConnectReport | null;
@@ -50,7 +50,7 @@ const GROUP_NAME: Record<string, string> = {
  * ones lead; unsupported ones fold under 「显示其余 N 个」. Routing groups and recent calls sit
  * behind 「高级」.
  */
-export function GatewayView({ gateway, connect, usage, client, onChanged }: GatewayViewProps) {
+export function AgentsPage({ gateway, connect, usage, client, onChanged }: AgentsPageProps) {
   const now = Math.floor(Date.now() / 1000);
   const profiles = gateway?.profiles ?? [];
   const groups = gateway?.groups ?? [];
