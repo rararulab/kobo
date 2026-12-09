@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const limits = @import("../../core/limits.zig");
+const utf8 = @import("../../core/utf8.zig");
 const model = @import("../../core/model.zig");
 const ledger_mod = @import("../../core/ledger.zig");
 const problems = @import("../agent/problems.zig");
@@ -129,13 +130,13 @@ const detail_max = 240;
 
 fn render(arena: Allocator, c: Candidate) !Notice {
     const tid = if (c.ticket) |t| t.id else "";
-    const ttl = if (c.ticket) |t| clip(t.title, title_max) else "";
+    const ttl = if (c.ticket) |t| utf8.head(t.title, title_max) else "";
     const text = switch (c.kind) {
-        .gate_opened => try key(arena, "需要你拍板：{s}「{s}」\n类别：{s}\n{s}\n{s}#/inbox", .{ c.gate.?.ticket_id, ttl, @tagName(c.gate.?.category), clip(c.gate.?.prompt, detail_max), console_base }),
+        .gate_opened => try key(arena, "需要你拍板：{s}「{s}」\n类别：{s}\n{s}\n{s}#/inbox", .{ c.gate.?.ticket_id, ttl, @tagName(c.gate.?.category), utf8.head(c.gate.?.prompt, detail_max), console_base }),
         .agents_down => try key(arena, "所有 implement agent 都不可用（额度或登录问题），工单暂停推进。\n{s}#/inbox", .{console_base}),
         .ci_red => try key(arena, "{s} 的 main 分支 CI 变红了。\n{s}#/inbox", .{ c.project_id, console_base }),
-        .ticket_failed => try key(arena, "工单失败：{s}「{s}」\n{s}\n{s}#/issues/{s}", .{ tid, ttl, clip(c.ticket.?.last_error, detail_max), console_base, tid }),
-        .agent_problem => try key(arena, "智能体报告了问题：{s}\n{s}\n{s}#/issues/{s}", .{ c.problem.?.ticket_id, clip(c.problem.?.text, detail_max), console_base, c.problem.?.ticket_id }),
+        .ticket_failed => try key(arena, "工单失败：{s}「{s}」\n{s}\n{s}#/issues/{s}", .{ tid, ttl, utf8.head(c.ticket.?.last_error, detail_max), console_base, tid }),
+        .agent_problem => try key(arena, "智能体报告了问题：{s}\n{s}\n{s}#/issues/{s}", .{ c.problem.?.ticket_id, utf8.head(c.problem.?.text, detail_max), console_base, c.problem.?.ticket_id }),
         .ticket_stuck => try key(arena, "工单在 {s} 阶段卡住超过 6 小时：{s}「{s}」\n{s}#/issues/{s}", .{ @tagName(c.ticket.?.stage), tid, ttl, console_base, tid }),
     };
     return .{ .key = c.key, .kind = c.kind, .title = titles.get(c.kind), .text = text };
@@ -169,14 +170,6 @@ fn contains(list: []const []const u8, s: []const u8) bool {
 }
 
 /// At most `max` bytes, cut on a UTF-8 boundary (Chinese titles are 3 bytes a character).
-fn clip(s: []const u8, max: usize) []const u8 {
-    if (s.len <= max) return s;
-    var end = max;
-    while (end > 0 and (s[end] & 0xC0) == 0x80) end -= 1;
-    limits.assert(end <= max);
-    return s[0..end];
-}
-
 /// One cycle as the runtime runs it, with every notice delivered unless `fail_all`.
 fn cycle(arena: Allocator, l: *const ledger_mod.Ledger, prev: ?State, facts: Facts, fail_all: bool) !struct { notices: []const Notice, next: State } {
     const p = try plan(arena, l, prev, facts);
@@ -283,8 +276,8 @@ test "notify: telegram body and UTF-8-safe clipping" {
     const body = try telegramJsonAlloc(gpa, "42", .{ .key = "agents_down", .kind = .agents_down, .title = "T", .text = "全部\"不可用\"" });
     defer gpa.free(body);
     try std.testing.expectEqualStrings("{\"chat_id\":\"42\",\"text\":\"T\\n全部\\\"不可用\\\"\",\"disable_web_page_preview\":true}", body);
-    try std.testing.expectEqualStrings("支", clip("支付", 4));
-    try std.testing.expectEqualStrings("ab", clip("ab", 4));
+    try std.testing.expectEqualStrings("支", utf8.head("支付", 4));
+    try std.testing.expectEqualStrings("ab", utf8.head("ab", 4));
 }
 
 test "notify: an agent's problem report is announced once" {

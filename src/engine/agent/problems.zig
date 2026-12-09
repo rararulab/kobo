@@ -4,6 +4,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const limits = @import("../../core/limits.zig");
+const utf8 = @import("../../core/utf8.zig");
 
 pub const marker = "KOBO_PROBLEM:";
 
@@ -35,7 +36,7 @@ pub fn parse(output: []const u8, out: *[max_per_run][]const u8) []const []const 
         if (!std.mem.startsWith(u8, line, marker)) continue;
         const text = std.mem.trim(u8, line[marker.len..], " \t*`");
         if (text.len == 0) continue;
-        out[n] = clip(text, max_text_bytes);
+        out[n] = utf8.head(text, max_text_bytes);
         n += 1;
     }
     limits.assert(n <= max_per_run);
@@ -56,14 +57,6 @@ pub fn merge(arena: Allocator, kept: []const Problem, new: []const Problem, now:
 fn hasKey(list: []const Problem, key: []const u8) bool {
     for (list) |p| if (std.mem.eql(u8, p.key, key)) return true;
     return false;
-}
-
-/// At most `max` bytes, cut on a UTF-8 boundary.
-fn clip(s: []const u8, max: usize) []const u8 {
-    if (s.len <= max) return s;
-    var end = max;
-    while (end > 0 and (s[end] & 0xC0) == 0x80) end -= 1;
-    return s[0..end];
 }
 
 test "problem lines are found anywhere in the reply, bounded and clipped" {

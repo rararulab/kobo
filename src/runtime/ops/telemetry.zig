@@ -2,6 +2,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../../core/limits.zig");
+const utf8 = @import("../../core/utf8.zig");
 const self_upgrade = @import("../../engine/self_upgrade.zig");
 const store_mod = @import("../store.zig");
 const http_post = @import("../http_post.zig");
@@ -135,12 +136,12 @@ fn runsJsonAlloc(log: *run_log.RunLog, gpa: Allocator, now_unix: i64) !RunsJson 
             .started_at = r.started_at,
             .exit_code = r.exit_code,
             .duration_ms = r.duration_ms,
-            .stdout = run_log.utf8Tail(r.stdout, max_out),
-            .stderr = run_log.utf8Tail(r.stderr, max_out),
+            .stdout = utf8.tail(r.stdout, max_out),
+            .stderr = utf8.tail(r.stderr, max_out),
             .file_name = r.run_id,
             .size_bytes = size,
         };
-        rc.* = .{ .name = r.run_id, .size_bytes = size, .tail = run_log.utf8Tail(if (r.stdout.len > 0) r.stdout else r.stderr, 2048) };
+        rc.* = .{ .name = r.run_id, .size_bytes = size, .tail = utf8.tail(if (r.stdout.len > 0) r.stdout else r.stderr, 2048) };
     }
 
     const active_json = try std.json.Stringify.valueAlloc(gpa, active, .{});

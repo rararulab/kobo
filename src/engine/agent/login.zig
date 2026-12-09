@@ -3,6 +3,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const limits = @import("../../core/limits.zig");
+const utf8 = @import("../../core/utf8.zig");
 const Kind = @import("connect.zig").Kind;
 
 pub const Method = struct {
@@ -74,7 +75,7 @@ pub fn failureLine(plain: []const u8) []const u8 {
     }
     const prompt = "Paste code here if prompted >";
     if (std.mem.startsWith(u8, last, prompt)) last = std.mem.trim(u8, last[prompt.len..], " ");
-    return last[0..@min(last.len, 300)];
+    return utf8.head(last, 300);
 }
 
 test "agent login: the link and code of the real CLIs" {

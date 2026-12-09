@@ -3,6 +3,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const limits = @import("../../core/limits.zig");
+const utf8 = @import("../../core/utf8.zig");
 
 pub const Kind = enum { text, thinking, tool, output };
 
@@ -122,15 +123,7 @@ fn clip(arena: Allocator, text: []const u8, max: usize) Allocator.Error![]const 
     limits.assert(max > gap.len * 2);
     if (text.len <= max) return text;
     const half = (max - gap.len) / 2;
-    var head = half;
-    while (head > 0 and isContinuation(text[head])) head -= 1;
-    var tail = text.len - half;
-    while (tail < text.len and isContinuation(text[tail])) tail += 1;
-    return std.mem.concat(arena, u8, &.{ text[0..head], gap, text[tail..] });
-}
-
-fn isContinuation(byte: u8) bool {
-    return (byte & 0b1100_0000) == 0b1000_0000;
+    return std.mem.concat(arena, u8, &.{ utf8.head(text, half), gap, utf8.tail(text, half) });
 }
 
 test "a real claude stream becomes tool, output and text steps" {

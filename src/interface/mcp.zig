@@ -7,6 +7,7 @@ const store_mod = @import("../runtime/store.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
 const driver = @import("../runtime/driver.zig");
 const intake_io = @import("../runtime/intake_io.zig");
+const platform_ops = @import("../runtime/platform_ops.zig");
 
 const ToolFn = *const fn (s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) anyerror![]u8;
 
@@ -98,6 +99,8 @@ fn handleToolsCall(s: *store_mod.Store, gpa: Allocator, w: *Io.Writer, id: std.j
     const handler = tool_table.get(name_val.string) orelse return writeToolTextResult(w, id, "Tool error: UnknownTool", true);
     const args_map: ?std.json.ObjectMap = if (params.object.get("arguments")) |a| (if (a == .object) a.object else null) else null;
 
+    // Another process (the loop, the API) writes the same store: act on its current state.
+    try s.reload();
     const text_res = handler(s, gpa, args_map) catch |err| {
         const msg = try std.fmt.allocPrint(gpa, "Tool error: {s}", .{@errorName(err)});
         defer gpa.free(msg);
@@ -130,12 +133,11 @@ fn toolIntake(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![
 
 fn toolCreateTicket(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
     const a = args orelse return error.InvalidArguments;
-    const pid = reqStr(a, "project_id") orelse return error.MissingProjectId;
-    const title = reqStr(a, "title") orelse return error.MissingTitle;
-    const prio: u8 = @intCast(@max(@as(i64, 0), @min(@as(i64, 3), reqInt(a, "priority") orelse 2)));
-    const t = try s.ledger.createTicket(pid, title, reqStr(a, "brief") orelse title, model.ticketKindFromString(reqStr(a, "kind") orelse "feature") orelse .feature, prio, null);
-    try s.save();
-    return std.json.Stringify.valueAlloc(gpa, .{ .ticket_id = t.id, .stage = t.stage }, .{});
+    // The same command as `POST /api/v1/tickets`: its checks, fresh ids, and the collision retry.
+    const body = try std.json.Stringify.valueAlloc(gpa, std.json.Value{ .object = a }, .{});
+    defer gpa.free(body);
+    const id = try platform_ops.apply(s, .create_ticket, body);
+    return std.json.Stringify.valueAlloc(gpa, .{ .ticket_id = id, .stage = model.Stage.queued }, .{});
 }
 
 fn toolTickTicket(s: *store_mod.Store, gpa: Allocator, args: ?std.json.ObjectMap) ![]u8 {
@@ -266,6 +268,12 @@ test "mcp dispatches initialize, tools/list, and tools/call via StaticStringMap"
     var s = try store_mod.Store.init(gpa, io, tmp_dir);
     defer s.deinit();
     _ = try s.ledger.registerProject(.{ .id = "META", .name = "Meta", .repo_path = "." });
+    try s.save();
+    // Another process takes META-T1 after this server started.
+    var other = try store_mod.Store.init(gpa, io, tmp_dir);
+    defer other.deinit();
+    _ = try other.ledger.createTicket("META", "From the loop", "b", .feature, 1, null);
+    try other.save();
 
     const r1 = (try handleRpcLine(&s, gpa, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")).?;
     defer gpa.free(r1);
@@ -277,7 +285,7 @@ test "mcp dispatches initialize, tools/list, and tools/call via StaticStringMap"
 
     const r3 = (try handleRpcLine(&s, gpa, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"factory_create_ticket\",\"arguments\":{\"project_id\":\"META\",\"title\":\"MCP created\"}}}")).?;
     defer gpa.free(r3);
-    try std.testing.expect(std.mem.indexOf(u8, r3, "META-T1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r3, "META-T2") != null);
 
     // Tool results are JSON inside a JSON string: text with quotes must survive both layers.
     const r4 = (try handleRpcLine(&s, gpa, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"factory_tick_ticket\",\"arguments\":{\"ticket_id\":\"META-T1\"}}}")).?;

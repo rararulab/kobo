@@ -118,7 +118,7 @@ pub fn pinLive(gpa: Allocator, live: []const u8, name: []const u8, version: []co
     var it = std.mem.splitScalar(u8, live, '\n');
     var n: u32 = 0;
     while (it.next()) |line| : (n += 1) {
-        limits.assert(n < 4096); // a deploy manifest, not a dump
+        if (n >= 4096) return error.ManifestTooLong; // a deploy manifest, not a dump
         if (n > 0) try out.append(gpa, '\n');
         const body = std.mem.trimStart(u8, line, " ");
         const indent = line[0 .. line.len - body.len];

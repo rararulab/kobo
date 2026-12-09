@@ -110,7 +110,7 @@ pub fn packCommandAlloc(arena: Allocator, service: []const u8) ![]const u8 {
 
 /// Lists the config keys git would read; executes nothing.
 pub const config_list_args = [_][]const u8{ "config", "--list", "--name-only", "-z" };
-pub const status_args = [_][]const u8{ "status", "--porcelain", "--ignore-submodules=all" };
+pub const status_args = [_][]const u8{ "status", "--porcelain", "-z", "--ignore-submodules=all" };
 pub const add_all_args = [_][]const u8{ "add", "-A" };
 pub const head_args = [_][]const u8{ "rev-parse", "--verify", "HEAD" };
 
@@ -164,17 +164,21 @@ fn contains(items: []const []const u8, s: []const u8) bool {
     return false;
 }
 
-/// Changed paths from `status --porcelain`: the last field of each line (a rename's new path).
+/// Changed paths, one per line, from `status --porcelain -z`: `XY <path>` entries, a rename's or
+/// copy's source path in the field after it. `-z` leaves names unquoted, so `"holdout/\303\251.sh"`
+/// can't slip past a prefix check. A newline inside a name splits it, which only adds paths.
 pub fn porcelainPathsAlloc(gpa: Allocator, porcelain: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
-    var lines = std.mem.splitScalar(u8, porcelain, '\n');
-    while (lines.next()) |line| {
-        const t = std.mem.trimEnd(u8, line, " \r\t");
-        if (t.len == 0) continue;
-        const start = if (std.mem.lastIndexOfAny(u8, t, " \t")) |i| i + 1 else 0;
-        try out.appendSlice(gpa, t[start..]);
+    var fields = std.mem.splitScalar(u8, porcelain, 0);
+    while (fields.next()) |field| {
+        if (field.len < 4) continue;
+        try out.appendSlice(gpa, field[3..]);
         try out.append(gpa, '\n');
+        if (field[0] == 'R' or field[0] == 'C') if (fields.next()) |from| {
+            try out.appendSlice(gpa, from);
+            try out.append(gpa, '\n');
+        };
     }
     return out.toOwnedSlice(gpa);
 }
@@ -256,9 +260,9 @@ test "only a full hex object id counts as a base sha" {
     }
 }
 
-test "porcelain status lines reduce to their last path" {
+test "porcelain -z entries reduce to their paths, both sides of a rename" {
     const gpa = std.testing.allocator;
-    const out = try porcelainPathsAlloc(gpa, " M src/a.zig\n?? new.txt\nR  old.sh -> holdout/verify.sh\n\n");
+    const out = try porcelainPathsAlloc(gpa, " M src/a.zig\x00?? tools/x y.sh\x00R  holdout/é.sh\x00old.sh\x00");
     defer gpa.free(out);
-    try std.testing.expectEqualStrings("src/a.zig\nnew.txt\nholdout/verify.sh\n", out);
+    try std.testing.expectEqualStrings("src/a.zig\ntools/x y.sh\nholdout/é.sh\nold.sh\n", out);
 }

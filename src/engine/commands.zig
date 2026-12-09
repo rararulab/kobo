@@ -367,3 +367,12 @@ test "ticket actions: priority, budget and edit validate their fields" {
     try std.testing.expectEqualStrings("new brief", t.brief);
     try std.testing.expectEqualStrings("ticket.edited", lastEventKind(&l));
 }
+
+test "create_ticket refuses bad input instead of tripping an assertion" {
+    const gpa = std.testing.allocator;
+    var l = try testLedger(gpa);
+    defer l.deinit();
+    try std.testing.expectError(error.ProjectNotFound, apply(gpa, &l, .create_ticket, "{\"project_id\":\"\",\"title\":\"x\"}"));
+    try std.testing.expectError(error.InvalidRequest, apply(gpa, &l, .create_ticket, "{\"project_id\":\"P\",\"title\":\"x\",\"blocked_by\":[\"P-T2\"]}"));
+    try std.testing.expectError(error.InvalidRequest, l.createTicket("P", "", "b", .feature, 1, null));
+}
