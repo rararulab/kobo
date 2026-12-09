@@ -36,6 +36,12 @@ follows it. Reference screenshots are in [`docs/magpie/`](docs/magpie/); the ori
 - Long lists collapse: 「显示其余 N 个 ⌄」 centered at the bottom of the card.
 - Secrets are never shown, only masked: 「● sk-d…0000」.
 
+## Activity
+
+`components/activity-log.tsx` tells what happened, newest first, on the ticket, project and 运维 pages:
+a rail of dots, one sentence per step (who did what), the ticket as a chip, the time on the right.
+A run in flight leads with a pulsing dot. `lib/activity.ts` turns ledger events into the sentences.
+
 ## Adding things
 
 - 「添加…」 opens a full panel: a searchable grid of tiles (icon, name, gray subline).

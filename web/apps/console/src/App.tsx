@@ -382,6 +382,8 @@ export function App() {
                     intakeJobs={intakeJobs}
                     requirements={data?.requirements}
                     inCluster={data?.agent_connect?.in_cluster ?? false}
+                    events={events}
+                    activeRuns={activeRuns}
                     projectCounts={projectCounts}
                     projectId={selectedTicketId}
                     client={client}
@@ -426,6 +428,7 @@ export function App() {
                           .includes(search.trim().toLowerCase()),
                     )}
                     events={events.filter((ev) => eventMatches(ev, selectedProject, search))}
+                    tickets={tickets}
                     selfUpgrade={data?.self_upgrade}
                     onSelectTicket={openTicket}
                   />

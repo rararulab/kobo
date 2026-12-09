@@ -55,7 +55,7 @@ export interface CollapsedEvent {
   count: number;
 }
 
-/** Folds runs of consecutive events with the same kind and message into one row with a count. */
+/** Folds runs of consecutive events with the same kind, entity and message into one row with a count. */
 export function collapseEvents(
   events: readonly LedgerEvent[],
   message: (ev: LedgerEvent) => string,
@@ -63,7 +63,12 @@ export function collapseEvents(
   const out: CollapsedEvent[] = [];
   for (const ev of events) {
     const prev = out[out.length - 1];
-    if (prev && prev.ev.kind === ev.kind && message(prev.ev) === message(ev)) {
+    if (
+      prev &&
+      prev.ev.kind === ev.kind &&
+      prev.ev.entity_id === ev.entity_id &&
+      message(prev.ev) === message(ev)
+    ) {
       prev.count += 1;
     } else {
       out.push({ ev, count: 1 });
@@ -75,6 +80,24 @@ export function collapseEvents(
 const EVENT_KIND_LABEL: Record<string, string> = {
   "ticket.created": "新建工单",
   "ticket.auto_cancelled": "自动取消",
+  "ticket.cancelled": "取消了工单",
+  "ticket.held": "暂停了工单",
+  "ticket.resumed": "恢复了工单",
+  "ticket.retried": "重试了工单",
+  "ticket.edited": "修改了工单",
+  "ticket.priority_changed": "调整了优先级",
+  "ticket.budget_changed": "调整了预算",
+  "agent.enabled": "启用了智能体",
+  "agent.disabled": "停用了智能体",
+  "agent.credential_set": "保存了密钥",
+  "agent.credential_cleared": "清除了密钥",
+  "planner.invalid_json": "规划结果无效",
+  "promotion.failed": "上线实盘失败",
+  "promotion.pr_opened": "已开上线 PR",
+  "sandbox.rebase_conflict": "合并最新代码有冲突",
+  "sandbox.git_config_refused": "拒绝了不安全的 git 配置",
+  "budget.daily_cap_reached": "到达每日上限",
+  "blueprint.release_unconfigured": "还没配置发布",
   "store.merge_conflict": "存储合并冲突",
   "research.recorded": "调研记录",
   "release.recorded": "发布记录",

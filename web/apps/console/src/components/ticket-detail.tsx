@@ -1,3 +1,4 @@
+import { ActivityLog } from "@/components/activity-log";
 import { DeliveryCard } from "@/components/delivery-card";
 import { GateCard } from "@/components/gate-card";
 import { LiveRunCard } from "@/components/live-run-panel";
@@ -13,13 +14,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Section } from "@/components/ui/section";
 import {
   CLOSED_STAGES,
   TERMINAL_STAGES,
   actionErrorText,
-  collapseEvents,
-  eventKindLabel,
-  formatEventTime,
   parseDollarsToCents,
 } from "@/lib/console";
 import { cn } from "@/lib/utils";
@@ -34,7 +33,6 @@ import {
   type UsageRecord,
   formatDuration,
   formatUsd,
-  getEventMessage,
   isShaPinned,
   matchesTicketId,
   selectTicketActiveRuns,
@@ -436,36 +434,9 @@ export function TicketDetail({
             </section>
 
             {ticketEvents.length > 0 ? (
-              <section aria-label="动态">
-                <h2 className="mb-2.5 text-label font-medium text-muted-foreground">
-                  动态（{ticketEvents.length}）
-                </h2>
-                <div className="divide-y divide-surface-border/60 rounded-xl border border-surface-border bg-surface/50">
-                  {collapseEvents(ticketEvents, getEventMessage)
-                    .slice(0, 20)
-                    .map(({ ev, count }, idx) => (
-                      <div
-                        key={`${idx}-${ev.seq}`}
-                        className="flex items-start gap-3 px-3.5 py-2.5 text-caption"
-                      >
-                        <Badge variant="default" className="shrink-0 text-micro" title={ev.kind}>
-                          {eventKindLabel(ev.kind)}
-                        </Badge>
-                        <span className="min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]">
-                          {getEventMessage(ev) || ev.actor}
-                          {count > 1 ? (
-                            <span className="ml-1.5 tabular-nums text-muted-foreground">
-                              ×{count}
-                            </span>
-                          ) : null}
-                        </span>
-                        <span className="shrink-0 font-mono text-micro text-faint-foreground">
-                          {formatEventTime(ev.timestamp)}
-                        </span>
-                      </div>
-                    ))}
-                </div>
-              </section>
+              <Section label="动态" count={ticketEvents.length}>
+                <ActivityLog events={ticketEvents} activeRuns={ticketActiveRuns} />
+              </Section>
             ) : null}
           </div>
         </div>

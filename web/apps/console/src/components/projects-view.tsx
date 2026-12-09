@@ -1,3 +1,4 @@
+import { ActivityLog } from "@/components/activity-log";
 import { GateCard } from "@/components/gate-card";
 import { NoProjects } from "@/components/no-projects";
 import { Dot, ProjectInitial, STATUS_DOT } from "@/components/overview-view";
@@ -22,14 +23,17 @@ import {
 } from "@/lib/overview";
 import { cn } from "@/lib/utils";
 import {
+  type ActiveRunRecord,
   type HumanGate,
   type IntakeJob,
   type KoboClient,
+  type LedgerEvent,
   type Project,
   type ReleaseReceipt,
   type RequirementCounts,
   type Ticket,
   formatUsd,
+  matchesTicketId,
 } from "@kobo/sdk";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
@@ -46,6 +50,9 @@ interface ProjectsViewProps {
   projects: Project[];
   tickets: Ticket[];
   gates: HumanGate[];
+  /** The newest ledger events of all projects, oldest first. */
+  events: LedgerEvent[];
+  activeRuns: ActiveRunRecord[];
   releases: ReleaseReceipt[];
   /** The newest planner requests of all projects; the detail page fetches its project's rest. */
   intakeJobs: IntakeJob[];
@@ -203,6 +210,8 @@ function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
   const reqs = projectRequirements(jobs, own, proj.id);
   const partial = settled && reqs.length < counts.total;
   const others = unlinkedTickets(own, reqs);
+  const recent = p.events.filter((ev) => ev.project_id === proj.id).reverse();
+  const running = p.activeRuns.filter((r) => own.some((t) => matchesTicketId(r.run_id, t.id)));
   const paper = latestRelease(p.releases, proj.id, true);
   const promoteGates = p.gates.filter(
     (g) => g.project_id === proj.id && g.category === "promote_live" && g.status === "pending",
@@ -233,6 +242,18 @@ function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
           <StageCounts progress={progress} />
         </div>
       </div>
+
+      {recent.length + running.length > 0 ? (
+        <Section label="最近动态">
+          <ActivityLog
+            events={recent}
+            activeRuns={running}
+            tickets={own}
+            onOpenTicket={p.onOpenTicket}
+            limit={6}
+          />
+        </Section>
+      ) : null}
 
       {reqs.length > 0 ? (
         <Section
