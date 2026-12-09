@@ -38,13 +38,18 @@ the client of [yetone/magpie](https://github.com/yetone/magpie), the quality flo
 a rail of dots, one sentence per step (who did what), the ticket as a chip, the time on the right.
 A run in flight leads with a pulsing dot. `lib/activity.ts` turns ledger events into the sentences.
 
+## Runs
+
+`components/run-session.tsx` reads a run as a conversation, on 运行记录 and the ticket page: what the agent
+said, its tool calls folded into one line in between (「读文件 3 次，运行命令 2 次」), errors in red, the raw
+output folded away at the end. `lib/runs.ts` turns exit codes into words (「Claude 开发，没登录」) and merges
+the same failure into one row with a count. Never show raw JSON first.
+
 ## Adding things
 
-- 「添加…」 opens a full panel: a searchable grid of tiles (icon, name, gray subline).
-- Tiles are grouped under plain-language headers, e.g. 「订阅 · 登录即可，无需密钥」, 「API Key」, 「本机」.
-- Tiles already configured are dimmed with a ✓.
-- A dashed 「+ 自定义」 tile ends the grid.
-- Picking a tile opens a minimal form: paste a key, or 「登录」 for subscriptions.
+- A provider (Claude, Codex, Gemini) is one row and one credential. Kobo's profiles per role never show.
+- 「接入」 opens a small dialog: one input, one button. Kobo works out which kind of key was pasted and saves it for every profile of that provider.
+- Anything that needs a terminal is folded under the input.
 
 ## Live state
 
@@ -95,4 +100,4 @@ A run in flight leads with a pulsing dot. `lib/activity.ts` turns ledger events 
 - 项目 (`pages/projects/projects-page.tsx`):
   - the same row pattern;
   - the detail page shows each 需求 as a disclosure row, with its tickets grouped by stage.
-- 智能体: the Magpie Agents and Add-provider pattern.
+- 智能体: the Magpie Agents list, one row per provider.

@@ -16,6 +16,8 @@ const commands = @import("../engine/commands.zig");
 const budget_io = @import("../runtime/budget_io.zig");
 const metrics_io = @import("../runtime/ops/metrics_io.zig");
 const http_agent = @import("http/agent.zig");
+const http_auth = @import("http/auth.zig");
+const http_runs = @import("http/runs.zig");
 
 pub const RouteResponse = struct {
     status: http.Status,
@@ -46,6 +48,7 @@ const routes = [_]Route{
     .{ .method = .GET, .path = "/api/v1/telemetry", .handler = handleTelemetry },
     .{ .method = .GET, .path = "/api/v1/nodes", .handler = handleNodes },
     .{ .method = .GET, .path = "/api/v1/spend", .handler = handleSpend },
+    .{ .method = .GET, .path = "/api/v1/runs/steps", .handler = handleRunSteps },
     .{ .method = .GET, .path = "/api/v1/intake", .handler = handleIntakeList },
     .{ .method = .GET, .path = "/", .handler = handleUiIndex },
     .{ .method = .POST, .path = "/api/v1/intake", .handler = handleIntake },
@@ -142,7 +145,7 @@ fn handleConnection(sh: *Shared, stream: Io.net.Stream) !void {
 
     const path_only = if (std.mem.indexOfScalar(u8, target_copy, '?')) |q| target_copy[0..q] else target_copy;
     const is_public_health = std.mem.eql(u8, path_only, "/healthz");
-    const is_unauth = !isPublicPath(path_only) and !isAuthorized(auth_header_copy, expected_token);
+    const is_unauth = !http_auth.isPublicPath(path_only) and !http_auth.isAuthorized(auth_header_copy, expected_token);
     if (method == .GET and !is_unauth and std.mem.eql(u8, path_only, "/api/v1/stream")) {
         return http_stream.serve(s, &sh.mutex, &req, last_event_id);
     }
@@ -179,7 +182,7 @@ pub fn routeRequestWithAuth(
     expected_token: ?[]const u8,
 ) !RouteResponse {
     const path_only = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
-    if (!isPublicPath(path_only) and !isAuthorized(auth_header, expected_token)) {
+    if (!http_auth.isPublicPath(path_only) and !http_auth.isAuthorized(auth_header, expected_token)) {
         return jsonResponse(gpa, .unauthorized, "{\"error\":\"unauthorized\"}\n");
     }
     for (routes) |r| {
@@ -195,20 +198,6 @@ pub fn routeRequestWithAuth(
         return handleDistAsset(s, gpa, path_only);
     }
     return jsonResponse(gpa, .not_found, "{\"error\":\"not found\"}\n");
-}
-
-/// With a token set, everything else needs it: `/` and `/metrics` show projects, gates and spend.
-fn isPublicPath(path: []const u8) bool {
-    return std.mem.eql(u8, path, "/healthz") or std.mem.eql(u8, path, "/auth/me");
-}
-
-fn isAuthorized(auth_header: ?[]const u8, expected_token: ?[]const u8) bool {
-    const token = expected_token orelse return true;
-    if (token.len == 0) return true;
-    const hdr = auth_header orelse return false;
-    if (!std.mem.startsWith(u8, hdr, "Bearer ")) return false;
-    const provided = hdr["Bearer ".len..];
-    return provided.len == token.len and std.crypto.timing_safe.compare(u8, provided, token, .big) == .eq;
 }
 
 fn jsonResponse(gpa: Allocator, status: http.Status, body: []const u8) !RouteResponse {
@@ -253,6 +242,11 @@ fn handleNodes(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteRespons
 
 fn handleSpend(s: *store_mod.Store, gpa: Allocator, query: []const u8) !RouteResponse {
     return .{ .status = .ok, .content_type = "application/json", .body = try budget_io.spendJsonAlloc(gpa, s.io, &s.state, query) };
+}
+
+fn handleRunSteps(s: *store_mod.Store, gpa: Allocator, query: []const u8) !RouteResponse {
+    const body = try http_runs.stepsJsonAlloc(s, gpa, query) orelse return jsonResponse(gpa, .bad_request, "{\"error\":\"run is required\"}\n");
+    return .{ .status = .ok, .content_type = "application/json", .body = body };
 }
 
 fn handleIntake(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {

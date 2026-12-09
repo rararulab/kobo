@@ -4,6 +4,8 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const RunLog = @import("store/run_log.zig").RunLog;
+const SessionId = @import("../engine/agent/usage.zig").SessionId;
+const steps_mod = @import("../engine/agent/steps.zig");
 
 pub const RunOutcome = struct {
     exit_code: u8,
@@ -15,6 +17,8 @@ pub const RunOutcome = struct {
     run_ref: []u8,
     /// Billed cost reported by the agent CLI, when it reports one (see `engine/agent/usage.zig`).
     cost_cents: ?u64 = null,
+    /// The agent's conversation, when its CLI names it.
+    session: ?SessionId = null,
 
     pub fn deinit(self: *RunOutcome, gpa: Allocator) void {
         gpa.free(self.stdout);
@@ -175,19 +179,22 @@ fn runStreaming(
 
     const out_r = mr.reader(0);
     const err_r = mr.reader(1);
+    var agent: AgentStream = .{ .gpa = gpa, .io = io, .log = log, .run_id = run_id };
+    defer agent.deinit();
     var last_flush_ns = Io.Timestamp.now(io, .awake).nanoseconds;
     const flush_interval_ns: i96 = 500 * std.time.ns_per_ms;
     // Hard wall-clock bound: a hung agent must never hold loop.lock forever.
     const deadline: Io.Timeout = .{ .deadline = .fromNow(io, .{ .raw = .fromSeconds(timeout_s), .clock = .awake }) };
 
     while (mr.fill(256, deadline)) |_| {
-        if (out_r.buffered().len > limits.max_subprocess_output_bytes or err_r.buffered().len > limits.max_subprocess_output_bytes) {
+        try agent.consume(out_r);
+        if (out_r.buffered().len > agent.maxBuffered() or err_r.buffered().len > limits.max_subprocess_output_bytes) {
             return error.StreamTooLong;
         }
         const now_ns = Io.Timestamp.now(io, .awake).nanoseconds;
         if (now_ns - last_flush_ns >= flush_interval_ns) {
             last_flush_ns = now_ns;
-            log.progress(run_id, out_r.buffered(), err_r.buffered());
+            log.progress(run_id, if (agent.on) agent.latest.items else out_r.buffered(), err_r.buffered());
         }
     } else |err| switch (err) {
         error.EndOfStream => {},
@@ -195,12 +202,77 @@ fn runStreaming(
     }
     try mr.checkAnyError();
     const term = try child.wait(io);
-    const stdout_slice = try mr.toOwnedSlice(0);
+    const stdout_slice = if (agent.on) try agent.finish(out_r.buffered()) else try mr.toOwnedSlice(0);
     errdefer gpa.free(stdout_slice);
     const stderr_slice = try mr.toOwnedSlice(1);
     errdefer gpa.free(stderr_slice);
     return .{ .stdout = stdout_slice, .stderr = stderr_slice, .term = term };
 }
+
+/// A Claude `stream-json` run: each finished line is logged as readable steps and dropped, so a long
+/// run never fills the buffer. What stays as stdout is the final envelope, as with plain `json`.
+const AgentStream = struct {
+    gpa: Allocator,
+    io: Io,
+    log: *RunLog,
+    run_id: []const u8,
+    checked: bool = false,
+    on: bool = false,
+    seq: u32 = 0,
+    /// The envelope, or until it arrives whatever the CLI printed that is not JSON.
+    out: std.ArrayList(u8) = .empty,
+    /// The last thing the agent did, shown while it runs.
+    latest: std.ArrayList(u8) = .empty,
+
+    fn deinit(self: *AgentStream) void {
+        self.out.deinit(self.gpa);
+        self.latest.deinit(self.gpa);
+    }
+
+    fn maxBuffered(self: *const AgentStream) usize {
+        return if (self.on) limits.max_agent_stream_line_bytes else limits.max_subprocess_output_bytes;
+    }
+
+    fn consume(self: *AgentStream, r: *Io.Reader) !void {
+        if (!self.checked) {
+            if (r.buffered().len < steps_mod.stream_marker.len) return;
+            self.checked = true;
+            self.on = std.mem.startsWith(u8, r.buffered(), steps_mod.stream_marker);
+        }
+        if (!self.on) return;
+        while (std.mem.indexOfScalar(u8, r.buffered(), '\n')) |end| {
+            try self.line(r.buffered()[0..end]);
+            r.toss(end + 1);
+        }
+    }
+
+    fn line(self: *AgentStream, text: []const u8) !void {
+        if (text.len == 0) return;
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const parsed = try steps_mod.parseLine(arena.allocator(), text);
+        if (parsed.result) self.out.clearRetainingCapacity();
+        if (parsed.result or (parsed.plain and self.out.items.len + text.len < limits.max_subprocess_output_bytes)) {
+            try self.out.appendSlice(self.gpa, text);
+            try self.out.append(self.gpa, '\n');
+        }
+        for (parsed.steps) |step| {
+            if (self.seq == limits.max_run_steps) return;
+            self.seq += 1;
+            self.log.addStep(self.run_id, self.seq, nowUnix(self.io), try std.json.Stringify.valueAlloc(arena.allocator(), step, .{}));
+            if (step.kind == .output) continue;
+            self.latest.clearRetainingCapacity();
+            try self.latest.print(self.gpa, "{s}{s}{s}", .{ step.name, if (step.name.len > 0) ": " else "", step.text });
+        }
+    }
+
+    /// The run's stdout; `rest` is a last line without a newline.
+    fn finish(self: *AgentStream, rest: []const u8) ![]u8 {
+        limits.assert(self.on);
+        try self.line(rest);
+        return self.out.toOwnedSlice(self.gpa);
+    }
+};
 
 fn nowUnix(io: Io) i64 {
     return @intCast(@divTrunc(Io.Clock.now(.real, io).nanoseconds, std.time.ns_per_s));
@@ -276,4 +348,37 @@ test "streaming runner kills a silent hung child at the wall-clock deadline" {
     const res = runStreaming(gpa, io, &.{ "/bin/sh", "-c", "sleep 30" }, ".", store.runs, "run-timeout-1", 1);
     try std.testing.expectError(error.Timeout, res);
     try std.testing.expect(elapsedMs(io, start_ns) < 10_000);
+}
+
+test "a claude stream is logged as steps and leaves only its envelope as stdout" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const tmp_dir = ".factory/test-runner-steps";
+
+    Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp_dir) catch {};
+    var store = try @import("store.zig").Store.init(gpa, io, tmp_dir);
+    defer store.deinit();
+    // The middle line alone is larger than a plain run may print.
+    const script =
+        \\echo '{"type":"system","subtype":"init"}'
+        \\printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"'
+        \\head -c 3000000 /dev/zero | tr '\0' 'x'
+        \\echo '"}]}}'
+        \\echo '{"type":"assistant","message":{"content":[{"type":"text","text":"All done"}]}}'
+        \\echo '{"total_cost_usd":0.5,"type":"result","result":"All done"}'
+        \\printf '{"type":"system","subtype":"task_summary"}'
+    ;
+    for (0..2) |_| { // a repeated run id starts over
+        var out = try runShell(gpa, io, ".", script, store.runs, "impl-steps");
+        defer out.deinit(gpa);
+        try std.testing.expectEqualStrings("{\"total_cost_usd\":0.5,\"type\":\"result\",\"result\":\"All done\"}\n", out.stdout);
+    }
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const rows = try store.runs.steps(arena.allocator(), "impl-steps", 0, 10);
+    try std.testing.expectEqual(@as(usize, 2), rows.len);
+    try std.testing.expect(rows[0].doc.len < limits.max_run_tool_bytes + 200);
+    try std.testing.expect(std.mem.indexOf(u8, rows[1].doc, "All done") != null);
+    try std.testing.expectEqual(@as(usize, 1), (try store.runs.steps(arena.allocator(), "impl-steps", 1, 10)).len);
 }

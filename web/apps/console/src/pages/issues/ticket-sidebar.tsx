@@ -12,6 +12,7 @@ import {
   type UsageRecord,
   formatUsd,
   isShaPinned,
+  providerName,
   shortSha,
 } from "@kobo/sdk";
 import { Check, GitCommitHorizontal, Pencil } from "lucide-react";
@@ -65,12 +66,12 @@ export function TicketSidebar({
               {latestUsage ? (
                 <>
                   <AgentAvatar
-                    name={latestUsage.profile_id}
+                    name={providerName(latestUsage.agent_kind)}
                     kind={latestUsage.agent_kind}
                     size="xs"
                   />
-                  <span className="truncate font-mono text-micro text-foreground">
-                    {latestUsage.profile_id}
+                  <span className="truncate text-caption text-foreground">
+                    {providerName(latestUsage.agent_kind)}
                   </span>
                 </>
               ) : (

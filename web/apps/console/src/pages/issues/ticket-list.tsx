@@ -16,6 +16,7 @@ import {
   groupTicketsByStage,
   isShaPinned,
   matchesTicketId,
+  providerName,
   shortSha,
 } from "@kobo/sdk";
 import { Check, ChevronDown, GitCommitHorizontal } from "lucide-react";
@@ -97,12 +98,12 @@ export function TicketList({
             {latestUsage ? (
               <div className="hidden items-center gap-1.5 sm:flex">
                 <AgentAvatar
-                  name={latestUsage.profile_id}
+                  name={providerName(latestUsage.agent_kind)}
                   kind={latestUsage.agent_kind}
                   size="xs"
                 />
                 <span className="max-w-[96px] truncate text-caption text-muted-foreground">
-                  {latestUsage.profile_id}
+                  {providerName(latestUsage.agent_kind)}
                 </span>
               </div>
             ) : null}

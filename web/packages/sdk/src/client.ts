@@ -15,6 +15,7 @@ import type {
   MutationResponse,
   NodeSummary,
   ResolveGateInput,
+  RunStepRow,
   SpendReport,
   TelemetrySnapshot,
   TicketActionInput,
@@ -86,6 +87,14 @@ export class KoboClient {
 
   async fetchTicketDetail(ticketId: string): Promise<TicketDetail> {
     return this.requestJson<TicketDetail>(`/api/v1/tickets/${encodeURIComponent(ticketId)}`);
+  }
+
+  /** What an agent did during a run after step `after`, oldest first, at most 500 at a time. */
+  async fetchRunSteps(runId: string, after = 0): Promise<RunStepRow[]> {
+    const res = await this.requestJson<{ steps: RunStepRow[] }>(
+      `/api/v1/runs/steps?run=${encodeURIComponent(runId)}&after=${after}`,
+    );
+    return res.steps;
   }
 
   /** Spend over the last `days` UTC days (server default 14, max 90). */

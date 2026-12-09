@@ -2,22 +2,21 @@ import { BrandIcon } from "@/components/brand-icon";
 import { Section } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import { AgentConnectPanel } from "@/pages/agents/agent-connect-panel";
+import { ConnectDialog } from "@/pages/agents/connect-dialog";
 import {
   type AgentConnectReport,
   type AgentProfile,
+  type AgentProvider,
   type GatewaySnapshot,
   type KoboClient,
+  PROVIDER_SETUP,
   type UsageRecord,
-  agentDisplayName,
-  agentRowRank,
-  agentStatusLine,
   credentialErrorText,
   formatDuration,
-  isAgentUnsupported,
-  selectAgentConnection,
+  providerName,
+  selectAgentProviders,
 } from "@kobo/sdk";
-import { ChevronDown, Plus } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 
 interface AgentsPageProps {
@@ -46,92 +45,70 @@ const GROUP_NAME: Record<string, string> = {
 };
 
 /**
- * Agents as one list (magpie's Agents page: status in plain words, 接入/管理 and a toggle). Usable
- * ones lead; unsupported ones fold under 「显示其余 N 个」. Routing groups and recent calls sit
- * behind 「高级」.
+ * One row per provider: status in plain words, 接入/管理 and a toggle. Kobo's profiles per role stay
+ * out of sight. Routing order and recent calls sit behind 「高级」.
  */
 export function AgentsPage({ gateway, connect, usage, client, onChanged }: AgentsPageProps) {
   const now = Math.floor(Date.now() / 1000);
   const profiles = gateway?.profiles ?? [];
   const groups = gateway?.groups ?? [];
   const recentUsage = usage.slice(-30).reverse();
-  const [panel, setPanel] = useState<{ open: boolean; profileId?: string }>({ open: false });
+  const [selected, setSelected] = useState("");
   const [enabled, setEnabled] = useState<Record<string, boolean>>({});
   const [toggleError, setToggleError] = useState("");
-  const [showRest, setShowRest] = useState(false);
   const [advanced, setAdvanced] = useState(false);
 
-  async function toggle(id: string, next: boolean) {
-    setEnabled((m) => ({ ...m, [id]: next }));
+  const providers = selectAgentProviders(
+    { profiles: profiles.map((p) => ({ ...p, enabled: enabled[p.id] ?? p.enabled })) },
+    connect,
+    now,
+  );
+
+  async function toggle(provider: AgentProvider, next: boolean) {
     setToggleError("");
-    try {
-      await client.setAgentEnabled({ profile_id: id, enabled: next });
-      onChanged();
-    } catch (err) {
-      setEnabled((m) => ({ ...m, [id]: !next }));
-      setToggleError(credentialErrorText(err));
+    for (const { id } of provider.profiles) {
+      setEnabled((m) => ({ ...m, [id]: next }));
+      try {
+        await client.setAgentEnabled({ profile_id: id, enabled: next });
+      } catch (err) {
+        setEnabled((m) => ({ ...m, [id]: !next }));
+        setToggleError(credentialErrorText(err));
+      }
     }
+    onChanged();
   }
 
-  const rows = profiles
-    .map((p) => {
-      const on = enabled[p.id] ?? p.enabled;
-      const conn = selectAgentConnection(p, connect, now);
-      const line = agentStatusLine({ ...p, enabled: on }, conn, now);
-      return { p, on, conn, line, rank: agentRowRank(p, line) };
-    })
-    .sort((a, b) => a.rank - b.rank);
-  const main = rows.filter((r) => !isAgentUnsupported(r.p));
-  const rest = rows.filter((r) => isAgentUnsupported(r.p));
-  const shown = showRest ? rows : main;
-
-  function row({ p, on, conn, line }: (typeof rows)[number]) {
-    const passed = usage.filter((u) => u.profile_id === p.id && u.passed).length;
-    const connected = conn?.label === "已接入" || conn?.label === "冷却中";
-    const unsupported = isAgentUnsupported(p);
+  function row(provider: AgentProvider) {
+    const ids = new Set(provider.profiles.map((p) => p.id));
+    const passed = usage.filter((u) => ids.has(u.profile_id) && u.passed).length;
     return (
-      <div key={p.id} className="flex items-center gap-4 px-5 py-3.5">
-        <BrandIcon brand={p.kind} />
+      <div key={provider.key} className="flex items-center gap-4 px-5 py-3.5">
+        <BrandIcon brand={provider.kind} />
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate text-title-sm font-medium text-foreground">
-              {agentDisplayName(p)}
-            </span>
-            <span className="hidden shrink-0 text-caption text-faint-foreground sm:inline">
-              {p.id}
-            </span>
-          </div>
-          <div
-            className="flex items-center gap-1.5 text-body text-muted-foreground"
-            title={conn ? `${conn.reason}${conn.hint ? `\n${conn.hint}` : ""}` : undefined}
-          >
-            <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", TONE[line.tone])} />
-            <span className="truncate">{line.text}</span>
+          <div className="truncate text-title-sm font-medium text-foreground">{provider.name}</div>
+          <div className="flex items-center gap-1.5 text-body text-muted-foreground">
+            <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", TONE[provider.line.tone])} />
+            <span className="truncate">{provider.line.text}</span>
           </div>
         </div>
-        <span className="hidden w-24 shrink-0 text-right text-label tabular-nums text-muted-foreground sm:inline">
+        <span className="hidden shrink-0 text-right text-label tabular-nums text-muted-foreground sm:inline">
           {passed > 0 ? `已完成 ${passed} 次任务` : ""}
         </span>
-        {p.kind === "shell" || unsupported ? (
-          <span className="w-16 shrink-0" />
-        ) : (
+        {PROVIDER_SETUP[provider.kind] ? (
           <button
             type="button"
-            onClick={() => setPanel({ open: true, profileId: p.id })}
-            className="h-8 w-16 shrink-0 rounded-lg bg-muted text-label text-foreground transition-colors hover:bg-surface-hover"
+            aria-label={`${provider.connected ? "管理" : "接入"} ${provider.name}`}
+            onClick={() => setSelected(provider.key)}
+            className="h-8 w-16 shrink-0 rounded-lg bg-muted text-label text-foreground transition-colors hover:bg-surface-hover pointer-coarse:h-11"
           >
-            {connected ? "管理" : "接入"}
+            {provider.connected ? "管理" : "接入"}
           </button>
-        )}
-        {unsupported ? (
-          <span className="w-10 shrink-0" />
-        ) : (
-          <Switch
-            checked={on}
-            label={`${agentDisplayName(p)} ${on ? "已启用" : "已停用"}`}
-            onCheckedChange={(next) => void toggle(p.id, next)}
-          />
-        )}
+        ) : null}
+        <Switch
+          checked={provider.enabled}
+          label={`${provider.name} ${provider.enabled ? "已启用" : "已停用"}`}
+          onCheckedChange={(next) => void toggle(provider, next)}
+        />
       </div>
     );
   }
@@ -140,44 +117,22 @@ export function AgentsPage({ gateway, connect, usage, client, onChanged }: Agent
     <div className="flex flex-col gap-8">
       <div className="flex flex-col gap-2">
         <div className="divide-y divide-border overflow-hidden rounded-2xl border border-surface-border bg-surface">
-          {profiles.length === 0 ? (
+          {providers.length === 0 ? (
             <div className="px-4 py-6 text-center text-label text-muted-foreground">
               还没有智能体。
             </div>
           ) : null}
-          {shown.map(row)}
-          {rest.length > 0 && !showRest ? (
-            <button
-              type="button"
-              onClick={() => setShowRest(true)}
-              className="flex w-full cursor-pointer items-center justify-center gap-1 py-3 text-label text-muted-foreground hover:text-foreground"
-            >
-              显示其余 {rest.length} 个
-              <ChevronDown className="h-3.5 w-3.5" />
-            </button>
-          ) : null}
+          {providers.map(row)}
         </div>
-        <div className="flex items-center px-1">
-          {toggleError ? (
-            <span className="text-caption text-[var(--state-danger)]">{toggleError}</span>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => setPanel({ open: true })}
-            className="ml-auto inline-flex items-center gap-1 text-label text-muted-foreground hover:text-foreground"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            接入智能体
-          </button>
-        </div>
+        {toggleError ? (
+          <span className="px-1 text-caption text-[var(--state-danger)]">{toggleError}</span>
+        ) : null}
       </div>
-      <AgentConnectPanel
-        open={panel.open}
-        onOpenChange={(open) => setPanel((s) => ({ ...s, open }))}
+      <ConnectDialog
+        key={selected}
+        provider={providers.find((p) => p.key === selected)}
         client={client}
-        profiles={profiles}
-        connect={connect}
-        profileId={panel.profileId}
+        onClose={() => setSelected("")}
         onChanged={onChanged}
       />
 
@@ -214,7 +169,9 @@ export function AgentsPage({ gateway, connect, usage, client, onChanged }: Agent
                       {GROUP_NAME[g.name] ?? g.name}
                     </span>
                     <span className="text-label text-muted-foreground">
-                      {g.members.map((id) => memberName(profiles, id)).join(" → ")}
+                      {[...new Set(g.members.map((id) => memberName(profiles, id)))].join(
+                        "，然后 ",
+                      )}
                     </span>
                   </div>
                 ))
@@ -230,7 +187,7 @@ export function AgentsPage({ gateway, connect, usage, client, onChanged }: Agent
 
 function memberName(profiles: AgentProfile[], id: string): string {
   const p = profiles.find((x) => x.id === id);
-  return p ? agentDisplayName(p) : id;
+  return p ? providerName(p.kind) : id;
 }
 
 function RecentCalls({ usage, profiles }: { usage: UsageRecord[]; profiles: AgentProfile[] }) {
