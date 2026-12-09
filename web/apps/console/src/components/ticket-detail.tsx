@@ -606,6 +606,7 @@ function FeedbackSection({
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void send();
         }}
         rows={3}
+        maxLength={60_000}
         disabled={closed}
         placeholder={
           closed ? "工单已结束，不再接收反馈。" : "写给智能体的反馈，下一轮开发时会带上（⌘↵ 发送）"

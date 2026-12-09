@@ -215,7 +215,9 @@ export function App() {
   );
   const openIncidents = incidents.filter((i) => i.status !== "resolved").length;
 
-  if (!loading && auth && !auth.authenticated) {
+  // Visitors must not see the console's frame flash by before the sign-in page.
+  if (!auth) return <div className="min-h-dvh bg-app-shell" />;
+  if (!loading && !auth.authenticated) {
     return <LoginGate oauthConfigured={auth.oauth_configured} />;
   }
 
@@ -231,8 +233,8 @@ export function App() {
         autoRefresh={autoRefresh}
         onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
         loopTriggering={loopTriggering}
-        authUser={auth?.user}
-        authMode={auth?.mode}
+        authUser={auth.user}
+        authMode={auth.mode}
         onSelectView={setView}
         onOpenCommand={() => setCmdOpen(true)}
         onOpenComposer={openComposer}

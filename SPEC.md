@@ -47,5 +47,5 @@ queued -> researching -> implementing -> verifying -> reviewing -> holdout -> re
    - `promote_live` has no ticket (`src/engine/promotion.zig`): Kobo opens it once per release when a venture's paper deploy has run that release for `promote_after_days` (default 3) with no P0/P1 incident in the window. Approving opens a kobo-gitops PR pinning `<name>-live` to the release at 1 replica; Kobo never merges it (`promotion.pr_opened` event, queued release receipt). MCP cannot open this category.
 6. **Interfaces**:
    - **CLI** (`factory ...`) for scripting, cron/GitOps hooks, and bootstrapping.
-   - **HTTP Control Plane** (`factory serve --port 8787`) providing REST JSON APIs + a lightweight mobile-ready Human Gate inbox (`GET /`) + `/healthz` + `/metrics`.
+   - **HTTP Control Plane** (`factory serve --port 8787`) providing REST JSON APIs + a lightweight mobile-ready Human Gate inbox (`GET /`) + `/healthz` + `/metrics`. With an API token set, only `/healthz` and `/auth/me` answer without it.
    - **MCP Server** (`factory mcp`) over JSON-RPC 2.0 stdio so external agents can natively read/advance tickets, log research/knowledge, and trigger ops/gates.

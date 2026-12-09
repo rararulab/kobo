@@ -33,7 +33,6 @@ const RouteFn = *const fn (s: *store_mod.Store, gpa: Allocator, body: []const u8
 const Route = struct {
     method: http.Method,
     path: []const u8,
-    mutating: bool = false,
     handler: RouteFn,
 };
 
@@ -49,16 +48,16 @@ const routes = [_]Route{
     .{ .method = .GET, .path = "/api/v1/spend", .handler = handleSpend },
     .{ .method = .GET, .path = "/api/v1/intake", .handler = handleIntakeList },
     .{ .method = .GET, .path = "/", .handler = handleUiIndex },
-    .{ .method = .POST, .path = "/api/v1/intake", .mutating = true, .handler = handleIntake },
-    .{ .method = .POST, .path = "/api/v1/tickets", .mutating = true, .handler = handleCreateTicket },
-    .{ .method = .POST, .path = "/api/v1/ops/alerts", .mutating = true, .handler = handleOpsAlert },
-    .{ .method = .POST, .path = "/api/v1/tickets/comment", .mutating = true, .handler = handleComment },
-    .{ .method = .POST, .path = "/api/v1/tickets/actions", .mutating = true, .handler = handleTicketAction },
-    .{ .method = .POST, .path = "/api/v1/gates/resolve", .mutating = true, .handler = handleGateResolve },
-    .{ .method = .POST, .path = "/api/v1/projects/description", .mutating = true, .handler = handleDescribeProject },
-    .{ .method = .POST, .path = "/api/v1/loop/trigger", .mutating = true, .handler = handleLoopTrigger },
-    .{ .method = .POST, .path = "/api/v1/agents/credentials", .mutating = true, .handler = handleAgentCredentials },
-    .{ .method = .POST, .path = "/api/v1/agents/enabled", .mutating = true, .handler = handleAgentEnabled },
+    .{ .method = .POST, .path = "/api/v1/intake", .handler = handleIntake },
+    .{ .method = .POST, .path = "/api/v1/tickets", .handler = handleCreateTicket },
+    .{ .method = .POST, .path = "/api/v1/ops/alerts", .handler = handleOpsAlert },
+    .{ .method = .POST, .path = "/api/v1/tickets/comment", .handler = handleComment },
+    .{ .method = .POST, .path = "/api/v1/tickets/actions", .handler = handleTicketAction },
+    .{ .method = .POST, .path = "/api/v1/gates/resolve", .handler = handleGateResolve },
+    .{ .method = .POST, .path = "/api/v1/projects/description", .handler = handleDescribeProject },
+    .{ .method = .POST, .path = "/api/v1/loop/trigger", .handler = handleLoopTrigger },
+    .{ .method = .POST, .path = "/api/v1/agents/credentials", .handler = handleAgentCredentials },
+    .{ .method = .POST, .path = "/api/v1/agents/enabled", .handler = handleAgentEnabled },
 };
 
 fn handleAgentCredentials(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
@@ -146,15 +145,15 @@ fn handleConnection(sh: *Shared, stream: Io.net.Stream) !void {
 
     const path_only = if (std.mem.indexOfScalar(u8, target_copy, '?')) |q| target_copy[0..q] else target_copy;
     const is_public_health = std.mem.eql(u8, path_only, "/healthz");
-    const is_unauth_api = std.mem.startsWith(u8, path_only, "/api/") and !isAuthorized(auth_header_copy, expected_token);
-    if (method == .GET and !is_unauth_api and std.mem.eql(u8, path_only, "/api/v1/stream")) {
+    const is_unauth = !isPublicPath(path_only) and !isAuthorized(auth_header_copy, expected_token);
+    if (method == .GET and !is_unauth and std.mem.eql(u8, path_only, "/api/v1/stream")) {
         return http_stream.serve(s, &sh.mutex, &req, last_event_id);
     }
 
     var resp = blk: {
         sh.mutex.lockUncancelable(s.io);
         defer sh.mutex.unlock(s.io);
-        if (!is_public_health and !is_unauth_api) try s.reload();
+        if (!is_public_health and !is_unauth) try s.reload();
         break :blk try routeRequestWithAuth(s, s.gpa, method, target_copy, body_buf.items, auth_header_copy, expected_token);
     };
     defer resp.deinit(s.gpa);
@@ -183,14 +182,11 @@ pub fn routeRequestWithAuth(
     expected_token: ?[]const u8,
 ) !RouteResponse {
     const path_only = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
-    if (std.mem.startsWith(u8, path_only, "/api/") and !isAuthorized(auth_header, expected_token)) {
+    if (!isPublicPath(path_only) and !isAuthorized(auth_header, expected_token)) {
         return jsonResponse(gpa, .unauthorized, "{\"error\":\"unauthorized\"}\n");
     }
     for (routes) |r| {
         if (r.method != method or !std.mem.eql(u8, r.path, path_only)) continue;
-        if (r.mutating and !isAuthorized(auth_header, expected_token)) {
-            return jsonResponse(gpa, .unauthorized, "{\"error\":\"unauthorized\"}\n");
-        }
         const query = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[q + 1 ..] else "";
         return r.handler(s, gpa, if (method == .GET) query else body);
     }
@@ -202,6 +198,11 @@ pub fn routeRequestWithAuth(
         return handleDistAsset(s, gpa, path_only);
     }
     return jsonResponse(gpa, .not_found, "{\"error\":\"not found\"}\n");
+}
+
+/// With a token set, everything else needs it: `/` and `/metrics` show projects, gates and spend.
+fn isPublicPath(path: []const u8) bool {
+    return std.mem.eql(u8, path, "/healthz") or std.mem.eql(u8, path, "/auth/me");
 }
 
 fn isAuthorized(auth_header: ?[]const u8, expected_token: ?[]const u8) bool {
@@ -501,7 +502,7 @@ test "under Kubernetes an API write only records a wake request for the workers"
     try std.testing.expect(!try s.state.takeWake());
 }
 
-test "http router enforces Bearer auth on all /api/* routes while keeping healthz and auth/me public" {
+test "http router enforces Bearer auth on every route while keeping healthz and auth/me public" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     const tmp_dir = ".factory/test-http-api-auth";
@@ -523,8 +524,10 @@ test "http router enforces Bearer auth on all /api/* routes while keeping health
     defer auth_me.deinit(gpa);
     try std.testing.expectEqual(http.Status.ok, auth_me.status);
 
-    // Unauthenticated GET /api/* routes return 401 when expected_token is set.
+    // Every other GET returns 401 when expected_token is set.
     const protected_gets = [_][]const u8{
+        "/",
+        "/metrics",
         "/api/v1/telemetry",
         "/api/v1/nodes",
         "/api/v1/state",

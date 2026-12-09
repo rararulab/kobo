@@ -19,5 +19,8 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: false,
+    rollupOptions: {
+      input: ["index.html", "privacy.html", "terms.html", "404.html", "denied.html"],
+    },
   },
 });

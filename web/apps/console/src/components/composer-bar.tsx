@@ -109,6 +109,7 @@ export function Composer({
               "要 Kobo 做什么？第一行是标题。\n\n在下面补充背景、验收标准和链接（支持 Markdown）。"
             }
             rows={8}
+            maxLength={60_000} // under the API's 256 KB body limit, at 3 bytes a character
             className="w-full resize-y rounded-lg border border-input bg-background px-3 py-2.5 text-body leading-relaxed placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
           />
 
