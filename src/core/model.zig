@@ -111,7 +111,7 @@ pub const Project = struct {
     cloud_target: []const u8 = "multi-cloud-gitops",
     budget_cents: u64 = 100_000,
     spent_cents: u64 = 0,
-    /// Daily spend cap (UTC day): null = default (`engine/budget.zig`), 0 = no cap.
+    /// Daily spend cap (UTC day): null = default (`engine/billing/budget.zig`), 0 = no cap.
     daily_cap_cents: ?u64 = null,
     /// Spend on `spend_day` (days since the unix epoch, UTC).
     day_spent_cents: u64 = 0,
@@ -177,7 +177,7 @@ pub const Ticket = struct {
     /// Lifecycle label last applied to the ticket's GitHub issue (`engine/github.zig`), so a label
     /// is changed and a progress comment posted only when the stage group moves.
     issue_label: []const u8 = "",
-    /// Delivery trail (`engine/delivery.zig`): the GitHub issue, the work branch, the PR, and the
+    /// Delivery trail (`engine/github/delivery.zig`): the GitHub issue, the work branch, the PR, and the
     /// release receipt + version the ticket went live in. Empty/0 until that step happens.
     issue_url: []const u8 = "",
     branch: []const u8 = "",

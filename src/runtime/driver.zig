@@ -4,21 +4,21 @@ const Allocator = std.mem.Allocator;
 const model = @import("../core/model.zig");
 const limits = @import("../core/limits.zig");
 const blueprint = @import("../engine/blueprint.zig");
-const research_mod = @import("../engine/research.zig");
-const review_mod = @import("../engine/review.zig");
+const research_mod = @import("../engine/blueprint/research.zig");
+const review_mod = @import("../engine/blueprint/review.zig");
 const ops_mod = @import("../engine/ops.zig");
-const workspace_refresh = @import("../engine/workspace_refresh.zig");
+const workspace_refresh = @import("../engine/sandbox/workspace_refresh.zig");
 const store_mod = @import("store.zig");
 const runner = @import("runner.zig");
-const worktree_mod = @import("worktree.zig");
-const git_ws = @import("git_ws.zig");
+const worktree_mod = @import("sandbox/worktree.zig");
+const git_ws = @import("sandbox/git_ws.zig");
 const sandbox_mod = @import("sandbox.zig");
 const gateway_mod = @import("gateway.zig");
 const holdout_io = @import("holdout_io.zig");
-const RunLog = @import("run_log.zig").RunLog;
-const state_db = @import("state_db.zig");
+const RunLog = @import("store/run_log.zig").RunLog;
+const state_db = @import("store/state_db.zig");
 const lease_policy = @import("../engine/lease_policy.zig");
-const leases = @import("leases.zig");
+const leases = @import("pool/leases.zig");
 const budget_io = @import("budget_io.zig");
 
 /// Imperative Runtime Driver: executes `StepAction`s emitted by Sans-I/O `src/engine/`
@@ -326,7 +326,7 @@ fn execHoldoutStep(store: *store_mod.Store, pid: []const u8, repo_path: []const 
     const run_id = try std.fmt.allocPrint(store.gpa, "holdout-{s}-{d}", .{ tid, seq });
     defer store.gpa.free(run_id);
 
-    const HoldoutBundle = struct { repo: runner.RunOutcome, ext: ?holdout_io.ExternalHoldoutRun, rg: ?@import("../engine/acceptance.zig").DiffAuditResult };
+    const HoldoutBundle = struct { repo: runner.RunOutcome, ext: ?holdout_io.ExternalHoldoutRun, rg: ?@import("../engine/blueprint/acceptance.zig").DiffAuditResult };
     const holdouts = try store.holdoutsLoad(store.gpa, pid); // read under the ledger lock
     defer holdouts.deinit(store.gpa);
     const started = Io.Timestamp.now(store.io, .awake);
@@ -500,7 +500,7 @@ fn resolveCandidateSha(gpa: Allocator, io: Io, env: *const ExecEnv, repo_path: [
     if (hooks.candidate_sha_override) |s| return gpa.dupe(u8, s);
     const msg = try std.fmt.allocPrint(gpa, "kobo({s}): {s}", .{ tid, title });
     defer gpa.free(msg);
-    // The workspace is model-written: git there runs hardened (`engine/git_guard.zig`); a
+    // The workspace is model-written: git there runs hardened (`engine/sandbox/git_guard.zig`); a
     // refused config is `error.HostileGitConfig`, which fails the implement step.
     if (env.sandbox) |sb| if (sb.isolated_clone) return commitOrHead(gpa, io, sb.workspace_dir, msg, true);
     if (env.worktree) |w| if (w.isolated) return commitOrHead(gpa, io, w.path, msg, false);

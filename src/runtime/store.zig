@@ -3,13 +3,13 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const ledger_mod = @import("../core/ledger.zig");
-const db_mod = @import("db.zig");
+const db_mod = @import("store/db.zig");
 const row_merge = @import("../engine/row_merge.zig");
-const schema = @import("store_schema.zig");
-const queues = @import("store_queues.zig");
-const run_log = @import("run_log.zig");
-const holdouts = @import("store_holdouts.zig");
-const store_side = @import("store_side.zig");
+const schema = @import("store/schema.zig");
+const queues = @import("store/queues.zig");
+const run_log = @import("store/run_log.zig");
+const holdouts = @import("store/holdouts.zig");
+const store_side = @import("store/side.zig");
 pub const IntakeJob = queues.IntakeJob;
 const entity_tables = schema.entity_tables;
 const counter_fields = schema.counter_fields;
@@ -31,11 +31,11 @@ pub const Store = struct {
     state_dir: []u8,
     ledger: ledger_mod.Ledger,
     db: db_mod.Db,
-    /// The side connection (`store_side.zig`), and the two stores on it, safe from worker threads:
+    /// The side connection (`store/side.zig`), and the two stores on it, safe from worker threads:
     /// subprocess runs (pass `runs` to the runner) and gateway/upgrade state, usage, audits.
     side: *db_mod.SideDb,
     runs: *run_log.RunLog,
-    state: @import("state_db.zig").StateDb,
+    state: @import("store/state_db.zig").StateDb,
     /// "<table>\x00<id>" -> the row as this process last loaded or wrote it.
     saved: std.StringHashMapUnmanaged(SavedRow) = .empty,
     merge_conflicts: u32 = 0,
@@ -79,7 +79,7 @@ pub const Store = struct {
         self.syncClock();
         try self.migrateLegacyJson();
         _ = try self.importLegacyHoldouts();
-        _ = try @import("state_import.zig").importFiles(gpa, io, state_dir, &self.state);
+        _ = try @import("store/state_import.zig").importFiles(gpa, io, state_dir, &self.state);
         try self.reload();
         return self;
     }
@@ -94,7 +94,7 @@ pub const Store = struct {
         self.gpa.free(self.state_dir);
     }
 
-    // Lease and intake-job rows (SQL in `store_queues.zig`); times come from the ledger clock.
+    // Lease and intake-job rows (SQL in `store/queues.zig`); times come from the ledger clock.
     pub fn leaseAcquire(self: *Store, ticket_id: []const u8, owner: []const u8, ttl_s: i64) !bool {
         self.syncClock();
         return queues.leaseAcquire(&self.db, ticket_id, owner, self.ledger.clock_unix, ttl_s);
@@ -118,7 +118,7 @@ pub const Store = struct {
         self.syncClock();
         return queues.intakeFinish(&self.db, id, status, result, self.ledger.clock_unix);
     }
-    // Holdout scripts (SQL in `store_holdouts.zig`): never on disk outside a holdout run.
+    // Holdout scripts (SQL in `store/holdouts.zig`): never on disk outside a holdout run.
     pub fn holdoutPut(self: *Store, project_id: []const u8, name: []const u8, script: []const u8) !void {
         self.syncClock();
         return holdouts.put(&self.db, project_id, name, script, self.ledger.clock_unix);

@@ -4,9 +4,9 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const commands = @import("../engine/commands.zig");
-const requirements = @import("../engine/requirements.zig");
+const requirements = @import("../engine/intake/requirements.zig");
 const store_mod = @import("store.zig");
-const queues = @import("store_queues.zig");
+const queues = @import("store/queues.zig");
 const intake_io = @import("intake_io.zig");
 const sandbox_mod = @import("sandbox.zig");
 

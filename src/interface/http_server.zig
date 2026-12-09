@@ -5,17 +5,17 @@ const http = std.http;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
-const http_stream = @import("http_stream.zig");
+const http_stream = @import("http/stream.zig");
 const store_mod = @import("../runtime/store.zig");
-const loop_kick = @import("loop_kick.zig");
+const loop_kick = @import("http/loop_kick.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
-const telemetry = @import("../runtime/telemetry.zig");
+const telemetry = @import("../runtime/ops/telemetry.zig");
 const driver = @import("../runtime/driver.zig");
 const platform_ops = @import("../runtime/platform_ops.zig");
 const commands = @import("../engine/commands.zig");
 const budget_io = @import("../runtime/budget_io.zig");
-const metrics_io = @import("../runtime/metrics_io.zig");
-const http_agent = @import("http_agent.zig");
+const metrics_io = @import("../runtime/ops/metrics_io.zig");
+const http_agent = @import("http/agent.zig");
 
 pub const RouteResponse = struct {
     status: http.Status,

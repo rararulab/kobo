@@ -1,6 +1,6 @@
 import type { AgentProfile } from "./types";
 
-/** One profile as `kobo agent status --save` saw it (runtime/agent_connect_io.zig). */
+/** One profile as `kobo agent status --save` saw it (runtime/agent/connect_io.zig). */
 export interface AgentConnectProfile {
   id: string;
   kind: string;

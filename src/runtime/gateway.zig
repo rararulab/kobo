@@ -3,19 +3,19 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const runner = @import("runner.zig");
-const RunLog = @import("run_log.zig").RunLog;
-const agent_health = @import("../engine/agent_health.zig");
+const RunLog = @import("store/run_log.zig").RunLog;
+const agent_health = @import("../engine/agent/health.zig");
 const sandbox_mod = @import("sandbox.zig");
-const agent_cli = @import("agent_cli.zig");
-const agent_usage = @import("../engine/agent_usage.zig");
-const cost = @import("../engine/cost.zig");
-const state_db = @import("state_db.zig");
-const gateway_health = @import("gateway_health.zig");
+const agent_cli = @import("agent/cli.zig");
+const agent_usage = @import("../engine/agent/usage.zig");
+const cost = @import("../engine/billing/cost.zig");
+const state_db = @import("store/state_db.zig");
+const gateway_health = @import("gateway/health.zig");
 
 /// Unified Multi-Agent Gateway:
 /// Comptime AgentAdapter table decouples CLI protocol differences from routing/failover logic.
 /// Profiles and groups persist as the `gateway` key of the state db, agent health one row per
-/// profile (`gateway_health.zig`); every attempt appends a row to its `usage` table.
+/// profile (`gateway/health.zig`); every attempt appends a row to its `usage` table.
 pub const AgentKind = agent_cli.AgentKind;
 pub const ApprovalMode = agent_cli.ApprovalMode;
 pub const AgentProfile = agent_cli.AgentProfile;

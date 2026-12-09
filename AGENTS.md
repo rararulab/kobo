@@ -19,6 +19,7 @@ Cleanup rounds: [.agents/skills/deslopify/SKILL.md](.agents/skills/deslopify/SKI
 - Use **Zig 0.16.0** stdlib idioms (`std.Io`, `std.Io.Mutex`, `std.ArrayList` unmanaged `.empty`, `std.Io.Writer.Allocating`, `std.process.Init`).
 - Enforce hard limits from `src/core/limits.zig` and always-on assertions (`limits.assert(...)`) on preconditions, postconditions, and state transitions.
 - Respect strict acyclic Sans-I/O layer boundaries: `src/interface/` → `src/runtime/` (imperative I/O shell) → `src/engine/` (100% Sans-I/O) → `src/core/` (100% Sans-I/O). Zero `std.Io` / `std.fs` / `std.process` / `std.posix` / `std.Thread` / `std.c` anywhere in `src/core/` or `src/engine/`.
+- Scope files by directory, not by name prefix: a domain's parts go in `<layer>/<domain>/` (`engine/agent/health.zig`, never `engine/agent_health.zig`). A domain's entry point may sit beside its directory (`runtime/store.zig` + `runtime/store/`), as in Zig's std. Use the same domain name in every layer.
 - Use declarative dispatch (`std.StaticStringMap`, route tables, `ArgView`, driver/adapter tables) — never write `else if` command/route ladders.
 - Never use `usize` in serialized domain structs (`src/core/model.zig`).
 - Never introduce unannotated `while (true)` loops; use explicit upper bounds.

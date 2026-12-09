@@ -4,7 +4,7 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const self_upgrade = @import("../engine/self_upgrade.zig");
 const runner = @import("runner.zig");
-const state_db = @import("state_db.zig");
+const state_db = @import("store/state_db.zig");
 
 /// Imperative I/O Shell for A/B Binary Canary Self-Upgrade (`kobo.next -> kobo.live`,
 /// preserving `kobo.prev` and persisting fail-closed state as the state db's `self_upgrade` key).
@@ -14,7 +14,7 @@ pub const UpgradeOptions = struct {
     state: *state_db.StateDb,
     repo_path: []const u8 = ".",
     state_dir: []const u8 = ".factory",
-    log: *@import("run_log.zig").RunLog,
+    log: *@import("store/run_log.zig").RunLog,
     build_cmd: []const u8 = "zig build",
     built_binary_rel: []const u8 = "zig-out/bin/kobo",
     canary_cmd: []const u8 = "./holdout/verify.sh",

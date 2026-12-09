@@ -2,14 +2,14 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
-const cost = @import("../engine/cost.zig");
+const cost = @import("../engine/billing/cost.zig");
 const gateway_mod = @import("gateway.zig");
-const state_db = @import("state_db.zig");
-const spend = @import("../engine/spend.zig");
+const state_db = @import("store/state_db.zig");
+const spend = @import("../engine/billing/spend.zig");
 const runner = @import("runner.zig");
 const model = @import("../core/model.zig");
 const gh_engine = @import("../engine/github.zig");
-const feedback_marker = @import("../engine/feedback.zig").bot_marker;
+const feedback_marker = @import("../engine/github/feedback.zig").bot_marker;
 
 /// A shell step (verify, holdout, release, a shell override of an agent step) as a usage row:
 /// what ran, for which project, and its cost at the shell rate (always an estimate).
@@ -52,7 +52,7 @@ pub fn chargeShell(gpa: Allocator, io: Io, state: *state_db.StateDb, s: ShellSte
     return cents;
 }
 
-/// `GET /api/v1/spend?days=N`: the usage table's last N UTC days as `engine/spend.zig` totals.
+/// `GET /api/v1/spend?days=N`: the usage table's last N UTC days as `engine/billing/spend.zig` totals.
 pub fn spendJsonAlloc(gpa: Allocator, io: Io, state: *state_db.StateDb, query: []const u8) ![]u8 {
     const now: i64 = @intCast(@divTrunc(Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_s));
     var report = spend.Spend.init(gpa, now, spend.parseDays(query));

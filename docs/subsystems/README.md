@@ -4,9 +4,9 @@ Modeled on `yetone/magpie`'s living subsystem index. Before editing a subsystem,
 
 | Subsystem | Scope & Source of Truth | Reference |
 | --- | --- | --- |
-| **Blueprint & Acceptance** | `src/core/transition.zig`, `src/engine/blueprint.zig`, `src/engine/acceptance.zig`, `src/engine/audit.zig` | [blueprint-and-acceptance.md](blueprint-and-acceptance.md) |
-| **Sandbox & Parallel Scheduler** | `src/runtime/sandbox.zig`, `src/engine/scheduler.zig`, `src/runtime/worktree.zig` | [sandbox-and-scheduler.md](sandbox-and-scheduler.md) |
-| **Agent Gateway & Intake Planner** | `src/runtime/gateway.zig`, `src/engine/agent_health.zig`, `src/engine/planner.zig`, `src/engine/templates.zig` | [gateway-and-intake.md](gateway-and-intake.md) |
+| **Blueprint & Acceptance** | `src/core/transition.zig`, `src/engine/blueprint.zig`, `src/engine/blueprint/acceptance.zig`, `src/engine/ops/audit.zig` | [blueprint-and-acceptance.md](blueprint-and-acceptance.md) |
+| **Sandbox & Parallel Scheduler** | `src/runtime/sandbox.zig`, `src/engine/scheduler.zig`, `src/runtime/sandbox/worktree.zig` | [sandbox-and-scheduler.md](sandbox-and-scheduler.md) |
+| **Agent Gateway & Intake Planner** | `src/runtime/gateway.zig`, `src/engine/agent/health.zig`, `src/engine/intake/planner.zig`, `src/engine/venture/templates.zig` | [gateway-and-intake.md](gateway-and-intake.md) |
 
 ## Rules for Updating References
 

@@ -35,7 +35,7 @@ grep -q 'limits.assert' src/engine/ops.zig
 grep -q 'limits.assert' src/engine/self_upgrade.zig
 
 echo "[style] 3b. Store SQL goes through the typed db layer (tuple binds, struct rows)"
-if grep -rnE '\.(bindText|bindInt|columnText|columnInt)\(' src --include='*.zig' | grep -vE '^src/runtime/(db|pg_db)\.zig:'; then
+if grep -rnE '\.(bindText|bindInt|columnText|columnInt)\(' src --include='*.zig' | grep -vE '^src/runtime/store/(db|pg_db)\.zig:'; then
   echo "raw bind/column calls outside db.zig: use db.run / db.query(Row, ...) / Stmt.run" >&2
   exit 1
 fi

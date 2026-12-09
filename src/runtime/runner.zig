@@ -3,7 +3,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
-const RunLog = @import("run_log.zig").RunLog;
+const RunLog = @import("store/run_log.zig").RunLog;
 
 pub const RunOutcome = struct {
     exit_code: u8,
@@ -13,7 +13,7 @@ pub const RunOutcome = struct {
     stderr: []u8,
     /// "run:<run_id>": the run's row in the `runs` table.
     run_ref: []u8,
-    /// Billed cost reported by the agent CLI, when it reports one (see `engine/agent_usage.zig`).
+    /// Billed cost reported by the agent CLI, when it reports one (see `engine/agent/usage.zig`).
     cost_cents: ?u64 = null,
 
     pub fn deinit(self: *RunOutcome, gpa: Allocator) void {

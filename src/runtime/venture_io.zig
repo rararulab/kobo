@@ -2,10 +2,10 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
-const templates = @import("../engine/templates.zig");
-const venture_gitops = @import("../engine/venture_gitops.zig");
-const repo_sync = @import("../engine/repo_sync.zig");
-const promotion = @import("../engine/promotion.zig");
+const templates = @import("../engine/venture/templates.zig");
+const venture_gitops = @import("../engine/venture/gitops.zig");
+const repo_sync = @import("../engine/github/repo_sync.zig");
+const promotion = @import("../engine/venture/promotion.zig");
 const store_mod = @import("store.zig");
 const bootstrap_io = @import("bootstrap_io.zig");
 

@@ -2,8 +2,8 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
-const audit_mod = @import("../engine/audit.zig");
-const ci_watch = @import("../engine/ci_watch.zig");
+const audit_mod = @import("../engine/ops/audit.zig");
+const ci_watch = @import("../engine/github/ci_watch.zig");
 const store_mod = @import("store.zig");
 const github_io = @import("github_io.zig");
 

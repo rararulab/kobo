@@ -181,7 +181,7 @@ export function actionErrorText(err: unknown): string {
   return ACTION_ERROR[name] ? `${ACTION_ERROR[name]}（${name}）` : name;
 }
 
-/** A project's daily cap in cents, null when uncapped. Mirrors `engine/budget.zig` `dailyCap`. */
+/** A project's daily cap in cents, null when uncapped. Mirrors `engine/billing/budget.zig` `dailyCap`. */
 export function dailyCapCents(p: Pick<Project, "id" | "daily_cap_cents">): number | null {
   const cap = p.daily_cap_cents;
   if (cap === undefined || cap === null) return p.id === "META" ? null : 2000;

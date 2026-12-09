@@ -2,9 +2,9 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const gh_engine = @import("../engine/github.zig");
-const audit_mod = @import("../engine/audit.zig");
-const feedback_mod = @import("../engine/feedback.zig");
-const delivery = @import("../engine/delivery.zig");
+const audit_mod = @import("../engine/ops/audit.zig");
+const feedback_mod = @import("../engine/github/feedback.zig");
+const delivery = @import("../engine/github/delivery.zig");
 const limits = @import("../core/limits.zig");
 const store_mod = @import("store.zig");
 

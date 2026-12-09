@@ -465,7 +465,7 @@ export function selectAgentAlerts(
         : category === "missing"
           ? `在节点的 PATH 中安装 \`${p.bin || p.kind}\``
           : category === "misconfigured"
-            ? `节点上安装的 ${p.kind} CLI 不接受 Kobo 的参数：请更新 src/runtime/agent_cli.zig 或固定 CLI 版本`
+            ? `节点上安装的 ${p.kind} CLI 不接受 Kobo 的参数：请更新 src/runtime/agent/cli.zig 或固定 CLI 版本`
             : "";
     out.push({
       profile_id: p.id,

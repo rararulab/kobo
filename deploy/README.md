@@ -89,7 +89,7 @@ database). Store tests against a live Postgres: `zig build test -Dpg-test-url=po
 ### Sandbox (one pod per run)
 
 With `KOBO_SANDBOX=k8s` (set on coordinator and workers) every agent, verify and holdout step runs
-in its own short-lived pod (`engine/k8s_sandbox.zig`), attached with `kubectl run --rm -i` so
+in its own short-lived pod (`engine/sandbox/k8s.zig`), attached with `kubectl run --rm -i` so
 output and exit code flow back as before (about 2s overhead). The pod mounts only its ticket's
 workspace (a subPath of `kobo-work`) and `agent-home` as `$HOME`. It cannot see other tickets,
 the holdouts or the database, and gets no service-account token and no Kobo secrets. It runs

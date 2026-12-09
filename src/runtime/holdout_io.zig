@@ -3,20 +3,20 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
-const acceptance = @import("../engine/acceptance.zig");
+const acceptance = @import("../engine/blueprint/acceptance.zig");
 const runner = @import("runner.zig");
-const git_ws = @import("git_ws.zig");
+const git_ws = @import("sandbox/git_ws.zig");
 const sandbox_mod = @import("sandbox.zig");
-const RunLog = @import("run_log.zig").RunLog;
+const RunLog = @import("store/run_log.zig").RunLog;
 const store_mod = @import("store.zig");
-const store_holdouts = @import("store_holdouts.zig");
+const store_holdouts = @import("store/holdouts.zig");
 const HoldoutList = store_holdouts.HoldoutList;
 
 /// Imperative I/O Shell for External Isolated Holdouts, Git Tamper Diff Audit, and Red-Green Base Replay.
 /// Scripts live in the store's `holdouts` table and are model-written (the planner drafts them), so
 /// they run through the ticket's sandbox like implement does, passed inline as `sh -c`: nothing is
 /// written to disk and the worker's secrets (GH_TOKEN, database URL, API token) never reach them.
-/// All policy decisions live in pure Sans-I/O `src/engine/acceptance.zig`.
+/// All policy decisions live in pure Sans-I/O `src/engine/blueprint/acceptance.zig`.
 pub const ExternalHoldoutRun = struct {
     executed_count: u32,
     passed: bool,
