@@ -73,6 +73,16 @@ A run in flight leads with a pulsing dot. `lib/activity.ts` turns ledger events 
 - Calm and sparse. Use few words, all of them plain Chinese.
 - No internal jargon on primary surfaces: no ticket stages, "gate", PR numbers or ids. Jargon belongs only in drill-down detail (the ticket page, 运行记录).
 
+## Public pages
+
+`src/site.css` and `src/street/`: the sign-in page, 隐私政策, 服务条款, 404 and no-access pages.
+
+- A street of old Japanese workshops at night, the same in both themes. 工房 is a craftsman's workshop, so no torii, pagodas or Mt Fuji. The manner is Kawase Hasui's: indigo sky, flat dark roofs, lit windows.
+- Kobo iterates on itself, and each step of a round is a building: 发现 町家 (shop), 开发 合掌造 (farmhouse), 验证 土蔵 (storehouse), 上线 登窯 (climbing kiln).
+- Yellow is lamplight. On the sign-in page (`components/street.tsx`) the light goes down the street, everything lights up when the round is done, and the next one starts. 暂停 stops it, and it starts paused under reduced motion.
+- The story is a factory that builds itself. No order form, money or approvals here.
+- Elsewhere the same street: all lit (documents), dark (404), the shop closed (no access). `street.svg` is the unlit street, the other files are one building's lights each.
+
 ## Applied in Kobo
 
 - 总览 (`components/overview-view.tsx`):
