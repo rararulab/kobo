@@ -21,7 +21,7 @@ export function splitSummaryUrl(summary: string): [string, string] {
   return m ? [m[1] ?? summary, m[2] ?? ""] : [summary, ""];
 }
 
-interface IncidentsViewProps {
+interface OpsPageProps {
   incidents: Incident[];
   events: LedgerEvent[];
   tickets: Ticket[];
@@ -30,13 +30,7 @@ interface IncidentsViewProps {
 }
 
 /** Canary headline, open-then-resolved incidents, and the newest ledger events. */
-export function IncidentsView({
-  incidents,
-  events,
-  tickets,
-  selfUpgrade,
-  onSelectTicket,
-}: IncidentsViewProps) {
+export function OpsPage({ incidents, events, tickets, selfUpgrade, onSelectTicket }: OpsPageProps) {
   const recentEvents = events.slice(-40).reverse();
   const sorted = [...incidents].sort(
     (a, b) => Number(a.status === "resolved") - Number(b.status === "resolved"),

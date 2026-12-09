@@ -38,7 +38,7 @@ const segBtn = (active: boolean) =>
       : "text-muted-foreground hover:text-foreground",
   );
 
-export function SpendView({ client, projects }: { client: KoboClient; projects: Project[] }) {
+export function SpendPage({ client, projects }: { client: KoboClient; projects: Project[] }) {
   const [days, setDays] = useState<number>(14);
   const [report, setReport] = useState<SpendReport | null>(null);
   const [error, setError] = useState("");

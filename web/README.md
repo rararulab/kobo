@@ -39,3 +39,16 @@ wrangler kv namespace create KOBO_STATE
 wrangler secret put KOBO_INGEST_TOKEN
 wrangler deploy
 ```
+
+## Where console code lives
+
+Everything is under `apps/console/src`. A tab's name in the code is its URL: `#/inbox` is `pages/inbox.tsx`.
+
+| Folder | Holds |
+| --- | --- |
+| `App.tsx` | Loads the data and picks the page |
+| `shell/` | What surrounds every page: top bar, page head, command palette, request form, shortcuts |
+| `pages/` | One file per tab, or a folder when a tab has parts of its own (`issues/`, `projects/`, `agents/`) |
+| `components/` | Pieces used by more than one page; `components/ui/` is the basic controls |
+| `street/`, `site.css` | The night street, on the public pages and in the page heads |
+| `lib/`, `hooks/` | Logic without markup, with its tests |

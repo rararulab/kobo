@@ -1,41 +1,39 @@
-import { BoardView } from "@/components/board-view";
-import { CommandPalette } from "@/components/command-palette";
-import { Composer } from "@/components/composer-bar";
-import { GatesView } from "@/components/gates-view";
-import { GatewayView } from "@/components/gateway-view";
-import { IncidentsView } from "@/components/incidents-view";
-import { IntakeJobRow } from "@/components/intake-jobs";
-import { LoginGate } from "@/components/login-gate";
-import { OverviewView } from "@/components/overview-view";
-import { PipelineView } from "@/components/pipeline-view";
-import { ProjectsView } from "@/components/projects-view";
-import { ReceiptsView } from "@/components/receipts-view";
-import { SpendView } from "@/components/spend-view";
-import { TicketDetail } from "@/components/ticket-detail";
-import { type ConsoleView, TopNav, VIEW_TABS } from "@/components/top-nav";
-import { type IssueLayoutMode, Topbar } from "@/components/topbar";
-import { Button } from "@/components/ui/button";
-import { Section } from "@/components/ui/section";
 import { useRoute } from "@/hooks/use-route";
 import { useTelemetry } from "@/hooks/use-telemetry";
 import { useTheme } from "@/hooks/use-theme";
 import { eventMatches, gateMatches } from "@/lib/console";
 import { streetCounts } from "@/lib/overview";
 import { cn } from "@/lib/utils";
+import { AgentsPage } from "@/pages/agents/agents-page";
+import { InboxPage } from "@/pages/inbox";
+import { AgentHealthBanner } from "@/pages/issues/agent-health-banner";
+import { IssuesPage } from "@/pages/issues/issues-page";
+import { TicketPage } from "@/pages/issues/ticket-page";
+import { OpsPage } from "@/pages/ops";
+import { OverviewPage } from "@/pages/overview";
+import { ProjectsPage } from "@/pages/projects/projects-page";
+import { RunsPage } from "@/pages/runs";
+import { SignInPage } from "@/pages/sign-in";
+import { SpendPage } from "@/pages/spend";
+import { CommandPalette } from "@/shell/command-palette";
+import { Composer } from "@/shell/composer";
+import { type IssueLayoutMode, PageHead } from "@/shell/page-head";
+import { PageError, PageLoading } from "@/shell/page-states";
+import { type ConsoleView, TopNav, VIEW_TABS } from "@/shell/top-nav";
+import { useShortcuts } from "@/shell/use-shortcuts";
 import { extractRuns, filterTickets, selectAgentAlerts, selectAgentCounts } from "@kobo/sdk";
 import { Plus } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AgentHealthBanner } from "./components/agent-health-banner";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 
 const VIEW_LEADS: Record<ConsoleView, string> = {
   overview: "",
-  pipeline: "工厂正在规划、开发、验证或等你处理的所有工单。",
-  gates: "只有你能做的决定。你回复之前，工厂会一直在这里等。",
+  issues: "工厂正在规划、开发、验证或等你处理的所有工单。",
+  inbox: "只有你能做的决定。你回复之前，工厂会一直在这里等。",
   projects: "每个项目的进度、花费和最近一次发布。点开看它的需求。",
   spend: "智能体花了多少钱：按天、按项目、按智能体。",
-  gateway: "Kobo 可调用的智能体：每个现在能不能跑，各花了多少钱。",
-  incidents: "事故、金丝雀状态和事件流：工厂自己做了些什么。",
-  receipts: "每一次智能体运行和验证运行，以及输出和结果。",
+  agents: "Kobo 可调用的智能体：每个现在能不能跑，各花了多少钱。",
+  ops: "事故、金丝雀状态和事件流：工厂自己做了些什么。",
+  runs: "每一次智能体运行和验证运行，以及输出和结果。",
 };
 
 function fmtTime(ts?: number): string {
@@ -53,7 +51,7 @@ export function App() {
   const { view, ticketId: selectedTicketId, project: selectedProject } = route;
   const setView = useCallback((v: ConsoleView) => navigate({ view: v, ticketId: "" }), [navigate]);
   const openTicket = useCallback(
-    (id: string) => navigate({ view: "pipeline", ticketId: id }),
+    (id: string) => navigate({ view: "issues", ticketId: id }),
     [navigate],
   );
   const [layoutMode, setLayoutMode] = useState<IssueLayoutMode>("list");
@@ -96,58 +94,23 @@ export function App() {
     }
   }, [client, loopTriggering, notify, refresh]);
 
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setCmdOpen((v) => !v);
-        return;
-      }
-      const tag = document.activeElement?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.key === "0") {
-        setView("overview");
-      } else if (e.key === "1") {
-        setView("pipeline");
-      } else if (e.key === "2") {
-        setView("gates");
-      } else if (e.key === "3") {
-        setView("gateway");
-      } else if (e.key === "4") {
-        setView("incidents");
-      } else if (e.key === "5") {
-        setView("receipts");
-      } else if (e.key.toLowerCase() === "b" && view === "pipeline" && !selectedTicketId) {
-        setLayoutMode("board");
-      } else if (e.key.toLowerCase() === "l" && view === "pipeline" && !selectedTicketId) {
-        setLayoutMode("list");
-      } else if (e.key.toLowerCase() === "c") {
-        e.preventDefault();
-        openComposer();
-      } else if (e.key.toLowerCase() === "r") {
-        void refresh();
-      } else if (e.key.toLowerCase() === "t") {
-        toggleTheme();
-      } else if (e.key === "/") {
-        e.preventDefault();
-        searchRef.current?.focus();
-      } else if (e.key === "Escape" && !composerOpen && !cmdOpen) {
-        navigate({ ticketId: "" });
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    refresh,
-    selectedTicketId,
-    toggleTheme,
-    view,
-    setView,
-    navigate,
-    composerOpen,
-    cmdOpen,
-    openComposer,
-  ]);
+  const onIssueList = view === "issues" && !selectedTicketId;
+  useShortcuts({
+    "0": () => setView("overview"),
+    "1": () => setView("issues"),
+    "2": () => setView("inbox"),
+    "3": () => setView("agents"),
+    "4": () => setView("ops"),
+    "5": () => setView("runs"),
+    b: () => onIssueList && setLayoutMode("board"),
+    l: () => onIssueList && setLayoutMode("list"),
+    c: openComposer,
+    r: () => void refresh(),
+    t: toggleTheme,
+    "/": () => searchRef.current?.focus(),
+    escape: () => !composerOpen && !cmdOpen && navigate({ ticketId: "" }),
+    "mod+k": () => setCmdOpen((v) => !v),
+  });
 
   const tickets = data?.ledger.tickets ?? [];
   const projects = data?.ledger.projects ?? [];
@@ -158,7 +121,6 @@ export function App() {
   const activeRuns = data?.active_runs ?? [];
   const leases = data?.leases ?? [];
   const intakeJobs = data?.intake_jobs ?? [];
-  // The newest planner requests, so a request can be followed to the tickets it became.
   const visibleIntake = intakeJobs
     .filter((j) => !selectedProject || j.project_id === selectedProject)
     .slice(0, 5);
@@ -221,14 +183,122 @@ export function App() {
   // Visitors must not see the console's frame flash by before the sign-in page.
   if (!auth) return <div className="min-h-dvh bg-app-shell" />;
   if (!loading && !auth.authenticated) {
-    return <LoginGate oauthConfigured={auth.oauth_configured} />;
+    return <SignInPage oauthConfigured={auth.oauth_configured} />;
   }
+
+  const pages: Record<ConsoleView, () => ReactNode> = {
+    overview: () => (
+      <OverviewPage
+        projects={projects}
+        tickets={tickets}
+        gates={gates}
+        releases={data?.ledger.releases ?? []}
+        intakeJobs={intakeJobs}
+        requirements={data?.requirements}
+        inCluster={data?.agent_connect?.in_cluster ?? false}
+        agents={agentCounts}
+        streetCounts={street}
+        activeRuns={activeRuns}
+        events={events}
+        onOpenTicket={openTicket}
+        nowSec={data?.node.timestamp ?? Math.floor(Date.now() / 1000)}
+        onOpenProject={(id) => navigate({ view: "projects", ticketId: id })}
+        onOpenInbox={(pid) => navigate({ view: "inbox", ticketId: "", project: pid })}
+        onOpenAgents={() => setView("agents")}
+      />
+    ),
+    projects: () => (
+      <ProjectsPage
+        projects={projects}
+        tickets={tickets}
+        gates={gates}
+        releases={data?.ledger.releases ?? []}
+        intakeJobs={intakeJobs}
+        requirements={data?.requirements}
+        inCluster={data?.agent_connect?.in_cluster ?? false}
+        events={events}
+        activeRuns={activeRuns}
+        projectCounts={projectCounts}
+        projectId={selectedTicketId}
+        client={client}
+        onOpenProject={(id) => navigate({ view: "projects", ticketId: id })}
+        onOpenTicket={openTicket}
+        onResolved={onGateResolved}
+      />
+    ),
+    agents: () => (
+      <AgentsPage
+        gateway={data?.gateway}
+        connect={data?.agent_connect}
+        usage={usage}
+        client={client}
+        onChanged={() => void refresh()}
+      />
+    ),
+    inbox: () => (
+      <InboxPage
+        gates={gates.filter(
+          (g) =>
+            (!selectedProject || g.project_id === selectedProject) &&
+            gateMatches(
+              g,
+              tickets.find((t) => t.id === g.ticket_id),
+              search,
+            ),
+        )}
+        tickets={tickets}
+        projects={projects}
+        client={client}
+        onResolved={onGateResolved}
+        onOpenTicket={openTicket}
+      />
+    ),
+    spend: () => <SpendPage client={client} projects={projects} />,
+    ops: () => (
+      <OpsPage
+        incidents={incidents.filter(
+          (i) =>
+            (!selectedProject || i.project_id === selectedProject) &&
+            `${i.id} ${i.summary} ${i.linked_ticket_id}`
+              .toLowerCase()
+              .includes(search.trim().toLowerCase()),
+        )}
+        events={events.filter((ev) => eventMatches(ev, selectedProject, search))}
+        tickets={tickets}
+        selfUpgrade={data?.self_upgrade}
+        onSelectTicket={openTicket}
+      />
+    ),
+    issues: () => (
+      <IssuesPage
+        layoutMode={layoutMode}
+        tickets={visibleTickets}
+        projects={projects}
+        intakeJobs={visibleIntake}
+        usage={usage}
+        runs={runs}
+        activeRuns={activeRuns}
+        selectedTicketId={selectedTicketId}
+        onOpenTicket={openTicket}
+      />
+    ),
+    runs: () => (
+      <RunsPage
+        runs={runs}
+        search={search}
+        selectedName={selectedReceipt}
+        onSelect={setSelectedReceipt}
+        onSelectTicket={openTicket}
+        onCopied={() => notify("已复制运行输出")}
+      />
+    ),
+  };
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-app-shell text-foreground">
       <TopNav
         view={view}
-        badges={{ gates: pendingGates, incidents: openIncidents }}
+        badges={{ inbox: pendingGates, ops: openIncidents }}
         theme={theme}
         syncing={syncing}
         connected={connected}
@@ -250,7 +320,7 @@ export function App() {
         <div className="mx-auto flex min-h-full w-full max-w-[1200px] flex-col">
           {selectedTicket ? (
             <div className="m-2 flex-1 overflow-hidden rounded-2xl border border-surface-border bg-surface shadow-[var(--surface-shadow)] sm:m-4">
-              <TicketDetail
+              <TicketPage
                 ticket={selectedTicket}
                 runs={runs}
                 activeRuns={activeRuns}
@@ -275,13 +345,13 @@ export function App() {
             <>
               {/* The overview and a project's page open with their own heading. */}
               {view === "overview" || (view === "projects" && selectedTicketId) ? null : (
-                <Topbar
+                <PageHead
                   title={VIEW_TABS.find((t) => t.id === view)?.label ?? ""}
                   lead={VIEW_LEADS[view]}
                   streetCounts={street}
-                  showLayoutToggle={view === "pipeline"}
+                  showLayoutToggle={view === "issues"}
                   // Agents are shared across projects and have nothing to search.
-                  showFilters={!["overview", "gateway", "projects", "spend"].includes(view)}
+                  showFilters={!["overview", "agents", "projects", "spend"].includes(view)}
                   layoutMode={layoutMode}
                   projects={projects}
                   selectedProject={selectedProject}
@@ -303,7 +373,7 @@ export function App() {
                 </output>
               ) : null}
 
-              {view !== "pipeline" ? null : (
+              {view !== "issues" ? null : (
                 <AgentHealthBanner
                   alerts={agentAlerts}
                   enabledCount={enabledAgents}
@@ -318,147 +388,11 @@ export function App() {
                 )}
               >
                 {loading ? (
-                  <output
-                    aria-label="加载中"
-                    className="block animate-pulse divide-y divide-border rounded-2xl border border-surface-border bg-surface"
-                  >
-                    {["w-32", "w-44", "w-24"].map((w) => (
-                      <span key={w} className="flex items-center gap-3.5 px-5 py-4">
-                        <span className="h-8 w-8 rounded-lg bg-muted" />
-                        <span className="flex flex-col gap-2">
-                          <span className={`h-3.5 rounded-md bg-muted ${w}`} />
-                          <span className="h-3 w-56 rounded-md bg-muted" />
-                        </span>
-                      </span>
-                    ))}
-                  </output>
+                  <PageLoading />
                 ) : error && !data ? (
-                  <div className="px-6 py-20 text-center">
-                    <h2 className="mb-1.5 text-body font-semibold">无法连接 Kobo 遥测</h2>
-                    <p className="mx-auto mb-4 max-w-[46ch] text-caption text-muted-foreground">
-                      {error}。请确认工作节点上的 <code className="font-mono">kobo serve</code>{" "}
-                      正在运行，或检查 Cloudflare Tunnel 状态。
-                    </p>
-                    <Button onClick={() => void refresh()}>重新连接</Button>
-                  </div>
-                ) : view === "overview" ? (
-                  <OverviewView
-                    projects={projects}
-                    tickets={tickets}
-                    gates={gates}
-                    releases={data?.ledger.releases ?? []}
-                    intakeJobs={intakeJobs}
-                    requirements={data?.requirements}
-                    inCluster={data?.agent_connect?.in_cluster ?? false}
-                    agents={agentCounts}
-                    streetCounts={street}
-                    activeRuns={activeRuns}
-                    events={events}
-                    onOpenTicket={openTicket}
-                    nowSec={data?.node.timestamp ?? Math.floor(Date.now() / 1000)}
-                    onOpenProject={(id) => navigate({ view: "projects", ticketId: id })}
-                    onOpenInbox={(pid) => navigate({ view: "gates", ticketId: "", project: pid })}
-                    onOpenAgents={() => setView("gateway")}
-                  />
-                ) : view === "pipeline" ? (
-                  <>
-                    {visibleIntake.length > 0 ? (
-                      <div className="mb-6">
-                        <Section label="需求" count={visibleIntake.length}>
-                          {visibleIntake.map((j) => (
-                            <IntakeJobRow key={j.id} job={j} onOpenTicket={openTicket} />
-                          ))}
-                        </Section>
-                      </div>
-                    ) : null}
-                    {layoutMode === "board" ? (
-                      <BoardView
-                        tickets={visibleTickets}
-                        projects={projects}
-                        usage={usage}
-                        runs={runs}
-                        activeRuns={activeRuns}
-                        selectedTicketId={selectedTicketId}
-                        onSelectTicket={openTicket}
-                      />
-                    ) : (
-                      <PipelineView
-                        tickets={visibleTickets}
-                        projects={projects}
-                        usage={usage}
-                        selectedTicketId={selectedTicketId}
-                        onSelectTicket={openTicket}
-                      />
-                    )}
-                  </>
-                ) : view === "projects" ? (
-                  <ProjectsView
-                    projects={projects}
-                    tickets={tickets}
-                    gates={gates}
-                    releases={data?.ledger.releases ?? []}
-                    intakeJobs={intakeJobs}
-                    requirements={data?.requirements}
-                    inCluster={data?.agent_connect?.in_cluster ?? false}
-                    events={events}
-                    activeRuns={activeRuns}
-                    projectCounts={projectCounts}
-                    projectId={selectedTicketId}
-                    client={client}
-                    onOpenProject={(id) => navigate({ view: "projects", ticketId: id })}
-                    onOpenTicket={openTicket}
-                    onResolved={onGateResolved}
-                  />
-                ) : view === "spend" ? (
-                  <SpendView client={client} projects={projects} />
-                ) : view === "gates" ? (
-                  <GatesView
-                    gates={gates.filter(
-                      (g) =>
-                        (!selectedProject || g.project_id === selectedProject) &&
-                        gateMatches(
-                          g,
-                          tickets.find((t) => t.id === g.ticket_id),
-                          search,
-                        ),
-                    )}
-                    tickets={tickets}
-                    projects={projects}
-                    client={client}
-                    onResolved={onGateResolved}
-                    onOpenTicket={openTicket}
-                  />
-                ) : view === "gateway" ? (
-                  <GatewayView
-                    gateway={data?.gateway}
-                    connect={data?.agent_connect}
-                    usage={usage}
-                    client={client}
-                    onChanged={() => void refresh()}
-                  />
-                ) : view === "incidents" ? (
-                  <IncidentsView
-                    incidents={incidents.filter(
-                      (i) =>
-                        (!selectedProject || i.project_id === selectedProject) &&
-                        `${i.id} ${i.summary} ${i.linked_ticket_id}`
-                          .toLowerCase()
-                          .includes(search.trim().toLowerCase()),
-                    )}
-                    events={events.filter((ev) => eventMatches(ev, selectedProject, search))}
-                    tickets={tickets}
-                    selfUpgrade={data?.self_upgrade}
-                    onSelectTicket={openTicket}
-                  />
+                  <PageError error={error} onRetry={() => void refresh()} />
                 ) : (
-                  <ReceiptsView
-                    runs={runs}
-                    search={search}
-                    selectedName={selectedReceipt}
-                    onSelect={setSelectedReceipt}
-                    onSelectTicket={openTicket}
-                    onCopied={() => notify("已复制运行输出")}
-                  />
+                  pages[view]()
                 )}
               </div>
             </>

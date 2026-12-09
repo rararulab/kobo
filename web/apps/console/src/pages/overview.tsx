@@ -1,7 +1,7 @@
 import { ActivityLog } from "@/components/activity-log";
 import { NoProjects } from "@/components/no-projects";
 import { StageCounts, TicketLine } from "@/components/project-progress";
-import { NightHead } from "@/components/street";
+import { Dot, STATUS_DOT } from "@/components/project-status";
 import { Button } from "@/components/ui/button";
 import { Section } from "@/components/ui/section";
 import {
@@ -16,6 +16,7 @@ import {
   ticketProgress,
 } from "@/lib/overview";
 import { cn } from "@/lib/utils";
+import { NightHead } from "@/street/street";
 import type {
   ActiveRunRecord,
   HumanGate,
@@ -29,7 +30,7 @@ import type {
 import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 
-interface OverviewViewProps {
+interface OverviewPageProps {
   projects: Project[];
   tickets: Ticket[];
   gates: HumanGate[];
@@ -53,34 +54,9 @@ interface OverviewViewProps {
   onOpenAgents: () => void;
 }
 
-/** Color only for meaning: green moving, amber waiting, muted red stuck, gray resting. */
-export const STATUS_DOT: Record<ProjectStatus, string> = {
-  active: "var(--state-live)",
-  paused: "var(--state-warn)",
-  blocked: "var(--state-danger)",
-  idle: "var(--faint-foreground)",
-};
-
 /** What needs the founder floats up: blocked, then moving, then paused, then idle. */
 const STATUS_RANK: Record<ProjectStatus, number> = { blocked: 0, active: 1, paused: 2, idle: 3 };
 const COLLAPSE_AFTER = 8;
-
-export function Dot({ color, className }: { color: string; className?: string }) {
-  return (
-    <span
-      className={cn("inline-block h-1.5 w-1.5 shrink-0 rounded-full", className)}
-      style={{ background: color }}
-    />
-  );
-}
-
-export function ProjectInitial({ name }: { name: string }) {
-  return (
-    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[var(--seg-track)] text-label font-semibold text-foreground">
-      {name.slice(0, 1).toUpperCase()}
-    </span>
-  );
-}
 
 function Fact({
   label,
@@ -153,7 +129,7 @@ interface Row {
 }
 
 /** The landing page: every project, how far along it is, and whether it needs the founder. */
-export function OverviewView(p: OverviewViewProps) {
+export function OverviewPage(p: OverviewPageProps) {
   const [showAll, setShowAll] = useState(false);
   const pending = p.gates.filter((g) => g.status === "pending");
   const { enabled, connected, available } = p.agents;
@@ -268,7 +244,7 @@ export function OverviewView(p: OverviewViewProps) {
   );
 }
 
-function ProjectRow(p: OverviewViewProps & Row) {
+function ProjectRow(p: OverviewPageProps & Row) {
   const { proj, status } = p;
   const progress = ticketProgress(p.tickets);
   const outcome = latestOutcome(proj.id, p.tickets, p.releases);

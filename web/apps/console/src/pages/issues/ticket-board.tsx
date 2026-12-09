@@ -22,7 +22,7 @@ import {
 } from "@kobo/sdk";
 import { Check, GitCommitHorizontal, RotateCw } from "lucide-react";
 
-interface BoardViewProps {
+interface TicketBoardProps {
   tickets: Ticket[];
   projects: Project[];
   usage: UsageRecord[];
@@ -42,7 +42,7 @@ function findLatestAgent(ticketId: string, usage: UsageRecord[]): UsageRecord | 
 
 const ACTIVE_STAGES = new Set(["implementing", "verifying", "reviewing", "holdout", "releasing"]);
 
-export function BoardView({
+export function TicketBoard({
   tickets,
   projects,
   usage,
@@ -50,7 +50,7 @@ export function BoardView({
   activeRuns,
   selectedTicketId,
   onSelectTicket,
-}: BoardViewProps) {
+}: TicketBoardProps) {
   const runCountByTicket = new Map<string, number>();
   for (const r of runs) {
     if (r.ticket_id) {

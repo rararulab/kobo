@@ -8,24 +8,24 @@ import { useEffect, useRef } from "react";
 
 export type ConsoleView =
   | "overview"
-  | "pipeline"
-  | "gates"
+  | "issues"
+  | "inbox"
   | "projects"
   | "spend"
-  | "gateway"
-  | "incidents"
-  | "receipts";
+  | "agents"
+  | "ops"
+  | "runs";
 
 /** Founder views first; `secondary` ones are drill-down detail, set apart after a divider. */
 export const VIEW_TABS: { id: ConsoleView; label: string; secondary?: boolean }[] = [
   { id: "overview", label: "总览" },
   { id: "projects", label: "项目" },
-  { id: "gateway", label: "智能体" },
-  { id: "gates", label: "待办" },
+  { id: "agents", label: "智能体" },
+  { id: "inbox", label: "待办" },
   { id: "spend", label: "花费" },
-  { id: "incidents", label: "运维" },
-  { id: "pipeline", label: "工单", secondary: true },
-  { id: "receipts", label: "运行记录", secondary: true },
+  { id: "ops", label: "运维" },
+  { id: "issues", label: "工单", secondary: true },
+  { id: "runs", label: "运行记录", secondary: true },
 ];
 
 interface TopNavProps {
@@ -61,7 +61,7 @@ export function TopNav(p: TopNavProps) {
     navRef.current
       ?.querySelector('[aria-current="page"]')
       ?.scrollIntoView({ block: "nearest", inline: "center" });
-  }, [p.view, p.badges.gates, p.badges.incidents]);
+  }, [p.view, p.badges.inbox, p.badges.ops]);
   return (
     <header className="dark shrink-0 bg-app-shell text-foreground">
       <div className="mx-auto flex h-14 w-full max-w-[1200px] items-center gap-3 px-3 sm:gap-6 sm:px-6">
@@ -110,7 +110,7 @@ export function TopNav(p: TopNavProps) {
                   <span
                     className={cn(
                       "rounded-full px-1.5 text-micro font-medium tabular-nums",
-                      t.id === "incidents"
+                      t.id === "ops"
                         ? "bg-[var(--state-danger-soft)] text-[var(--state-danger)]"
                         : "bg-[var(--state-warn-soft)] text-[var(--state-warn)]",
                     )}

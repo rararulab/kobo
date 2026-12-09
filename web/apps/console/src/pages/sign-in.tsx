@@ -1,12 +1,12 @@
 import { BrandMark } from "@/components/brand-icon";
-import { Street } from "@/components/street";
+import { Street } from "@/street/street";
 import { Lock } from "lucide-react";
 
 interface LoginGateProps {
   oauthConfigured: boolean;
 }
 
-export function LoginGate({ oauthConfigured }: LoginGateProps) {
+export function SignInPage({ oauthConfigured }: LoginGateProps) {
   return (
     <div className="site site-page">
       <main className="contents">

@@ -1,14 +1,13 @@
 import { ActivityLog } from "@/components/activity-log";
 import { GateCard } from "@/components/gate-card";
 import { NoProjects } from "@/components/no-projects";
-import { Dot, ProjectInitial, STATUS_DOT } from "@/components/overview-view";
-import { ProjectDescription } from "@/components/project-description";
 import {
   ProgressBar,
   RequirementRow,
   StageCounts,
   TicketsByStage,
 } from "@/components/project-progress";
+import { Dot, ProjectInitial, STATUS_DOT } from "@/components/project-status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Section } from "@/components/ui/section";
@@ -22,6 +21,7 @@ import {
   unlinkedTickets,
 } from "@/lib/overview";
 import { cn } from "@/lib/utils";
+import { ProjectDescription } from "@/pages/projects/project-description";
 import {
   type ActiveRunRecord,
   type HumanGate,
@@ -46,7 +46,7 @@ const RELEASE_STATUS_LABEL: Record<string, string> = {
   rollback_failed: "回滚失败",
 };
 
-interface ProjectsViewProps {
+interface ProjectsPageProps {
   projects: Project[];
   tickets: Ticket[];
   gates: HumanGate[];
@@ -104,7 +104,7 @@ const capLabel = (p: Project) => {
   return cap === null ? "不限" : `${formatUsd(cap)}/天`;
 };
 
-export function ProjectsView(p: ProjectsViewProps) {
+export function ProjectsPage(p: ProjectsPageProps) {
   const project = p.projects.find((x) => x.id === p.projectId);
   if (p.projectId) {
     return project ? (
@@ -201,7 +201,7 @@ function useProjectIntake(
   return { jobs: mergeIntakeJobs(full, recent), settled };
 }
 
-function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
+function ProjectDetail(p: ProjectsPageProps & { project: Project }) {
   const proj = p.project;
   const own = p.tickets.filter((t) => t.project_id === proj.id);
   const progress = ticketProgress(own);
