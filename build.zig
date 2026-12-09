@@ -4,16 +4,18 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // Vendored SQLite amalgamation (vendor/sqlite, 3.54.1): the ledger store. Zig ships libc for
+    // SQLite amalgamation (build.zig.zon): the ledger store. Zig ships libc for
     // every target, so the static x86_64-linux cross-compile keeps working.
+    const sqlite = b.dependency("sqlite", .{});
     const sqlite_c = b.addTranslateC(.{
-        .root_source_file = b.path("vendor/sqlite/sqlite3.h"),
+        .root_source_file = sqlite.path("sqlite3.h"),
         .target = target,
         .optimize = optimize,
     });
     // Vendored pg.zig (vendor/pg.zig + buffer.zig + metrics.zig, versions in vendor/PG_VERSIONS):
-    // pure-Zig Postgres client for the multi-host store. Built without TLS (in-cluster traffic),
-    // so no system OpenSSL and the cross-compile stays static.
+    // pure-Zig Postgres client for the multi-host store. In the tree, not in build.zig.zon, because
+    // of the local patch noted there. Built without TLS (in-cluster traffic), so no system OpenSSL
+    // and the cross-compile stays static.
     const pg_opts = b.addOptions();
     pg_opts.addOption(bool, "openssl", false);
     pg_opts.addOption(bool, "column_names", false);
@@ -30,8 +32,6 @@ pub fn build(b: *std.Build) void {
         },
     });
     pg_mod.addOptions("config", pg_opts);
-    // Vendored zig-clap (vendor/zig-clap, pinned in its VERSION): CLI argument parsing.
-    const clap_mod = b.createModule(.{ .root_source_file = b.path("vendor/zig-clap/clap.zig"), .target = target, .optimize = optimize });
     // `zig build test -Dpg-test-url=postgres://...` also runs the store against a live Postgres
     // (src/runtime/store/pg_test.zig); empty skips it.
     const test_opts = b.addOptions();
@@ -50,14 +50,14 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "sqlite_c", .module = sqlite_c.createModule() },
             .{ .name = "pg", .module = pg_mod },
-            .{ .name = "clap", .module = clap_mod },
+            .{ .name = "clap", .module = b.dependency("clap", .{ .target = target, .optimize = optimize }).module("clap") },
             .{ .name = "test_config", .module = test_opts.createModule() },
             .{ .name = "build_info", .module = info_opts.createModule() },
         },
     });
-    mod.addIncludePath(b.path("vendor/sqlite"));
+    mod.addIncludePath(sqlite.path(""));
     mod.addCSourceFile(.{
-        .file = b.path("vendor/sqlite/sqlite3.c"),
+        .file = sqlite.path("sqlite3.c"),
         .flags = &.{ "-DSQLITE_THREADSAFE=1", "-DSQLITE_DQS=0", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_DEFAULT_FOREIGN_KEYS=1" },
     });
 

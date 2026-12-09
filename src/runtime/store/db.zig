@@ -235,7 +235,7 @@ pub const Stmt = union(enum) {
     }
 };
 
-/// Thin SQLite handle (vendored amalgamation, see build.zig).
+/// Thin SQLite handle (amalgamation, see build.zig).
 const Sqlite = struct {
     handle: *c.sqlite3,
 

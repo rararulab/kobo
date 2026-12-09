@@ -26,13 +26,15 @@ COPY vendor ./vendor
 ARG GIT_SHA=dev
 # Baseline CPU: the build runner (e.g. Graviton) has features the node (Apple M-series) lacks.
 RUN zig build -Doptimize=ReleaseSafe -Dcpu=baseline -Dgit-sha=${GIT_SHA} && install -m 0755 zig-out/bin/kobo /usr/local/bin/kobo \
-    && rm -rf /src/.zig-cache /root/.cache/zig
+    && mv /root/.cache/zig/p /opt/zig-packages && rm -rf /src/.zig-cache /src/zig-pkg /root/.cache/zig
 
 COPY deploy/entrypoint.sh /usr/local/bin/kobo-entrypoint
 # The release hook adopted ventures run (venture_io.image_release_script): their repos lack it.
 COPY --chmod=0755 tools/pr_release.sh /usr/local/share/kobo/pr_release.sh
 ENV KOBO_IMAGE_SHA=${GIT_SHA}
-RUN useradd -m -u 10001 kobo && mkdir -p /work && chown kobo /work
+# Keep Zig's package downloads, so ticket workspaces build without fetching them again.
+RUN useradd -m -u 10001 kobo && mkdir -p /work /home/kobo/.cache/zig && mv /opt/zig-packages /home/kobo/.cache/zig/p \
+    && chown -R kobo /work /home/kobo/.cache
 USER kobo
 ENV KOBO_WORK=/work HOME=/home/kobo
 ENTRYPOINT ["kobo-entrypoint"]
