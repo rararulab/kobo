@@ -144,7 +144,7 @@ export function PipelineView({
     <div className="flex flex-col gap-6">
       {attention.length > 0 ? (
         <section aria-label="需要关注的工单">
-          <div className="mb-2 flex items-center gap-2 px-1">
+          <div className="mb-2 flex items-center gap-2">
             <span className="text-label font-medium text-[var(--state-danger)]">需要关注</span>
             <span className="text-label tabular-nums text-faint-foreground">
               {attention.length}
@@ -160,7 +160,7 @@ export function PipelineView({
       ) : null}
       {groups.map((g) => (
         <section key={g.stage} aria-label={`${g.label}的工单`}>
-          <div className="mb-2 flex items-center gap-2 px-1">
+          <div className="mb-2 flex items-center gap-2">
             <span className="text-label font-medium text-muted-foreground">{g.label}</span>
             <span className="text-label tabular-nums text-faint-foreground">
               {g.tickets.length}

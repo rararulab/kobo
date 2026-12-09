@@ -1,7 +1,8 @@
 # Console design language
 
-Learned from the client of [yetone/magpie](https://github.com/yetone/magpie). Every console page
-follows it. Reference screenshots are in [`docs/magpie/`](docs/magpie/); the originals are
+Kobo is a workshop (工房), so the console reads like a well-made instrument: blue-black ink on cool
+paper, Helix Mono, one signal-yellow block for what waits on the founder. The list patterns come from
+the client of [yetone/magpie](https://github.com/yetone/magpie), the quality floor from Apple's HIG. Reference screenshots are in [`docs/magpie/`](docs/magpie/); the originals are
 `site/public/img/*-zh-light.png` in yetone/magpie.
 
 | Screenshot | Shows |
@@ -12,17 +13,11 @@ follows it. Reference screenshots are in [`docs/magpie/`](docs/magpie/); the ori
 
 ## Shell
 
-- Canvas: light neutral gray (`--app-shell`, about `#f4f4f6`). Content sits on white cards
-  (`--surface`) with about a 16px radius (`rounded-2xl`), a 1px hairline border
-  (`--surface-border`), and no heavy shadows.
-- Top bar (`components/top-nav.tsx`):
-  - logo and name on the left;
-  - a centered segmented pill tab group, with a gray track (`--seg-track`) and the active tab as a raised pill (`--seg-active`);
-  - icon buttons on the right, plus the one primary action, 新需求;
-  - no sidebar.
-- The bar and the pages share one 1120px column.
-- Tabs: 总览 · 项目 · 智能体 · 待办 · 花费 · 运维. 工单 and 运行记录 are drill-down detail. They sit after a thin divider, in smaller, fainter type.
-- Under the tabs (`components/topbar.tsx`): one plain-language sentence saying what the page is for. When a page has no filters, the sentence shares a line with the live connection status.
+- Canvas: cool gray (`--app-shell`). Content sits on white cards (`--surface`) with a hairline border and no shadow.
+- Top bar (`components/top-nav.tsx`): a full-width white bar. Logo, then plain text tabs with an ink underline under the current one, then the live status, 新需求 and the icon buttons. No sidebar.
+- The bar and the pages share one 1200px column.
+- Tabs: 总览 · 项目 · 智能体 · 待办 · 花费 · 运维. 工单 and 运行记录 are drill-down detail, after a thin divider.
+- Each page opens with a 28px title and one plain sentence (`components/topbar.tsx`). 总览 and a project's page bring their own heading.
 
 ## Lists (the core pattern)
 
@@ -53,17 +48,19 @@ A run in flight leads with a pulsing dot. `lib/activity.ts` turns ledger events 
 ## Live state
 
 - Say what the system is doing right now, in words: 「回答中…」, 「限流 · 6 秒后恢复」 (muted red).
-- The section label is a small green dot plus 「实时 · …」, e.g. 「● 实时 · 工厂正在做什么」.
-- Explain the current state in one human sentence, then give at most a short bullet trace.
-- Key numbers are big digits (about 28px, semibold) with a tiny gray label underneath, e.g. 可用智能体 · 待你处理 · 今日花费.
+- On 总览 that sentence is the page heading. Lines break between clauses, never inside a word.
+- What waits on the founder is the one solid block: `--signal`, dark text, one button. Use it nowhere else.
+- Progress is a line of cells, one per ticket (`TicketLine`): ink done, cobalt in progress, red failed, gray queued. A legend with words and counts (`StageCounts`) goes with it.
 
 ## Type and color
 
-- System font stack, with PingFang SC for Chinese. Weights 400, 500 and 600 only.
+- Helix Mono for Latin and digits, PingFang SC for Chinese. Self-hosted in `src/fonts` under the SIL OFL 1.1. Weights 400, 500 and 600 only.
+- Word spaces are tightened outside code, because a monospace space is too wide between Chinese and digits.
 - Sizes come from the scale in `index.css` (`text-micro` to `text-figure`), never `text-[11px]`. A new size must also be registered in `lib/utils.ts`, or `cn` drops it.
-- Monospace is for ids, SHAs, commands and output. Money and counts use the text face with `tabular-nums`.
+- `font-mono` marks ids, SHAs, commands and output: same face, full-width spaces.
 - Text is at least 4.5:1 on cards and on the canvas, in both themes. `--faint-foreground` is the lightest text allowed.
-- Corners: cards and dialogs `rounded-2xl`, blocks inside them `rounded-xl`, controls `rounded-lg`, status pills full.
+- Corners: cards and dialogs `rounded-2xl` (10px), blocks inside them `rounded-xl` (8px), controls `rounded-lg` (6px), status pills full.
+- On touch screens the main buttons are 44px high (`pointer-coarse:`). `prefers-contrast: more` turns gray text and borders to ink.
 - Empty values are words (无, 未设置, 未开始) or nothing, never a dash.
 - Primary text is near-black; secondary text is gray (`--muted-foreground`).
 - Use color only for meaning:
@@ -72,18 +69,16 @@ A run in flight leads with a pulsing dot. `lib/activity.ts` turns ledger events 
   - muted red (`--state-danger`): failed or stuck;
   - gray: resting.
 - Charts use `--series-1` to `--series-5`, one per project; never a status color.
-- No gradients, no colored panels, and no dense tables on primary pages.
+- No gradients, no colored panels except the decision block, and no dense tables on primary pages.
 - Calm and sparse. Use few words, all of them plain Chinese.
 - No internal jargon on primary surfaces: no ticket stages, "gate", PR numbers or ids. Jargon belongs only in drill-down detail (the ticket page, 运行记录).
 
 ## Applied in Kobo
 
 - 总览 (`components/overview-view.tsx`):
-  - a live strip at the top: a sentence plus big numbers;
-  - one card with a row per project;
-  - each row has an initial, the name, and 「● 状态 · 为什么/进度」;
-  - the row's third line gives the requirement summary and the latest outcome in words;
-  - a thin progress bar, spend against budget, and 「待你处理 N ›」 when relevant.
+  - the heading says what the factory is doing, with agents and today's spend under it;
+  - one card with a row per project: name, status, the ticket line with its legend, spend, why it is stuck, the latest outcome;
+  - beside it (above it on a phone) the decision block, and 最近动态.
   - The status logic lives in `lib/overview.ts`: 进行中 / 空闲 / 受阻 / 暂停, pure and tested.
 - 项目 (`components/projects-view.tsx`):
   - the same row pattern;

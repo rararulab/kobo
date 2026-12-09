@@ -5,48 +5,71 @@ import { cn } from "@/lib/utils";
 import { STAGE_LABELS, type Ticket, groupTicketsByStage } from "@kobo/sdk";
 import { ChevronRight } from "lucide-react";
 
-/** Done share of the non-cancelled tickets, with "3/5" beside it. */
+const CELLS = [
+  ["done", "bg-foreground"],
+  ["active", "bg-[var(--state-active)]"],
+  ["failed", "bg-[var(--state-danger)]"],
+  ["queued", "bg-[var(--queued)]"],
+] as const;
+/** Past this many, cells get too thin to count: each state becomes one segment. */
+const MAX_CELLS = 48;
+
+/** The production line: one cell per ticket, finished work first. */
+export function TicketLine({ progress, className }: { progress: Progress; className?: string }) {
+  const cells = CELLS.flatMap(([state, color]) => {
+    const n = progress[state];
+    if (n === 0) return [];
+    return progress.total > MAX_CELLS
+      ? [{ key: state, color, grow: n }]
+      : Array.from({ length: n }, (_, i) => ({ key: `${state}${i}`, color, grow: 1 }));
+  });
+  return (
+    <div aria-hidden className={cn("flex h-2 min-w-0 gap-[3px]", className)}>
+      {cells.length === 0 ? <span className="flex-1 rounded-[2px] bg-[var(--seg-track)]" /> : null}
+      {cells.map((c) => (
+        <span
+          key={c.key}
+          className={cn("min-w-[3px] basis-0 rounded-[2px]", c.color)}
+          style={{ flexGrow: c.grow }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** The line with "3/5" beside it. */
 export function ProgressBar({ progress, className }: { progress: Progress; className?: string }) {
   const { done, total, pct } = progress;
   return (
     <div className={cn("flex items-center gap-2.5", className)}>
-      <div
-        aria-hidden
-        className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--seg-track)]"
-      >
-        <div
-          className="h-full rounded-full bg-[var(--state-live)] transition-[width] duration-300"
-          style={{ width: `${pct}%` }}
-        />
-      </div>
+      <TicketLine progress={progress} className="flex-1" />
       <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
-        {total > 0 ? `${done}/${total} · ${pct}%` : "还没有工单"}
+        {total > 0 ? `${done}/${total} ${pct}%` : "还没有工单"}
       </span>
     </div>
   );
 }
 
-/** 已完成 / 进行中 / 排队 / 失败, zero counts dimmed. */
+/** 已完成 / 进行中 / 排队 / 失败, the legend of the line above it. Empty states are left out. */
 export function StageCounts({ progress }: { progress: Progress }) {
   const items: [string, number, string][] = [
-    ["已完成", progress.done, "var(--state-live)"],
+    ["已完成", progress.done, "var(--foreground)"],
     ["进行中", progress.active, "var(--state-active)"],
-    ["排队", progress.queued, "var(--faint-foreground)"],
+    ["排队", progress.queued, "var(--queued)"],
     ["失败", progress.failed, "var(--state-danger)"],
   ];
   return (
-    <div className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted-foreground">
-      {items.map(([label, n, color]) => (
-        <span
-          key={label}
-          className={cn("inline-flex items-center gap-1.5", n === 0 && "opacity-50")}
-        >
-          <span className="h-1.5 w-1.5 rounded-full" style={{ background: color }} />
-          {label}
-          <span className="tabular-nums text-foreground">{n}</span>
-        </span>
-      ))}
-    </div>
+    <span className="flex flex-wrap gap-x-4 gap-y-1 text-label text-muted-foreground">
+      {items
+        .filter(([, n]) => n > 0)
+        .map(([label, n, color]) => (
+          <span key={label} className="inline-flex items-center gap-1.5">
+            <span className="h-2 w-2 rounded-[2px]" style={{ background: color }} />
+            {label}
+            <span className="tabular-nums text-foreground">{n}</span>
+          </span>
+        ))}
+    </span>
   );
 }
 

@@ -1,7 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { type ParsedRunRecord, formatDuration } from "@kobo/sdk";
+import { type ParsedRunRecord, STAGE_LABELS, type TicketStage, formatDuration } from "@kobo/sdk";
 import { ArrowUpRight, Clock, Copy, Terminal } from "lucide-react";
 import { useState } from "react";
 
@@ -94,7 +94,7 @@ export function ReceiptsView({
                         )}
                       />
                       <span className="rounded bg-surface-raised px-1.5 py-[1px] font-mono text-micro font-medium uppercase text-foreground">
-                        {r.stage}
+                        {STAGE_LABELS[r.stage as TicketStage] ?? r.stage}
                       </span>
                       {r.ticket_id ? (
                         <span className="font-mono text-micro text-primary">{r.ticket_id}</span>

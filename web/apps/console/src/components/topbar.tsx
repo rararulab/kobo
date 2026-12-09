@@ -6,6 +6,7 @@ import type { RefObject } from "react";
 export type IssueLayoutMode = "board" | "list";
 
 interface TopbarProps {
+  title: string;
   /** One plain sentence saying what this view is for. */
   lead: string;
   showLayoutToggle: boolean;
@@ -18,13 +19,9 @@ interface TopbarProps {
   projectCounts?: Record<string, { active: number; total: number }>;
   search: string;
   searchInputRef: RefObject<HTMLInputElement | null>;
-  connected: boolean;
-  connLabel: string;
-  autoRefresh: boolean;
   onLayoutModeChange: (mode: IssueLayoutMode) => void;
   onToggleProject: (projectId: string) => void;
   onSearchChange: (value: string) => void;
-  onToggleAutoRefresh: () => void;
 }
 
 const segBtn = (active: boolean) =>
@@ -37,14 +34,18 @@ const segBtn = (active: boolean) =>
 
 /** The page header under the nav: what the view is for, then its filters. */
 export function Topbar(p: TopbarProps) {
-  // Without filters the sentence and the live status share one line, as in DESIGN.md.
-  const compact = !p.showFilters && !p.showLayoutToggle;
-  const lead = <p className="min-w-0 flex-1 text-body text-muted-foreground">{p.lead}</p>;
   return (
-    <div className="flex flex-col gap-3 px-3 pt-2 pb-5 sm:px-6">
-      {compact ? null : lead}
-      <div className="flex flex-wrap items-center gap-2">
-        {compact ? lead : null}
+    <div className="flex flex-col gap-5 px-3 pt-8 pb-6 sm:px-6">
+      <div>
+        <h1 className="text-figure font-semibold text-foreground">{p.title}</h1>
+        <p className="mt-1.5 text-body text-muted-foreground">{p.lead}</p>
+      </div>
+      <div
+        className={cn(
+          "flex flex-wrap items-center gap-2",
+          !p.showFilters && !p.showLayoutToggle && "hidden",
+        )}
+      >
         {p.showFilters && p.projects.length > 1
           ? [{ id: "", name: "全部项目" }, ...p.projects].map((proj) => (
               <button
@@ -53,7 +54,7 @@ export function Topbar(p: TopbarProps) {
                 aria-pressed={p.selectedProject === proj.id}
                 onClick={() => p.onToggleProject(proj.id)}
                 className={cn(
-                  "flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-label transition-colors duration-150",
+                  "flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-label transition-colors duration-150",
                   p.selectedProject === proj.id
                     ? "border-[var(--brand)] bg-[var(--state-active-soft)] text-foreground"
                     : "border-surface-border bg-surface text-muted-foreground hover:text-foreground",
@@ -84,7 +85,7 @@ export function Topbar(p: TopbarProps) {
             onChange={(e) => p.onSearchChange(e.target.value)}
             placeholder="筛选  /"
             aria-label="筛选工单和运行记录"
-            className="h-7 w-40 rounded-lg border border-surface-border bg-surface pl-8 pr-2.5 text-label text-foreground placeholder:text-faint-foreground focus:w-56 focus:outline-none focus:ring-2 focus:ring-ring/40 transition-[width] duration-150"
+            className="h-8 w-40 rounded-lg border border-surface-border bg-surface pl-8 pr-2.5 text-label text-foreground placeholder:text-faint-foreground focus:w-56 focus:outline-none focus:ring-2 focus:ring-ring/40 transition-[width] duration-150"
           />
         </div>
 
@@ -116,28 +117,6 @@ export function Topbar(p: TopbarProps) {
             </button>
           </div>
         ) : null}
-
-        <button
-          type="button"
-          onClick={p.onToggleAutoRefresh}
-          title={p.autoRefresh ? "实时更新已开启，点击暂停" : "已暂停，点击恢复"}
-          className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-caption text-muted-foreground hover:text-foreground"
-        >
-          <span
-            className={cn(
-              "h-1.5 w-1.5 rounded-full",
-              !p.connected
-                ? "bg-[var(--state-danger)]"
-                : p.autoRefresh
-                  ? "bg-[var(--state-live)]"
-                  : "bg-faint-foreground",
-            )}
-          />
-          {!p.connected ? "已断开" : p.autoRefresh ? "在线" : "已暂停"}
-          {p.connected ? (
-            <span className="hidden tabular-nums sm:inline">· {p.connLabel}</span>
-          ) : null}
-        </button>
       </div>
     </div>
   );

@@ -117,7 +117,7 @@ export function ProjectsView(p: ProjectsViewProps) {
   }
   if (p.projects.length === 0) return <NoProjects inCluster={p.inCluster} />;
   return (
-    <Section label="项目" count={p.projects.length}>
+    <Section label="全部" count={p.projects.length}>
       {p.projects.map((proj) => {
         const counts = p.projectCounts[proj.id] ?? { active: 0, total: 0 };
         const release = latestRelease(p.releases, proj.id, false);
@@ -223,12 +223,12 @@ function ProjectDetail(p: ProjectsViewProps & { project: Project }) {
     <div className="flex flex-col gap-8">
       <div className="flex flex-col gap-1.5">
         <div>
-          <Button variant="ghost" size="sm" onClick={() => p.onOpenProject("")}>
+          <Button variant="ghost" size="sm" className="-ml-2.5" onClick={() => p.onOpenProject("")}>
             <ArrowLeft className="h-3.5 w-3.5" />
             项目
           </Button>
         </div>
-        <h1 className="flex flex-wrap items-center gap-2 text-title font-semibold">
+        <h1 className="flex flex-wrap items-center gap-2 text-figure font-semibold">
           {proj.name || proj.id}
           <span className="font-mono text-caption font-normal text-faint-foreground">
             {proj.id}
