@@ -125,12 +125,13 @@ pub fn changedPathsAlloc(gpa: Allocator, io: Io, dir: []const u8, base: Base, st
     }
     // Three dots: from the merge base, so the host's own newer commits are not the ticket's.
     const range = try std.fmt.allocPrint(arena, "{s}...HEAD", .{base.sha});
-    const diff = try run(gpa, io, arena, cwd, spec, &.{ "diff", "--no-ext-diff", "--no-textconv", "--name-only", range });
+    const diff = try run(gpa, io, arena, cwd, spec, &.{ "diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", range });
     if (!diff.ok) return error.BaseUnavailable;
 
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     try out.appendSlice(gpa, diff.stdout);
+    std.mem.replaceScalar(u8, out.items, 0, '\n');
     const status = try run(gpa, io, arena, cwd, spec, &git_guard.status_args);
     const paths = try git_guard.porcelainPathsAlloc(gpa, status.stdout);
     defer gpa.free(paths);
@@ -305,7 +306,8 @@ test "the tamper audit diffs against the host's base, whatever the workspace doe
     try shell(gpa, io, ws,
         \\echo cheat > holdout/verify.sh && git -c user.name=A -c user.email=a@a commit -qam cheat &&
         \\git update-ref refs/remotes/origin/main HEAD && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main &&
-        \\git replace HEAD~1 HEAD && echo "$(git rev-parse HEAD~1) $(git rev-parse HEAD)" > .git/info/grafts
+        \\git replace HEAD~1 HEAD && echo "$(git rev-parse HEAD~1) $(git rev-parse HEAD)" > .git/info/grafts &&
+        \\echo x > "holdout/é b.sh"
     );
     // The host moves on (a maintenance commit the workspace never saw): not the ticket's change.
     try shell(gpa, io, host, "mkdir -p tools && echo t > tools/x.sh && git add . && git -c user.name=T -c user.email=t@t commit -qm tools");
@@ -314,7 +316,8 @@ test "the tamper audit diffs against the host's base, whatever the workspace doe
     defer gpa.free(host_base.sha);
     const changed = try changedPathsAlloc(gpa, io, ws, host_base, true);
     defer gpa.free(changed);
-    try std.testing.expectEqualStrings("holdout/verify.sh\n", changed);
+    // Names git would quote (non-ASCII, spaces) come back raw, so the prefix check sees them.
+    try std.testing.expectEqualStrings("holdout/verify.sh\nholdout/é b.sh\n", changed);
 
     // A workspace rewritten off the base entirely fails closed.
     try shell(gpa, io, ws, "rm -f .git/info/grafts && git replace -d HEAD~1 && git checkout -q --orphan fresh && git -c user.name=A -c user.email=a@a commit -qm orphan");

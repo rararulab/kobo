@@ -79,7 +79,8 @@ pub fn auditWorkspaceDiff(gpa: Allocator, io: Io, workspace_dir: []const u8, bas
     const paths = git_ws.changedPathsAlloc(gpa, io, workspace_dir, b, strict) catch |err| switch (err) {
         error.HostileGitConfig => return .{ .passed = false, .summary = try gpa.dupe(u8, "Workspace git config refused (include, gitfile or unusable filter); tamper guard failed closed") },
         error.BaseUnavailable => return .{ .passed = false, .summary = try gpa.dupe(u8, "Workspace history does not reach the host's base commit; tamper guard failed closed") },
-        error.NotAGitRepo => return .{ .passed = true, .summary = try gpa.dupe(u8, "Non-git workspace; skipped diff audit") },
+        // A sandbox clone without `.git` had it removed (or never cloned): never a pass.
+        error.NotAGitRepo => return .{ .passed = !strict, .summary = try gpa.dupe(u8, if (strict) "Sandbox workspace is not a git repo; tamper guard failed closed" else "Non-git workspace; skipped diff audit") },
         else => |e| return e,
     };
     defer gpa.free(paths);
@@ -226,6 +227,11 @@ test "runtime holdout_io detects git tamper and verifies Red-Green falsification
     var tamper = try auditWorkspaceDiff(gpa, io, clone_dir, host_base, .feature, true);
     defer tamper.deinit(gpa);
     try std.testing.expect(!tamper.passed);
+    // The agent deletes `.git` to hide the cheat: still a failure, never "skipped".
+    try Io.Dir.cwd().deleteTree(io, clone_dir ++ "/.git");
+    var hidden = try auditWorkspaceDiff(gpa, io, clone_dir, host_base, .feature, true);
+    defer hidden.deinit(gpa);
+    try std.testing.expect(!hidden.passed);
 
     var store = try store_mod.Store.init(gpa, io, state_dir);
     defer store.deinit();
