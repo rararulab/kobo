@@ -1,3 +1,4 @@
+import { BrandMark } from "@/components/brand-icon";
 import { Street } from "@/components/street";
 import { Lock } from "lucide-react";
 
@@ -12,10 +13,7 @@ export function LoginGate({ oauthConfigured }: LoginGateProps) {
         <Street>
           <div className="site-wrap">
             <a className="site-brand" href="/">
-              <svg viewBox="0 0 9.5 8" aria-hidden="true">
-                <path fill="var(--paper)" d="M1 0h7.5v1.5H5.5v5h4V8H0V6.5h4v-5H1z" />
-                <path fill="var(--lamp)" d="M4.3 3.55h.9v.9h-.9z" />
-              </svg>
+              <BrandMark />
               Kobo 工房
             </a>
 

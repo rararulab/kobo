@@ -9,8 +9,8 @@ import {
   projectRequirements,
   requirementCounts,
   shortDay,
+  streetCounts,
   ticketProgress,
-  todaySpentCents,
   unlinkedTickets,
 } from "./overview";
 
@@ -283,12 +283,20 @@ describe("latest outcome and spend", () => {
       "今天 交付：导出",
     );
   });
-  test("today's spend only counts projects whose day counter is today", () => {
-    const ps = [
-      { day_spent_cents: 120, spend_day: 20_000 },
-      { day_spent_cents: 999, spend_day: 19_999 },
-      {},
-    ] as Project[];
-    expect(todaySpentCents(ps, NOW)).toBe(120);
-  });
+});
+
+test("streetCounts lights only workshops with work in progress", () => {
+  const tickets = (
+    [
+      "queued",
+      "researching",
+      "implementing",
+      "reviewing",
+      "holdout",
+      "waiting_human",
+      "live",
+    ] as const
+  ).map((stage) => ({ stage }));
+  expect(streetCounts(tickets, 1, { available: 1 })).toEqual([2, 1, 2, 0]);
+  expect(streetCounts(tickets, 1, { available: 0 })).toEqual([0, 0, 0, 0]);
 });

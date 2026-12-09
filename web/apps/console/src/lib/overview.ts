@@ -6,6 +6,7 @@ import type {
   ReleaseReceipt,
   RequirementCounts,
   Ticket,
+  TicketStage,
 } from "@kobo/sdk";
 
 /** Done vs total for a set of tickets. Live counts as done; cancelled is left out entirely. */
@@ -301,14 +302,19 @@ export function factorySentence(s: FactorySummary): string {
   return `${parts.join("，")}。`;
 }
 
-/** Spend across projects today (UTC day), from each project's running day counter. */
-export function todaySpentCents(
-  projects: readonly Pick<Project, "day_spent_cents" | "spend_day">[],
-  nowSec: number,
-): number {
-  const today = utcDay(nowSec);
-  return projects.reduce(
-    (sum, p) => sum + (p.spend_day === today ? (p.day_spent_cents ?? 0) : 0),
-    0,
-  );
+/** Tickets being worked on at each workshop of the street: 发现, 开发, 验证, 上线. Queued and parked
+ *  tickets are not work in progress, and without a usable agent nothing is. */
+export function streetCounts(
+  tickets: readonly Pick<Ticket, "stage">[],
+  planning: number,
+  agents: Pick<AgentAvailability, "available">,
+): number[] {
+  if (agents.available === 0) return [0, 0, 0, 0];
+  const at = (...stages: TicketStage[]) => tickets.filter((t) => stages.includes(t.stage)).length;
+  return [
+    at("researching") + planning,
+    at("implementing"),
+    at("verifying", "reviewing", "holdout"),
+    at("releasing"),
+  ];
 }
