@@ -68,3 +68,13 @@ export function BrandIcon({ brand, className }: { brand: string; className?: str
     </span>
   );
 }
+
+/** Kobo's own mark: 工 with a lamp in it, for dark grounds. */
+export function BrandMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 9.5 8" aria-hidden="true" className={className}>
+      <path fill="#fff" d="M1 0h7.5v1.5H5.5v5h4V8H0V6.5h4v-5H1z" />
+      <path fill="#ffc533" d="M4.3 3.55h.9v.9h-.9z" />
+    </svg>
+  );
+}

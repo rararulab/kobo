@@ -1,6 +1,7 @@
 import { ActivityLog } from "@/components/activity-log";
 import { NoProjects } from "@/components/no-projects";
 import { StageCounts, TicketLine } from "@/components/project-progress";
+import { NightHead } from "@/components/street";
 import { Button } from "@/components/ui/button";
 import { Section } from "@/components/ui/section";
 import {
@@ -13,19 +14,17 @@ import {
   latestOutcome,
   requirementCounts,
   ticketProgress,
-  todaySpentCents,
 } from "@/lib/overview";
 import { cn } from "@/lib/utils";
-import {
-  type ActiveRunRecord,
-  type HumanGate,
-  type IntakeJob,
-  type LedgerEvent,
-  type Project,
-  type ReleaseReceipt,
-  type RequirementCounts,
-  type Ticket,
-  formatUsd,
+import type {
+  ActiveRunRecord,
+  HumanGate,
+  IntakeJob,
+  LedgerEvent,
+  Project,
+  ReleaseReceipt,
+  RequirementCounts,
+  Ticket,
 } from "@kobo/sdk";
 import { ChevronDown } from "lucide-react";
 import { useState } from "react";
@@ -40,6 +39,8 @@ interface OverviewViewProps {
   requirements?: RequirementCounts[];
   inCluster: boolean;
   agents: AgentAvailability;
+  /** Tickets in progress at each workshop, see `streetCounts`. */
+  streetCounts: number[];
   /** Agent runs in flight right now. */
   activeRuns: ActiveRunRecord[];
   /** The newest ledger events, oldest first. */
@@ -50,7 +51,6 @@ interface OverviewViewProps {
   /** The inbox, filtered to one project when given. */
   onOpenInbox: (projectId: string) => void;
   onOpenAgents: () => void;
-  onOpenSpend: () => void;
 }
 
 /** Color only for meaning: green moving, amber waiting, muted red stuck, gray resting. */
@@ -186,8 +186,8 @@ export function OverviewView(p: OverviewViewProps) {
   const recent = p.events.slice().reverse();
 
   return (
-    <div className="flex flex-col gap-8 pt-8 sm:pt-12">
-      <header>
+    <div className="flex flex-col gap-8">
+      <NightHead counts={p.streetCounts} tall>
         <h1 className="text-title-lg font-semibold text-foreground sm:text-figure sm:leading-[1.45]">
           {/* Lines break between clauses, never inside a word. */}
           {factorySentence({
@@ -210,18 +210,13 @@ export function OverviewView(p: OverviewViewProps) {
             tone={agentTone}
             onClick={p.onOpenAgents}
           />
-          <Fact
-            label="今日花费"
-            value={formatUsd(todaySpentCents(p.projects, p.nowSec))}
-            onClick={p.onOpenSpend}
-          />
           {available === 0 ? (
             <Button onClick={p.onOpenAgents}>
               {connected === 0 ? "接入智能体" : "查看智能体"}
             </Button>
           ) : null}
         </div>
-      </header>
+      </NightHead>
 
       <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_344px] lg:gap-6">
         {/* On a phone the decision comes before the projects. */}
@@ -278,7 +273,6 @@ function ProjectRow(p: OverviewViewProps & Row) {
   const progress = ticketProgress(p.tickets);
   const outcome = latestOutcome(proj.id, p.tickets, p.releases);
   const reasons = status.reasons.join("，");
-  const over = proj.budget_cents > 0 && proj.spent_cents >= proj.budget_cents * 0.85;
   return (
     <button
       type="button"
@@ -300,10 +294,6 @@ function ProjectRow(p: OverviewViewProps & Row) {
       <TicketLine progress={progress} className="my-4 h-3 w-full" />
       <span className="flex w-full flex-wrap justify-between gap-x-4 text-label text-muted-foreground">
         {progress.total > 0 ? <StageCounts progress={progress} /> : <span>还没有任务</span>}
-        <span title="已花 / 预算" className={over ? "text-[var(--state-warn)]" : undefined}>
-          {formatUsd(proj.spent_cents)}
-          {proj.budget_cents > 0 ? ` / ${formatUsd(proj.budget_cents)}` : ""}
-        </span>
       </span>
       {p.reqs.total > 0 ? (
         <span className="mt-1.5 text-label text-muted-foreground">

@@ -1,16 +1,17 @@
-/* Kobo Design Tokens — blue-black ink on cool paper, one cobalt accent */
+/* Kobo Design Tokens — blue-black ink on cool paper, one cobalt accent.
+   Dark is the default: the night of the public pages (apps/console/src/site.css). */
 :root,
 .dark {
   color-scheme: dark;
-  --app-shell: #0d1020;
-  --page-canvas: #0d1020;
-  --surface: #161a2d;
+  --app-shell: #0b0f2c;
+  --page-canvas: #0b0f2c;
+  --surface: #131942;
   --surface-foreground: #e8eaf6;
-  --surface-raised: #1d2238;
-  --surface-hover: #1c2137;
-  --surface-selected: #272e50;
+  --surface-raised: #1a2357;
+  --surface-hover: #192050;
+  --surface-selected: #27327a;
   --surface-selected-foreground: #e8eaf6;
-  --surface-border: #262c45;
+  --surface-border: #263070;
   --surface-shadow: 0 0 transparent;
   --floating-shadow: 0 20px 48px rgb(0 0 0 / 0.46), 0 4px 12px rgb(0 0 0 / 0.28);
 
@@ -21,37 +22,36 @@
   --card-foreground: var(--foreground);
   --popover: var(--surface-raised);
   --popover-foreground: var(--foreground);
-  --primary: #e8eaf6;
-  --primary-foreground: #0d1020;
-  --brand: #9aaaff;
-  --brand-foreground: #0d1020;
-  --brand-solid: #3650e0;
+  --primary: #ffffff;
+  --primary-foreground: #10142b;
+  --brand: #a5b4ff;
+  --brand-foreground: #10142b;
   /* The one solid block: what waits for the founder. Dark text in both themes. */
-  --signal: #f5bb3d;
+  --signal: #ffc533;
   --signal-foreground: #10142b;
-  --secondary: #232941;
+  --secondary: #1d2661;
   --secondary-foreground: #e8eaf6;
-  --muted: #232941;
-  --muted-foreground: #a6adc8;
-  --faint-foreground: #8d95b3;
+  --muted: #1d2661;
+  --muted-foreground: #b0b8e0;
+  --faint-foreground: #98a2d3;
   --accent: var(--surface-hover);
   --accent-foreground: var(--foreground);
   --destructive: oklch(0.704 0.191 22.216);
   --destructive-foreground: oklch(0.985 0 0);
-  --border: #262c45;
-  --input: #343b5a;
-  --ring: #9aaaff;
-  --code-bg: #101426;
+  --border: #222b66;
+  --input: #3a4794;
+  --ring: #a5b4ff;
+  --code-bg: #0d1236;
 
   --board-column: color-mix(in oklab, var(--muted) 34%, transparent);
-  --board-card: #161a2d;
-  --board-card-hover: #1d2238;
-  --board-card-border: #262c45;
+  --board-card: #131942;
+  --board-card-hover: #1a2357;
+  --board-card-border: #263070;
 
   --state-live: #6fd99b;
   --state-live-soft: #17382f;
-  --state-active: #9aaaff;
-  --state-active-soft: #252d5c;
+  --state-active: #a5b4ff;
+  --state-active-soft: #27327a;
   --state-warn: #f2b544;
   --state-warn-soft: #3f3220;
   --state-danger: #f28b82;
@@ -69,9 +69,9 @@
   --scrollbar-thumb-hover: oklch(1 0 0 / 22%);
   --image-outline: rgb(255 255 255 / 0.1);
 
-  --seg-track: #232941;
-  --queued: #454e73;
-  --seg-active: #3a4264;
+  --seg-track: #1d2661;
+  --queued: #46529c;
+  --seg-active: #34408c;
   --radius: 0.375rem;
   --issue-row-height: 36px;
 }
@@ -103,14 +103,13 @@
   --primary: #10142b;
   --primary-foreground: #ffffff;
   --brand: #2340d9;
-  --brand-solid: #2340d9;
   --signal: #ffc533;
   --brand-foreground: #ffffff;
   --secondary: #eef0f5;
   --secondary-foreground: #10142b;
   --muted: #eef0f5;
   --muted-foreground: #535a75;
-  --faint-foreground: #636a85;
+  --faint-foreground: #5f6680;
   --accent: var(--surface-hover);
   --accent-foreground: var(--foreground);
   --destructive: oklch(0.577 0.245 27.325);

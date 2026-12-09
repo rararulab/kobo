@@ -20,6 +20,7 @@ import { useRoute } from "@/hooks/use-route";
 import { useTelemetry } from "@/hooks/use-telemetry";
 import { useTheme } from "@/hooks/use-theme";
 import { eventMatches, gateMatches } from "@/lib/console";
+import { streetCounts } from "@/lib/overview";
 import { cn } from "@/lib/utils";
 import { extractRuns, filterTickets, selectAgentAlerts, selectAgentCounts } from "@kobo/sdk";
 import { Plus } from "lucide-react";
@@ -173,6 +174,8 @@ export function App() {
     [data],
   );
   const enabledAgents = agentCounts.enabled;
+  const planning = intakeJobs.filter((j) => j.status === "pending" || j.status === "running");
+  const street = streetCounts(tickets, planning.length, agentCounts);
   const runs = useMemo(() => extractRuns(data), [data]);
 
   const visibleTickets = useMemo(
@@ -243,7 +246,7 @@ export function App() {
         onToggleTheme={toggleTheme}
       />
 
-      <div className="scrollbar-slim min-h-0 flex-1 overflow-y-auto">
+      <main className="night-scroll scrollbar-slim min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex min-h-full w-full max-w-[1200px] flex-col">
           {selectedTicket ? (
             <div className="m-2 flex-1 overflow-hidden rounded-2xl border border-surface-border bg-surface shadow-[var(--surface-shadow)] sm:m-4">
@@ -275,6 +278,7 @@ export function App() {
                 <Topbar
                   title={VIEW_TABS.find((t) => t.id === view)?.label ?? ""}
                   lead={VIEW_LEADS[view]}
+                  streetCounts={street}
                   showLayoutToggle={view === "pipeline"}
                   // Agents are shared across projects and have nothing to search.
                   showFilters={!["overview", "gateway", "projects", "spend"].includes(view)}
@@ -307,7 +311,7 @@ export function App() {
                 />
               )}
 
-              <main
+              <div
                 className={cn(
                   "flex-1 px-3 pb-24 sm:px-6 md:pb-10",
                   view === "projects" && selectedTicketId && "pt-8",
@@ -347,6 +351,7 @@ export function App() {
                     requirements={data?.requirements}
                     inCluster={data?.agent_connect?.in_cluster ?? false}
                     agents={agentCounts}
+                    streetCounts={street}
                     activeRuns={activeRuns}
                     events={events}
                     onOpenTicket={openTicket}
@@ -354,7 +359,6 @@ export function App() {
                     onOpenProject={(id) => navigate({ view: "projects", ticketId: id })}
                     onOpenInbox={(pid) => navigate({ view: "gates", ticketId: "", project: pid })}
                     onOpenAgents={() => setView("gateway")}
-                    onOpenSpend={() => setView("spend")}
                   />
                 ) : view === "pipeline" ? (
                   <>
@@ -456,11 +460,11 @@ export function App() {
                     onCopied={() => notify("已复制运行输出")}
                   />
                 )}
-              </main>
+              </div>
             </>
           )}
         </div>
-      </div>
+      </main>
 
       {projects.length > 0 ? (
         <Composer

@@ -1,7 +1,7 @@
 # Console design language
 
-Kobo is a workshop (工房), so the console reads like a well-made instrument: blue-black ink on cool
-paper, Helix Mono, one signal-yellow block for what waits on the founder. The list patterns come from
+Kobo is a workshop (工房), and the console is the inside of the street on the public pages: the same night,
+Helix Mono, one signal-yellow block for what waits on the founder. The list patterns come from
 the client of [yetone/magpie](https://github.com/yetone/magpie), the quality floor from Apple's HIG. Reference screenshots are in [`docs/magpie/`](docs/magpie/); the originals are
 `site/public/img/*-zh-light.png` in yetone/magpie.
 
@@ -13,11 +13,12 @@ the client of [yetone/magpie](https://github.com/yetone/magpie), the quality flo
 
 ## Shell
 
-- Canvas: cool gray (`--app-shell`). Content sits on white cards (`--surface`) with a hairline border and no shadow.
-- Top bar (`components/top-nav.tsx`): a full-width white bar. Logo, then plain text tabs with an ink underline under the current one, then the live status, 新需求 and the icon buttons. No sidebar.
+- Night is the default: blue-black canvas (`--app-shell`), indigo cards (`--surface`), hairline borders, no shadow. Light is a choice made with the toggle (`kobo-look`): cool gray canvas, white cards. The bar and the page head are night in both.
+- Top bar (`components/top-nav.tsx`): a full-width night bar. Logo, then plain text tabs with a lamp-yellow underline under the current one, then the live status, 新需求 and the icon buttons. No sidebar.
 - The bar and the pages share one 1200px column.
 - Tabs: 总览 · 项目 · 智能体 · 待办 · 花费 · 运维. 工单 and 运行记录 are drill-down detail, after a thin divider.
-- Each page opens with a 28px title and one plain sentence (`components/topbar.tsx`). 总览 and a project's page bring their own heading.
+- Each page opens with `NightHead` (`components/street.tsx`): a 28px title and one plain sentence in the night sky, beside the street. A workshop is lit only while tickets are being worked on there, with their number under it (`streetCounts`); without a usable agent the street is dark. On a phone only 总览 shows the street.
+- 总览 and a project's page bring their own heading.
 
 ## Lists (the core pattern)
 
@@ -69,7 +70,7 @@ A run in flight leads with a pulsing dot. `lib/activity.ts` turns ledger events 
   - muted red (`--state-danger`): failed or stuck;
   - gray: resting.
 - Charts use `--series-1` to `--series-5`, one per project; never a status color.
-- No gradients, no colored panels except the decision block, and no dense tables on primary pages.
+- No gradients except the sky, no colored panels except the decision block, and no dense tables on primary pages.
 - Calm and sparse. Use few words, all of them plain Chinese.
 - No internal jargon on primary surfaces: no ticket stages, "gate", PR numbers or ids. Jargon belongs only in drill-down detail (the ticket page, 运行记录).
 
@@ -86,8 +87,9 @@ A run in flight leads with a pulsing dot. `lib/activity.ts` turns ledger events 
 ## Applied in Kobo
 
 - 总览 (`components/overview-view.tsx`):
-  - the heading says what the factory is doing, with agents and today's spend under it;
-  - one card with a row per project: name, status, the ticket line with its legend, spend, why it is stuck, the latest outcome;
+  - the heading says what the factory is doing, with the usable agents under it, over the street;
+  - one card with a row per project: name, status, the ticket line with its legend, why it is stuck, the latest outcome;
+  - no money here: it is on 花费;
   - beside it (above it on a phone) the decision block, and 最近动态.
   - The status logic lives in `lib/overview.ts`: 进行中 / 空闲 / 受阻 / 暂停, pure and tested.
 - 项目 (`components/projects-view.tsx`):

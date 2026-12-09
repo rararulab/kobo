@@ -1,3 +1,4 @@
+import { NightHead } from "@/components/street";
 import { cn } from "@/lib/utils";
 import type { Project } from "@kobo/sdk";
 import { Columns3, List, Search } from "lucide-react";
@@ -9,6 +10,8 @@ interface TopbarProps {
   title: string;
   /** One plain sentence saying what this view is for. */
   lead: string;
+  /** Tickets in progress at each workshop, see `streetCounts`. */
+  streetCounts: number[];
   showLayoutToggle: boolean;
   /** Project chips and search; hidden on views that do not filter by them. */
   showFilters: boolean;
@@ -35,14 +38,14 @@ const segBtn = (active: boolean) =>
 /** The page header under the nav: what the view is for, then its filters. */
 export function Topbar(p: TopbarProps) {
   return (
-    <div className="flex flex-col gap-5 px-3 pt-8 pb-6 sm:px-6">
-      <div>
+    <div className="mb-6">
+      <NightHead counts={p.streetCounts}>
         <h1 className="text-figure font-semibold text-foreground">{p.title}</h1>
         <p className="mt-1.5 text-body text-muted-foreground">{p.lead}</p>
-      </div>
+      </NightHead>
       <div
         className={cn(
-          "flex flex-wrap items-center gap-2",
+          "flex flex-wrap items-center gap-2 px-3 pt-5 sm:px-6",
           !p.showFilters && !p.showLayoutToggle && "hidden",
         )}
       >

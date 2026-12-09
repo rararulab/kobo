@@ -1,11 +1,15 @@
 /* Public pages: sign-in, privacy, terms, 404, no access. One look in both themes: a street of old
    Japanese workshops at night, after Kawase Hasui's prints. Yellow is lamplight, nothing else.
    See "Public pages" in DESIGN.md. */
-.site {
+.site,
+.night-head {
   --paper: #ffffff;
   --ink: #10142b;
   --ground: #0b0f2c;
   --lamp: #ffc533;
+  --sky: linear-gradient(#101a63, #1f39cb 45%, #3f5ff0 90%);
+}
+.site {
   --ring: var(--paper);
   container-type: inline-size;
   overflow-x: clip;
@@ -87,7 +91,7 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  background: linear-gradient(#101a63, #1f39cb 45%, #3f5ff0 90%);
+  background: var(--sky);
 }
 .site-sky > .site-wrap {
   position: relative;
@@ -117,7 +121,7 @@
   position: relative;
   width: var(--w);
   margin-top: 2rem;
-  box-shadow: 0 1px var(--ground); /* hides the sky in a sub-pixel gap below */
+  margin-bottom: -2px; /* no sky in the sub-pixel gap below */
   transform: translateX(calc(-1 * clamp(0px, var(--at, 0.5) * var(--w) - 50cqw, var(--w) - 100cqw)));
   transition: transform 700ms cubic-bezier(0.6, 0, 0.2, 1);
 }
@@ -146,7 +150,7 @@
   color: #c3c9da;
   font-size: var(--text-body);
 }
-.street li[aria-current] {
+.street li[data-lit="true"] {
   color: var(--lamp);
   font-weight: 600;
 }
@@ -187,6 +191,83 @@
   .works b {
     display: block;
     margin-left: 0;
+  }
+}
+
+/* Console page heads: as wide as the scroll area (`.night-scroll`), the street running off its right edge. */
+.night-scroll {
+  container-type: inline-size;
+}
+.night-head {
+  width: 100cqw;
+  margin-left: calc(50% - 50cqw);
+  overflow: hidden;
+  background: linear-gradient(var(--ground), var(--ground)) bottom / 100% var(--band) no-repeat,
+    var(--sky);
+  --band: 1.75rem;
+}
+.night-head[data-tall="false"] {
+  --band: 0px;
+}
+.night-head > div {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.night-words {
+  position: relative;
+  z-index: 1;
+  padding-block: 1.75rem 1.25rem;
+  /* Soft grays and reds are too faint on the bright end of the sky. */
+  --muted-foreground: #ffffff;
+  --state-danger: #ffe1dd;
+}
+.night-head .street {
+  --w: 100cqw;
+  margin: 0 0 0 calc(50% - 50cqw);
+  transform: none;
+}
+.night-head .street ol {
+  height: 1.75rem;
+  background: none;
+}
+.night-head .street li {
+  bottom: 0.25rem;
+  font-size: var(--text-label);
+  white-space: nowrap;
+}
+.night-head[data-tall="false"] .street {
+  display: none;
+}
+@media (min-width: 900px) {
+  .night-head[data-tall="false"] {
+    --band: 1.75rem;
+  }
+  .night-head > div {
+    min-height: 11.5rem;
+  }
+  .night-head[data-tall="true"] > div {
+    min-height: 18rem;
+  }
+  .night-words {
+    max-width: 50%;
+    padding-block: 2.25rem 3rem;
+  }
+  .night-head[data-tall="false"] .street,
+  .night-head .street {
+    position: absolute;
+    right: calc(50% - 50cqw);
+    margin: 0;
+    bottom: 0;
+    display: block;
+    width: 26rem;
+  }
+  .night-head[data-tall="true"] .street {
+    width: 43rem;
+    max-width: 62%;
+  }
+  .night-head .street > img:first-child {
+    mask-image: linear-gradient(90deg, transparent, #000 4%);
   }
 }
 

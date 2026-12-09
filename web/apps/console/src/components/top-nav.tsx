@@ -1,3 +1,4 @@
+import { BrandMark } from "@/components/brand-icon";
 import { Button } from "@/components/ui/button";
 import type { ThemeMode } from "@/hooks/use-theme";
 import { cn } from "@/lib/utils";
@@ -62,17 +63,16 @@ export function TopNav(p: TopNavProps) {
       ?.scrollIntoView({ block: "nearest", inline: "center" });
   }, [p.view, p.badges.gates, p.badges.incidents]);
   return (
-    <header className="shrink-0 border-b border-surface-border bg-surface">
+    <header className="dark shrink-0 bg-app-shell text-foreground">
       <div className="mx-auto flex h-14 w-full max-w-[1200px] items-center gap-3 px-3 sm:gap-6 sm:px-6">
         <button
           type="button"
           onClick={() => p.onSelectView("overview")}
+          aria-label="Kobo 工房，回到总览"
           className="flex shrink-0 cursor-pointer items-center gap-2.5"
         >
-          <span className="grid h-7 w-7 place-items-center rounded-lg bg-[var(--brand-solid)] text-body font-semibold text-white">
-            工
-          </span>
-          <span className="hidden text-title-sm font-semibold sm:inline">kobo</span>
+          <BrandMark className="w-7" />
+          <span className="hidden text-title-sm font-semibold sm:inline">Kobo 工房</span>
         </button>
 
         <nav
@@ -101,7 +101,7 @@ export function TopNav(p: TopNavProps) {
                   "inline-flex h-full shrink-0 cursor-pointer items-center gap-1.5 border-b-2 border-transparent px-3 pt-0.5 transition-colors duration-150 focus-visible:-outline-offset-2",
                   t.secondary ? "text-label" : "text-body",
                   active
-                    ? "border-foreground font-semibold text-foreground"
+                    ? "border-[var(--signal)] font-semibold text-foreground"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
