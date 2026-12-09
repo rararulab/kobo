@@ -50,7 +50,7 @@ pub fn enabled(s: *store_mod.Store, gpa: Allocator, body: []const u8) !Response 
 }
 
 fn errorResponse(gpa: Allocator, status: http.Status, name: []const u8) !Response {
-    return .{ .status = status, .body = try std.fmt.allocPrint(gpa, "{{\"error\":\"{s}\"}}\n", .{name}) };
+    return .{ .status = status, .body = try std.json.Stringify.valueAlloc(gpa, .{ .@"error" = name }, .{}) };
 }
 
 /// Records every kubectl call; `script` gives the outcomes in order (then `.ok`).

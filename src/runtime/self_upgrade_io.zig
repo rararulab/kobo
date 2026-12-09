@@ -242,17 +242,6 @@ fn resolveAbsPath(gpa: Allocator, io: Io, base: []const u8, sub: []const u8) ![]
     return std.fmt.allocPrint(gpa, "{s}/{s}/{s}", .{ cwd_abs, base, sub });
 }
 
-fn readFileAlloc(gpa: Allocator, io: Io, path: []const u8, max_bytes: usize) ![]u8 {
-    var file = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const stat = try file.stat(io);
-    const size: usize = @intCast(@min(stat.size, max_bytes));
-    const buf = try gpa.alloc(u8, size);
-    errdefer gpa.free(buf);
-    const n = try file.readPositionalAll(io, buf, 0);
-    return buf[0..n];
-}
-
 test "self_upgrade_io promotes canary, preserves kobo.prev, rolls back on failure, and unfreezes" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
@@ -285,11 +274,11 @@ test "self_upgrade_io promotes canary, preserves kobo.prev, rolls back on failur
     try std.testing.expect(promoted.promoted);
     try std.testing.expect(!promoted.rolled_back);
 
-    const live_data = try readFileAlloc(gpa, io, bin_dir ++ "/kobo.live", 1024);
+    const live_data = try Io.Dir.cwd().readFileAlloc(io, bin_dir ++ "/kobo.live", gpa, .limited(1024));
     defer gpa.free(live_data);
     try std.testing.expect(std.mem.indexOf(u8, live_data, "echo v2") != null);
 
-    const prev_data = try readFileAlloc(gpa, io, bin_dir ++ "/kobo.prev", 1024);
+    const prev_data = try Io.Dir.cwd().readFileAlloc(io, bin_dir ++ "/kobo.prev", gpa, .limited(1024));
     defer gpa.free(prev_data);
     try std.testing.expect(std.mem.indexOf(u8, prev_data, "echo v1") != null);
 

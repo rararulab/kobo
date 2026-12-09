@@ -30,6 +30,8 @@ pub fn build(b: *std.Build) void {
         },
     });
     pg_mod.addOptions("config", pg_opts);
+    // Vendored zig-clap (vendor/zig-clap, pinned in its VERSION): CLI argument parsing.
+    const clap_mod = b.createModule(.{ .root_source_file = b.path("vendor/zig-clap/clap.zig"), .target = target, .optimize = optimize });
     // `zig build test -Dpg-test-url=postgres://...` also runs the store against a live Postgres
     // (src/runtime/store/pg_test.zig); empty skips it.
     const test_opts = b.addOptions();
@@ -48,6 +50,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "sqlite_c", .module = sqlite_c.createModule() },
             .{ .name = "pg", .module = pg_mod },
+            .{ .name = "clap", .module = clap_mod },
             .{ .name = "test_config", .module = test_opts.createModule() },
             .{ .name = "build_info", .module = info_opts.createModule() },
         },

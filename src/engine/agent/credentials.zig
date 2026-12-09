@@ -45,14 +45,25 @@ pub fn applyArgv(buf: *[max_field_manager_len]u8, namespace: []const u8, key: []
 /// The secret as one key's manager applies it: `data.<key>` (base64) to set, no data to clear.
 pub fn applyJsonAlloc(gpa: Allocator, name: []const u8, namespace: []const u8, key: []const u8, value: ?[]const u8) ![]u8 {
     limits.assert(name.len > 0 and namespace.len > 0 and key.len > 0);
-    const head = "{{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"metadata\":{{\"name\":\"{s}\",\"namespace\":\"{s}\"," ++
-        "\"labels\":{{\"app.kubernetes.io/part-of\":\"kobo\",\"app.kubernetes.io/managed-by\":\"kobo-api\"}}}}";
-    const v = value orelse return std.fmt.allocPrint(gpa, head ++ "}}", .{ name, namespace });
-    limits.assert(v.len > 0 and v.len <= max_value_len);
+    var data: std.json.ArrayHashMap([]const u8) = .{};
+    defer data.deinit(gpa);
     const enc = std.base64.standard.Encoder;
     var b64: [enc.calcSize(max_value_len)]u8 = undefined;
-    const data = enc.encode(&b64, v);
-    return std.fmt.allocPrint(gpa, head ++ ",\"type\":\"Opaque\",\"data\":{{\"{s}\":\"{s}\"}}}}", .{ name, namespace, key, data });
+    if (value) |v| {
+        limits.assert(v.len > 0 and v.len <= max_value_len);
+        try data.map.put(gpa, key, enc.encode(&b64, v));
+    }
+    return std.json.Stringify.valueAlloc(gpa, .{
+        .apiVersion = "v1",
+        .kind = "Secret",
+        .metadata = .{
+            .name = name,
+            .namespace = namespace,
+            .labels = .{ .@"app.kubernetes.io/part-of" = "kobo", .@"app.kubernetes.io/managed-by" = "kobo-api" },
+        },
+        .type = if (value != null) @as(?[]const u8, "Opaque") else null,
+        .data = if (value != null) @as(?std.json.ArrayHashMap([]const u8), data) else null,
+    }, .{ .emit_null_optional_fields = false });
 }
 
 pub const Outcome = enum { ok, forbidden, failed };

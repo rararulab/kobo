@@ -129,19 +129,16 @@ fn handleConnection(sh: *Shared, stream: Io.net.Stream) !void {
         if (last_event_id == null and std.ascii.eqlIgnoreCase(hdr.name, "last-event-id")) last_event_id = try s.gpa.dupe(u8, hdr.value);
     }
 
-    var body_buf: std.ArrayList(u8) = .empty;
-    defer body_buf.deinit(s.gpa);
     const has_body = req.head.transfer_encoding != .none or (req.head.content_length orelse 0) > 0;
-    if ((method == .POST or method == .PUT) and has_body) {
-        var read_buf: [8192]u8 = undefined;
-        const body_reader = req.readerExpectContinue(&read_buf) catch return;
-        var chunk: [4096]u8 = undefined;
-        while (body_buf.items.len < limits.max_http_body_bytes) {
-            const n = body_reader.readSliceShort(&chunk) catch break;
-            if (n == 0) break;
-            try body_buf.appendSlice(s.gpa, chunk[0..n]);
-        }
-    }
+    var read_buf: [8192]u8 = undefined;
+    const body: []u8 = if ((method == .POST or method == .PUT) and has_body) blk: {
+        const reader = req.readerExpectContinue(&read_buf) catch return;
+        break :blk reader.allocRemaining(s.gpa, .limited(limits.max_http_body_bytes)) catch |err| switch (err) {
+            error.StreamTooLong => return req.respond("{\"error\":\"request body too large\"}\n", .{ .status = .payload_too_large, .keep_alive = false }),
+            else => |e| return e,
+        };
+    } else &.{};
+    defer s.gpa.free(body);
 
     const path_only = if (std.mem.indexOfScalar(u8, target_copy, '?')) |q| target_copy[0..q] else target_copy;
     const is_public_health = std.mem.eql(u8, path_only, "/healthz");
@@ -154,7 +151,7 @@ fn handleConnection(sh: *Shared, stream: Io.net.Stream) !void {
         sh.mutex.lockUncancelable(s.io);
         defer sh.mutex.unlock(s.io);
         if (!is_public_health and !is_unauth) try s.reload();
-        break :blk try routeRequestWithAuth(s, s.gpa, method, target_copy, body_buf.items, auth_header_copy, expected_token);
+        break :blk try routeRequestWithAuth(s, s.gpa, method, target_copy, body, auth_header_copy, expected_token);
     };
     defer resp.deinit(s.gpa);
 
@@ -210,17 +207,16 @@ fn isAuthorized(auth_header: ?[]const u8, expected_token: ?[]const u8) bool {
     if (token.len == 0) return true;
     const hdr = auth_header orelse return false;
     if (!std.mem.startsWith(u8, hdr, "Bearer ")) return false;
-    const provided = hdr[7..];
-    if (provided.len != token.len) return false;
-    var diff: u8 = 0;
-    for (provided, token) |a, b| {
-        diff |= a ^ b;
-    }
-    return diff == 0;
+    const provided = hdr["Bearer ".len..];
+    return provided.len == token.len and std.crypto.timing_safe.compare(u8, provided, token, .big) == .eq;
 }
 
 fn jsonResponse(gpa: Allocator, status: http.Status, body: []const u8) !RouteResponse {
     return .{ .status = status, .content_type = "application/json", .body = try gpa.dupe(u8, body) };
+}
+
+fn jsonValue(gpa: Allocator, status: http.Status, value: anytype) !RouteResponse {
+    return .{ .status = status, .content_type = "application/json", .body = try std.json.Stringify.valueAlloc(gpa, value, .{}) };
 }
 
 fn handleHealthz(_: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteResponse {
@@ -264,8 +260,7 @@ fn handleIntake(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteRes
         return jsonResponse(gpa, .bad_request, "{\"error\":\"invalid intake request\"}\n");
     };
     _ = loop_kick.kickLoop(s, gpa);
-    const resp = try std.fmt.allocPrint(gpa, "{{\"queued\":true,\"job_id\":{d}}}\n", .{job});
-    return .{ .status = .accepted, .content_type = "application/json", .body = resp };
+    return jsonValue(gpa, .accepted, .{ .queued = true, .job_id = job });
 }
 
 /// `?project=<id>`: one project's planner requests (the telemetry blob has the newest 20 of all).
@@ -315,17 +310,16 @@ fn handleTicketAction(s: *store_mod.Store, gpa: Allocator, body: []const u8) !Ro
 /// worker) and kicks a loop so new or unblocked work starts now.
 fn applyOp(s: *store_mod.Store, gpa: Allocator, op: platform_ops.Op, body: []const u8, ok: http.Status) !RouteResponse {
     const id = platform_ops.apply(s, op, body) catch |err| {
-        const msg = try std.fmt.allocPrint(gpa, "{{\"error\":\"{s}\"}}\n", .{@errorName(err)});
         const status: http.Status = switch (err) {
             error.TicketNotFound, error.GateNotFound => .not_found,
             error.InvalidTransition, error.GateAlreadyResolved => .conflict,
             else => .bad_request,
         };
-        return .{ .status = status, .content_type = "application/json", .body = msg };
+        return jsonValue(gpa, status, .{ .@"error" = @errorName(err) });
     };
-    const resp = try std.fmt.allocPrint(gpa, "{{\"ok\":true,\"op\":\"{s}\",\"id\":\"{s}\"}}\n", .{ @tagName(op), id });
+    const resp = try jsonValue(gpa, ok, .{ .ok = true, .op = op, .id = id });
     _ = loop_kick.kickLoop(s, gpa);
-    return .{ .status = ok, .content_type = "application/json", .body = resp };
+    return resp;
 }
 
 fn handleOpsAlert(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
@@ -344,10 +338,7 @@ fn handleOpsAlert(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteR
         .summary = a.summary,
     }) catch return jsonResponse(gpa, .not_found, "{\"error\":\"project not found\"}\n");
 
-    const resp = try std.fmt.allocPrint(gpa, "{{\"incident_id\":\"{s}\",\"deduplicated\":{s},\"rolled_back\":{s},\"ticket_id\":\"{s}\",\"occurrences\":{d}}}\n", .{
-        res.incident_id, if (res.deduplicated) "true" else "false", if (res.rolled_back) "true" else "false", res.ticket_id, res.occurrences,
-    });
-    return .{ .status = .ok, .content_type = "application/json", .body = resp };
+    return jsonValue(gpa, .ok, .{ .incident_id = res.incident_id, .deduplicated = res.deduplicated, .rolled_back = res.rolled_back, .ticket_id = res.ticket_id, .occurrences = res.occurrences });
 }
 
 fn handleGateResolve(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
@@ -369,7 +360,8 @@ fn handleUiIndex(s: *store_mod.Store, gpa: Allocator, _: []const u8) !RouteRespo
     if (readAssetAlloc(gpa, s.io, "web/apps/console/dist/index.html")) |html| {
         return .{ .status = .ok, .content_type = "text/html; charset=utf-8", .body = html };
     } else |_| {}
-    return handleFallbackUi(s, gpa);
+    const hint = "The console is not built here. Run: cd web && bun install && bun run build\n";
+    return .{ .status = .not_found, .content_type = "text/plain; charset=utf-8", .body = try gpa.dupe(u8, hint) };
 }
 
 fn handleDistAsset(s: *store_mod.Store, gpa: Allocator, path_only: []const u8) !RouteResponse {
@@ -392,45 +384,7 @@ fn contentTypeForAsset(path: []const u8) []const u8 {
 }
 
 fn readAssetAlloc(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
-    var file = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const stat = try file.stat(io);
-    const size: usize = @intCast(@min(stat.size, 512 * 1024));
-    const buf = try gpa.alloc(u8, size);
-    errdefer gpa.free(buf);
-    const n = try file.readPositionalAll(io, buf, 0);
-    return buf[0..n];
-}
-
-fn handleFallbackUi(s: *store_mod.Store, gpa: Allocator) !RouteResponse {
-    const l = &s.ledger;
-    var out: Io.Writer.Allocating = .init(gpa);
-    errdefer out.deinit();
-    const w = &out.writer;
-    try w.writeAll(
-        \\<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        \\<title>Meta-Factory OPC Control Plane</title>
-        \\<style>body{font-family:-apple-system,system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;background:#0b0d12;color:#e8ecf1}.card{background:#151923;border:1px solid #262c3d;border-radius:12px;padding:14px;margin:10px 0}.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#232a3b;color:#9cc2ff}button{background:#2d6cdf;color:#fff;border:none;border-radius:8px;padding:8px 12px;margin-right:8px;cursor:pointer}button.reject{background:#a93232}</style></head><body>
-        \\<h1>Meta-Factory Control Plane</h1>
-        \\<p>API: <code>/api/v1/state</code> | <code>/api/v1/gateway</code> | <code>/api/v1/intake</code> | <code>/healthz</code> | <code>/metrics</code></p>
-        \\<h2>Ask Factory Agent</h2><div class="card"><input id="req_pid" value="META" style="width:90px;padding:6px;background:#0b0d12;color:#fff;border:1px solid #333;border-radius:6px"/> <input id="req_text" placeholder="Drop an idea..." style="width:65%;padding:6px;background:#0b0d12;color:#fff;border:1px solid #333;border-radius:6px"/> <button onclick="submitIntake()">Ask</button></div>
-        \\<h2>Pending Human Gates</h2>
-    );
-    var any_pending = false;
-    for (l.gates.items) |g| {
-        if (g.status != .pending) continue;
-        any_pending = true;
-        try w.print("<div class=\"card\"><span class=\"badge\">{s}</span> <strong>{s}</strong> ({s}/{s})<p>{s}</p><button onclick=\"resolveGate('{s}',true)\">Approve (+500c)</button><button class=\"reject\" onclick=\"resolveGate('{s}',false)\">Reject</button></div>", .{
-            @tagName(g.category), g.id, g.project_id, g.ticket_id, g.prompt, g.id, g.id,
-        });
-    }
-    if (!any_pending) try w.writeAll("<div class=\"card\">All clear — no pending human decisions.</div>");
-    try w.writeAll("<h2>Projects</h2>");
-    for (l.projects.items) |p| {
-        try w.print("<div class=\"card\"><strong>{s}</strong> — {s}<br>Active: <code>{s}</code> | Budget: {d}/{d}c</div>", .{ p.id, p.name, p.active_sha, p.spent_cents, p.budget_cents });
-    }
-    try w.writeAll("<script>async function submitIntake(){const pid=document.getElementById('req_pid').value,req=document.getElementById('req_text').value;if(!req)return;await fetch('/api/v1/intake',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({project_id:pid,requirement:req})});location.reload();}async function resolveGate(id,approve){await fetch('/api/v1/gates/resolve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({gate_id:id,approve,note:approve?'Approved':'Rejected',extra_budget_cents:approve?500:0})});location.reload();}</script></body></html>");
-    return .{ .status = .ok, .content_type = "text/html; charset=utf-8", .body = try out.toOwnedSlice() };
+    return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(limits.max_console_asset_bytes));
 }
 
 test "http router serves routes and enforces optional Bearer auth on mutating endpoints" {

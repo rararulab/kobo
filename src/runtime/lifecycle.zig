@@ -134,14 +134,6 @@ pub const runSelfUpgrade = self_upgrade_io.runSelfUpgrade;
 pub const spawnQualityProject = bootstrap_io.spawnQualityProject;
 pub const runSelfBootstrap = bootstrap_io.runSelfBootstrap;
 
-fn countSourceLines(src: []const u8) u32 {
-    var lines: u32 = 1;
-    for (src) |ch| {
-        if (ch == '\n') lines += 1;
-    }
-    return lines;
-}
-
 // Regression test for META-T6 (CI run 46511844659):
 // `src/runtime/lifecycle.zig` previously bundled 5 unrelated runtime services and crossed
 // arch-lint's 600-line ceiling (610 lines) when independent audit and self-upgrade PRs merged.
@@ -150,9 +142,9 @@ test "lifecycle services are split into focused modules with ample arch-lint lin
     comptime limits.assert(UpgradeOutcome == self_upgrade_io.UpgradeOutcome);
     comptime limits.assert(OwnedUpgradeState == self_upgrade_io.OwnedUpgradeState);
 
-    const lifecycle_lines = countSourceLines(@embedFile("lifecycle.zig"));
-    const upgrade_lines = countSourceLines(@embedFile("self_upgrade_io.zig"));
-    const bootstrap_lines = countSourceLines(@embedFile("bootstrap_io.zig"));
+    const lifecycle_lines = std.mem.count(u8, @embedFile("lifecycle.zig"), "\n") + 1;
+    const upgrade_lines = std.mem.count(u8, @embedFile("self_upgrade_io.zig"), "\n") + 1;
+    const bootstrap_lines = std.mem.count(u8, @embedFile("bootstrap_io.zig"), "\n") + 1;
 
     try std.testing.expect(lifecycle_lines <= 300);
     try std.testing.expect(upgrade_lines <= 350);

@@ -1,24 +1,27 @@
 const std = @import("std");
 const holdout_io = @import("../../runtime/holdout_io.zig");
 const cli = @import("../cli.zig");
-const args_mod = @import("args.zig");
+const args = @import("args.zig");
 
 /// `kobo holdout list|add`: a project's black-box scripts, kept in the store's `holdouts` table
 /// where no implementer can read them (a legacy `holdouts/` tree is imported on store open).
-pub fn cmdHoldout(ctx: *cli.Context, argv: args_mod.ArgView) !void {
-    if (argv.items.len >= 2 and std.mem.eql(u8, argv.items[0], "list")) {
-        const list = try ctx.store.holdoutsLoad(ctx.gpa, argv.items[1]);
-        defer list.deinit(ctx.gpa);
-        try ctx.out.print("External isolated holdouts for {s} ({d}):\n", .{ argv.items[1], list.items.len });
-        for (list.items) |h| try ctx.out.print("  - {s}\n", .{h.name});
-        return;
-    }
-    if (argv.items.len >= 4 and std.mem.eql(u8, argv.items[0], "add")) {
-        const name = try holdout_io.lockHoldout(ctx.store, argv.items[1], argv.items[2], argv.items[3]);
-        defer ctx.gpa.free(name);
-        return ctx.out.print("Locked external holdout scenario {s} for {s}\n", .{ name, argv.items[1] });
-    }
-    try ctx.out.writeAll("Usage: kobo holdout list <project_id> | kobo holdout add <project_id> <name> <script_cmd>\n");
+pub fn cmdHoldout(ctx: *cli.Context, argv: []const []const u8) !void {
+    return args.dispatch(ctx, "holdout", .{ .{ "list", cmdList }, .{ "add", cmdAdd } }, argv);
+}
+
+fn cmdList(ctx: *cli.Context, argv: []const []const u8) !void {
+    const pid = (try ctx.parse("holdout list", "<id>\n", argv)).positionals[0].?;
+    const list = try ctx.store.holdoutsLoad(ctx.gpa, pid);
+    defer list.deinit(ctx.gpa);
+    try ctx.out.print("External isolated holdouts for {s} ({d}):\n", .{ pid, list.items.len });
+    for (list.items) |h| try ctx.out.print("  - {s}\n", .{h.name});
+}
+
+fn cmdAdd(ctx: *cli.Context, argv: []const []const u8) !void {
+    const p = (try ctx.parse("holdout add", "<id>\n<text>\n<cmd>\n", argv)).positionals;
+    const name = try holdout_io.lockHoldout(ctx.store, p[0].?, p[1].?, p[2].?);
+    defer ctx.gpa.free(name);
+    try ctx.out.print("Locked external holdout scenario {s} for {s}\n", .{ name, p[0].? });
 }
 
 test "kobo holdout add/list go through the store, which imports a legacy tree on open" {
