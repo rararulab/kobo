@@ -90,15 +90,27 @@ fn appendGeminiArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *con
 
 fn appendCodexArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void {
     try argv.appendSlice(gpa, &.{ bin, "exec" });
-    // `--full-auto` is gone from codex (0.139+); `exec` never prompts, so the sandbox mode is the
-    // whole policy. Present in every codex version Kobo has run.
-    if (prof.approval_mode == .yolo or prof.approval_mode == .auto_edit) try argv.appendSlice(gpa, &.{ "--sandbox", "workspace-write" });
+    // `exec` never prompts, so the sandbox mode is the whole policy. yolo runs inside Kobo's own
+    // sandbox (a pod or container), so codex's own one would only take away network and files.
+    switch (prof.approval_mode) {
+        .yolo => try argv.append(gpa, "--dangerously-bypass-approvals-and-sandbox"),
+        .auto_edit => try argv.appendSlice(gpa, &.{ "--sandbox", "workspace-write" }),
+        .plan, .default => {},
+    }
     if (prof.model.len > 0) try argv.appendSlice(gpa, &.{ "-m", prof.model });
     try argv.append(gpa, prompt);
 }
 
 fn appendClaudeArgs(gpa: Allocator, argv: *std.ArrayList([]const u8), prof: *const AgentProfile, bin: []const u8, prompt: []const u8) Allocator.Error!void {
     try argv.appendSlice(gpa, &.{ bin, "-p", prompt, "--output-format", "stream-json", "--verbose" });
+    // Nobody can answer a permission prompt in `-p`: without a mode, every tool it would ask about
+    // is refused.
+    switch (prof.approval_mode) {
+        .yolo => try argv.append(gpa, "--dangerously-skip-permissions"),
+        .auto_edit => try argv.appendSlice(gpa, &.{ "--permission-mode", "acceptEdits" }),
+        .plan => try argv.appendSlice(gpa, &.{ "--permission-mode", "plan" }),
+        .default => {},
+    }
     if (prof.model.len > 0) try argv.appendSlice(gpa, &.{ "--model", prof.model });
 }
 
@@ -193,4 +205,23 @@ test "agent_cli resumes only the same profile's implement session in a ticket sa
     try std.testing.expect(try sessionToResume(gpa, io, &h, "review", &cl) == .fresh);
     try markSession(gpa, io, &h, "implement", &cl, null); // crashed before naming one
     try std.testing.expect(try sessionToResume(gpa, io, &h, "implement", &cl) == .fresh);
+}
+
+test "agent cli: yolo profiles run with every permission" {
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { kind: AgentKind, mode: @TypeOf(@as(AgentProfile, undefined).approval_mode), flag: []const u8 }{
+        .{ .kind = .claude, .mode = .yolo, .flag = "--dangerously-skip-permissions" },
+        .{ .kind = .claude, .mode = .auto_edit, .flag = "acceptEdits" },
+        .{ .kind = .codex, .mode = .yolo, .flag = "--dangerously-bypass-approvals-and-sandbox" },
+        .{ .kind = .codex, .mode = .auto_edit, .flag = "workspace-write" },
+    };
+    for (cases) |c| {
+        var argv: std.ArrayList([]const u8) = .empty;
+        defer argv.deinit(gpa);
+        const prof: AgentProfile = .{ .id = "p", .kind = c.kind, .approval_mode = c.mode };
+        try adapterFor(c.kind).appendArgsFn(gpa, &argv, &prof, "x", "do it");
+        for (argv.items) |a| {
+            if (std.mem.eql(u8, a, c.flag)) break;
+        } else return error.TestUnexpectedResult;
+    }
 }
