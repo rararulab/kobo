@@ -1,11 +1,12 @@
 //! `POST /api/v1/agents/credentials` (write-only: set or clear one key of a profile's secret) and
-//! `POST /api/v1/agents/enabled`. Bodies never echo a value back; errors carry only a name.
+//! `POST /api/v1/agents/enabled`, and `POST /api/v1/agents/login` (sign in with a subscription). Bodies never echo a value back; errors carry only a name.
 const std = @import("std");
 const Io = std.Io;
 const http = std.http;
 const Allocator = std.mem.Allocator;
 const k8s_sandbox = @import("../../engine/sandbox/k8s.zig");
 const agent_credentials_io = @import("../../runtime/agent/credentials_io.zig");
+const agent_login_io = @import("../../runtime/agent/login_io.zig");
 const store_mod = @import("../../runtime/store.zig");
 
 pub const Response = struct { status: http.Status, body: []u8 };
@@ -32,6 +33,22 @@ pub fn credentialsWith(s: *store_mod.Store, gpa: Allocator, body: []const u8, ex
     };
     const out = try std.json.Stringify.valueAlloc(gpa, .{ .ok = true, .action = req.action, .profile_id = req.profile_id, .key = req.key, .secret = name }, .{});
     return .{ .status = .ok, .body = out };
+}
+
+/// `{profile_id, action: start|status|submit|cancel, code}`; the console polls `status`.
+pub fn login(s: *store_mod.Store, gpa: Allocator, body: []const u8) !Response {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const req = std.json.parseFromSliceLeaky(agent_login_io.Request, arena.allocator(), body, .{ .ignore_unknown_fields = true }) catch
+        return errorResponse(gpa, .bad_request, "InvalidRequest");
+    const status = agent_login_io.handle(s, arena.allocator(), req) catch |err| return switch (err) {
+        error.UnknownProfile, error.NoLogin => errorResponse(gpa, .not_found, @errorName(err)),
+        error.NotInCluster => errorResponse(gpa, .service_unavailable, @errorName(err)),
+        error.LoginMissing => errorResponse(gpa, .bad_gateway, @errorName(err)),
+        error.LoginUnsupported, error.UnsafeProfileId, error.EmptyValue, error.ValueTooLong, error.InvalidValue => errorResponse(gpa, .bad_request, @errorName(err)),
+        else => |e| e,
+    };
+    return .{ .status = .ok, .body = try std.json.Stringify.valueAlloc(gpa, status, .{}) };
 }
 
 /// `{profile_id, enabled}`.

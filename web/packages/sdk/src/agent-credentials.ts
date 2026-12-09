@@ -33,6 +33,25 @@ export interface SetAgentEnabledInput {
   enabled: boolean;
 }
 
+/** `POST /api/v1/agents/login`: the agent's own CLI signs in on the server; Kobo relays it. */
+export interface AgentLoginInput {
+  profile_id: string;
+  action: "start" | "status" | "submit" | "cancel";
+  /** `submit`: the code the sign-in page showed. */
+  code?: string;
+}
+
+export interface AgentLoginStatus {
+  state: "starting" | "waiting" | "done" | "failed" | "cancelled";
+  /** The vendor's sign-in page. */
+  url: string;
+  /** To enter on that page. */
+  code: string;
+  /** The page shows a code to `submit`. */
+  paste_back: boolean;
+  error: string;
+}
+
 /** How a provider's one credential is obtained. */
 export interface ProviderSetup {
   /** What the input takes, "令牌或 API Key". */
@@ -41,8 +60,8 @@ export interface ProviderSetup {
   keyUrl: string;
   /** For subscribers: run this on your own computer and paste what it prints. */
   tokenCommand?: string;
-  /** The subscription has no token to paste: log in through a terminal. */
-  login?: { name: string; command: string };
+  /** The subscription account that can sign in from the console, "ChatGPT". */
+  login?: string;
   /** The secret key a pasted value belongs to. */
   keyFor: (value: string) => string;
 }
@@ -53,12 +72,13 @@ export const PROVIDER_SETUP: Record<string, ProviderSetup> = {
     accepts: "订阅令牌或 API Key",
     keyUrl: "https://console.anthropic.com/settings/keys",
     tokenCommand: "claude setup-token",
+    login: "Claude",
     keyFor: (v) => (v.startsWith("sk-ant-api") ? "ANTHROPIC_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN"),
   },
   codex: {
     accepts: "API Key",
     keyUrl: "https://platform.openai.com/api-keys",
-    login: { name: "ChatGPT 订阅", command: "codex login --device-auth" },
+    login: "ChatGPT",
     keyFor: () => "CODEX_API_KEY",
   },
   gemini: {
@@ -86,11 +106,6 @@ export function projectAdoptCommand(inCluster: boolean): string {
   return `${POD_EXEC} sh -c 'cd /work/repo && kobo --state-dir ${STATE_DIR} ${adopt}'`;
 }
 
-/** The one command that opens a login shell for a subscription account. */
-export function agentLoginCommand(profileId: string): string {
-  return `${POD_EXEC} kobo --state-dir ${STATE_DIR} agent login ${profileId}`;
-}
-
 const API_ERRORS: Record<string, string> = {
   NotInCluster: "只能在 k8s 部署里保存：本地运行的 Kobo 没有可写入的 secret",
   Forbidden: "Kobo 没有写入这个 secret 的权限：在 kobo-gitops 的 Role 里加上它的名字",
@@ -100,6 +115,11 @@ const API_ERRORS: Record<string, string> = {
   EmptyValue: "请粘贴密钥",
   ValueTooLong: "太长了：密钥最多 2048 个字符",
   UnknownProfile: "没有这个智能体",
+  NoLogin: "这次登录已经中断，请重新登录",
+  LoginMissing: "登录完成了，但没有找到登录文件，请重新登录",
+  LoginUnsupported: "这个智能体不能用账号登录",
+  // A backend from before the login route.
+  "not found": "后端还没更新到支持账号登录的版本，先用下面的密钥",
 };
 
 /** A credential API error name in plain Chinese. */

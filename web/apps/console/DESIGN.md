@@ -101,3 +101,4 @@ the same failure into one row with a count. Never show raw JSON first.
   - the same row pattern;
   - the detail page shows each 需求 as a disclosure row, with its tickets grouped by stage.
 - 智能体: the Magpie Agents list, one row per provider.
+  - 「接入」 leads with 「用 … 账号登录」 (Claude, ChatGPT); pasted keys sit under 「改用密钥」.

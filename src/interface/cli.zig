@@ -515,7 +515,11 @@ fn cmdGatewayDispatch(ctx: *Context, argv: []const []const u8) !void {
 fn cmdServe(ctx: *Context, argv: []const []const u8) !void {
     const a = (try ctx.parse("serve", "--host <host>\n--port <port>\n", argv)).args;
     ctx.store.state.wake_only = loopWakeOnly(ctx);
-    if (ctx.getEnv("KUBERNETES_SERVICE_HOST") != null) ctx.store.state.agent_secrets_namespace = (sandbox_mod.SandboxPolicy{ .backend = .k8s }).withK8sEnv(ctx.env).k8s_namespace;
+    if (ctx.getEnv("KUBERNETES_SERVICE_HOST") != null) {
+        const policy = (sandbox_mod.SandboxPolicy{ .backend = .k8s }).withK8sEnv(ctx.env);
+        ctx.store.state.agent_secrets_namespace = policy.k8s_namespace;
+        ctx.store.state.agent_homes_root = policy.k8s_pvc_root;
+    }
     try ctx.out.print("loop trigger mode: {s}\n", .{if (ctx.store.state.wake_only) "wake request (workers poll)" else "local background cycle"});
     try ctx.out.flush();
     try http_server.serve(ctx.store, a.host orelse "127.0.0.1", a.port orelse 8787, ctx.getEnv("FACTORY_API_TOKEN"));

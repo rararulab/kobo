@@ -155,12 +155,13 @@ pub fn loadRecord(arena: Allocator, state: *state_db.StateDb, profile_id: []cons
 /// Applies a just-written record to the saved report, so the console shows it now rather than
 /// after the coordinator's next `--save`. The secret counts as present when a recorded key is one
 /// the kind reads, else unknown; the shared secret as unknown (neither is readable here). A
-/// missing report stays missing.
-pub fn applyRecord(gpa: Allocator, state: *state_db.StateDb, profile_id: []const u8, rec: agent_credentials.Record) !void {
+/// missing report stays missing. `login_home`: the volume subPath of a home that just got a login.
+pub fn applyRecord(gpa: Allocator, state: *state_db.StateDb, profile_id: []const u8, rec: agent_credentials.Record, login_home: ?[]const u8) !void {
     const Merger = struct {
         arena: Allocator,
         id: []const u8,
         rec: agent_credentials.Record,
+        login_home: ?[]const u8,
 
         pub fn merge(self: *@This(), stored: ?[]const u8) ![]const u8 {
             const raw = stored orelse return "null";
@@ -169,6 +170,10 @@ pub fn applyRecord(gpa: Allocator, state: *state_db.StateDb, profile_id: []const
             for (profiles) |*p| {
                 if (!std.mem.eql(u8, p.id, self.id)) continue;
                 const kind = std.meta.stringToEnum(agent_connect.Kind, p.kind) orelse continue;
+                if (self.login_home) |home| {
+                    p.home = home;
+                    p.home_login = true;
+                }
                 p.secret = agent_connect.withRecorded(kind, .unknown, self.rec.keys);
                 const v = agent_connect.verdict(kind, p.binary, p.secret, .unknown, p.home_login);
                 p.credentials = v.credentials;
@@ -183,7 +188,7 @@ pub fn applyRecord(gpa: Allocator, state: *state_db.StateDb, profile_id: []const
     };
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    var m: Merger = .{ .arena = arena.allocator(), .id = profile_id, .rec = rec };
+    var m: Merger = .{ .arena = arena.allocator(), .id = profile_id, .rec = rec, .login_home = login_home };
     try state.update(gpa, kv_key, &m);
 }
 

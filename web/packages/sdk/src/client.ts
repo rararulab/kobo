@@ -1,5 +1,7 @@
 import type {
   AgentCredentialResponse,
+  AgentLoginInput,
+  AgentLoginStatus,
   ClearAgentCredentialInput,
   SetAgentCredentialInput,
   SetAgentEnabledInput,
@@ -166,6 +168,14 @@ export class KoboClient {
     return this.requestJson("/api/v1/agents/credentials", {
       method: "POST",
       body: JSON.stringify({ ...input, action: "clear" }),
+    });
+  }
+
+  /** One step of signing an agent in with a subscription; poll `status` until it ends. */
+  async agentLogin(input: AgentLoginInput): Promise<AgentLoginStatus> {
+    return this.requestJson("/api/v1/agents/login", {
+      method: "POST",
+      body: JSON.stringify(input),
     });
   }
 

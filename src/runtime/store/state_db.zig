@@ -18,6 +18,8 @@ pub const StateDb = struct {
     /// Set by `kobo serve` inside a cluster: the namespace where the API writes agent credential
     /// secrets (`agent_credentials_io`). Null elsewhere, where that API refuses.
     agent_secrets_namespace: ?[]const u8 = null,
+    /// Set with it: where the shared volume is mounted, for signing agents in (`agent/login_io`).
+    agent_homes_root: ?[]const u8 = null,
 
     /// `kv` keys: the gateway's `GatewaySnapshot`, the self-upgrade `UpgradeState`, and a pending
     /// loop wake request (`requestWake`).

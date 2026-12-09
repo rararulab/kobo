@@ -315,6 +315,7 @@ const MUTATION_PATHS = new Set([
   "/api/v1/loop/trigger",
   "/api/v1/agents/credentials",
   "/api/v1/agents/enabled",
+  "/api/v1/agents/login",
 ]);
 
 const ACTOR_PATHS = new Set([
@@ -324,6 +325,7 @@ const ACTOR_PATHS = new Set([
   "/api/v1/intake",
   "/api/v1/agents/credentials",
   "/api/v1/agents/enabled",
+  "/api/v1/agents/login",
 ]);
 
 /** Comments and planner requests are attributed to the signed-in GitHub user, never the client. */

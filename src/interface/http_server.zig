@@ -61,6 +61,7 @@ const routes = [_]Route{
     .{ .method = .POST, .path = "/api/v1/loop/trigger", .handler = handleLoopTrigger },
     .{ .method = .POST, .path = "/api/v1/agents/credentials", .handler = handleAgentCredentials },
     .{ .method = .POST, .path = "/api/v1/agents/enabled", .handler = handleAgentEnabled },
+    .{ .method = .POST, .path = "/api/v1/agents/login", .handler = handleAgentLogin },
 };
 
 fn handleAgentCredentials(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
@@ -70,6 +71,11 @@ fn handleAgentCredentials(s: *store_mod.Store, gpa: Allocator, body: []const u8)
 
 fn handleAgentEnabled(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
     const r = try http_agent.enabled(s, gpa, body);
+    return .{ .status = r.status, .content_type = "application/json", .body = r.body };
+}
+
+fn handleAgentLogin(s: *store_mod.Store, gpa: Allocator, body: []const u8) !RouteResponse {
+    const r = try http_agent.login(s, gpa, body);
     return .{ .status = r.status, .content_type = "application/json", .body = r.body };
 }
 

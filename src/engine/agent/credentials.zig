@@ -17,6 +17,11 @@ pub const ValidationError = error{ UnknownKey, EmptyValue, ValueTooLong, Invalid
 /// line of printable ASCII without spaces: API keys and `claude setup-token` tokens are.
 pub fn validate(kind: agent_connect.Kind, key: []const u8, value: []const u8) ValidationError!void {
     if (!allowedKey(kind, key)) return error.UnknownKey;
+    return validateValue(value);
+}
+
+/// Also what a sign-in code pasted back may be (`login_io`).
+pub fn validateValue(value: []const u8) ValidationError!void {
     if (value.len == 0) return error.EmptyValue;
     if (value.len > max_value_len) return error.ValueTooLong;
     for (value) |ch| if (ch <= ' ' or ch > '~') return error.InvalidValue;
