@@ -2,6 +2,8 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const model = @import("../core/model.zig");
+const problems = @import("../engine/agent/problems.zig");
+const problems_io = @import("agent/problems_io.zig");
 const limits = @import("../core/limits.zig");
 const blueprint = @import("../engine/blueprint.zig");
 const research_mod = @import("../engine/blueprint/research.zig");
@@ -153,6 +155,7 @@ fn execResearchStep(store: *store_mod.Store, repo_path: []const u8, state_dir: [
     defer outcome.deinit(store.gpa);
     defer store.gpa.free(workspace);
 
+    try problems_io.record(store, r.project_id, r.ticket_id, run_id, outcome.stdout);
     const verdict = research_mod.parseVerdict(outcome.exit_code, outcome.stdout);
     try store.syncCounters(); // the ADR number comes from the shared research counter
     const out = try writeFindings(store, workspace, .{
@@ -229,6 +232,7 @@ fn execImplementStep(store: *store_mod.Store, pid: []const u8, repo_path: []cons
     defer outcome.deinit(store.gpa);
     defer store.gpa.free(sha);
     if (refresh_note) |n| try store.ledger.appendEvent("sandbox.rebase_conflict", "sandbox", pid, tid, n);
+    try problems_io.record(store, pid, tid, run_id, outcome.stdout);
     if (git_refused) try store.ledger.appendEvent("sandbox.git_config_refused", "sandbox", pid, tid, "workspace git config refused (include, gitfile .git or unusable filter name); nothing committed");
 
     const was_over = blk: {
@@ -308,6 +312,7 @@ fn execReviewStep(store: *store_mod.Store, pid: []const u8, repo_path: []const u
     };
     defer if (outcome) |*o| o.deinit(store.gpa);
 
+    if (outcome) |o| try problems_io.record(store, pid, tid, run_id, o.stdout);
     // The verdict line decides, not the CLI exit code (an agent exits 0 whatever it concluded).
     const verdict: review_mod.Verdict = if (outcome) |o| review_mod.verdictFor(o.exit_code, o.stdout) else .{ .reject = "tamper guard" };
     const res = try applyAndSave(store, hooks, tid, .{
@@ -491,8 +496,10 @@ fn dispatchOrShell(gpa: Allocator, io: Io, state: *state_db.StateDb, env: *const
     var gw = try gateway_mod.Gateway.init(gpa, io, state_dir, state);
     defer gw.deinit();
     gw.project_id = pid;
+    const full_prompt = try std.mem.concat(gpa, u8, &.{ prompt, problems.instruction });
+    defer gpa.free(full_prompt);
     const sb_ptr: ?*const sandbox_mod.SandboxHandle = if (env.sandbox) |*s| s else null;
-    const disp = try gw.dispatchWithSandbox(env.log, group, env.cwd, prompt, run_id, sb_ptr, hooks.sandbox_policy);
+    const disp = try gw.dispatchWithSandbox(env.log, group, env.cwd, full_prompt, run_id, sb_ptr, hooks.sandbox_policy);
     return disp.outcome;
 }
 

@@ -3,8 +3,8 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../core/limits.zig");
 const model = @import("../core/model.zig");
 const ledger_mod = @import("../core/ledger.zig");
-const agent_context = @import("agent/context.zig");
 const review = @import("blueprint/review.zig");
+const implement = @import("blueprint/implement.zig");
 const research = @import("blueprint/research.zig");
 const budget = @import("billing/budget.zig");
 const delivery = @import("github/delivery.zig");
@@ -258,7 +258,7 @@ fn buildActionForStage(gpa: Allocator, t: *model.Ticket, p: *const model.Project
             .project_id = p.id,
             .ticket_id = t.id,
             .title = t.title,
-            .prompt = try buildImplementPrompt(gpa, t, p),
+            .prompt = try implement.buildPrompt(gpa, t, p),
             .seq = seq,
         } },
         .verifying => .{ .run_verify = .{ .project_id = p.id, .ticket_id = t.id, .verify_cmd = p.verify_cmd, .seq = seq } },
@@ -274,18 +274,6 @@ fn buildActionForStage(gpa: Allocator, t: *model.Ticket, p: *const model.Project
         .releasing => .{ .run_release = .{ .project_id = p.id, .ticket_id = t.id, .candidate_sha = if (t.candidate_sha.len > 0) t.candidate_sha else "HEAD", .deploy_cmd = p.gitops_deploy_cmd, .seq = seq } },
         else => unreachable,
     };
-}
-
-fn buildImplementPrompt(gpa: Allocator, t: *const model.Ticket, p: *const model.Project) ![]u8 {
-    const ctx = try agent_context.clause(gpa, p);
-    defer gpa.free(ctx);
-    const base = "Implement ticket {s} ({s}): {s}. {s} Keep changes minimal, layered, and tested.";
-    const fb = "\n\n## Human feedback (newest last; follow it over the brief)\n";
-    const err = "\n\n## Previous attempt failed — fix this first\n";
-    return std.fmt.allocPrint(gpa, base ++ "{s}{s}{s}{s}", .{
-        t.id,                                     t.title,          t.brief,                               ctx,
-        if (t.human_feedback.len > 0) fb else "", t.human_feedback, if (t.last_error.len > 0) err else "", t.last_error,
-    });
 }
 
 /// Pure Sans-I/O outcome reducer: applies external execution result to in-memory Ledger with paired assertions.

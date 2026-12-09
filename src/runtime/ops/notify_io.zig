@@ -6,6 +6,7 @@ const notify = @import("../../engine/ops/notify.zig");
 const store_mod = @import("../store.zig");
 const http_post = @import("../http_post.zig");
 const gateway_mod = @import("../gateway.zig");
+const problems_io = @import("../agent/problems_io.zig");
 
 /// Imperative shell for founder notifications (policy in `engine/ops/notify.zig`). The coordinator
 /// calls `run` once per cycle. Delivery is best-effort: a failed POST is retried next cycle and
@@ -53,7 +54,7 @@ fn runInner(store: *store_mod.Store, cfg: Config, ci: CiFacts) !Summary {
         try std.json.parseFromSliceLeaky(notify.State, a, j, .{ .ignore_unknown_fields = true })
     else
         null;
-    const facts: notify.Facts = .{ .now = store.ledger.clock_unix, .agents_down = agentsDown(store), .ci_checked = ci.checked, .ci_red = ci.red };
+    const facts: notify.Facts = .{ .now = store.ledger.clock_unix, .agents_down = agentsDown(store), .ci_checked = ci.checked, .ci_red = ci.red, .problems = try problems_io.load(store, a) };
     const p = try notify.plan(a, &store.ledger, prev, facts);
 
     var sum: Summary = .{};

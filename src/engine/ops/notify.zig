@@ -3,6 +3,7 @@ const Allocator = std.mem.Allocator;
 const limits = @import("../../core/limits.zig");
 const model = @import("../../core/model.zig");
 const ledger_mod = @import("../../core/ledger.zig");
+const problems = @import("../agent/problems.zig");
 
 /// 100% Sans-I/O founder notification policy. Each cycle the coordinator lists the conditions that
 /// deserve the founder's attention, each under a dedupe key: a pending human gate, all agents
@@ -17,7 +18,7 @@ pub const failed_window_s: i64 = 7 * 24 * 3600;
 pub const max_notices_per_cycle: u32 = 10;
 pub const max_keys: u32 = 4096;
 
-pub const Kind = enum { gate_opened, agents_down, ci_red, ticket_failed, ticket_stuck };
+pub const Kind = enum { gate_opened, agents_down, ci_red, ticket_failed, ticket_stuck, agent_problem };
 
 /// When a non-terminal ticket was first seen in its current stage.
 pub const Mark = struct { ticket_id: []const u8, stage: model.Stage, since: i64 };
@@ -38,6 +39,8 @@ pub const Facts = struct {
     /// not read keeps its previous CI state, so a flaky `gh` call does not re-announce a red CI.
     ci_checked: []const []const u8 = &.{},
     ci_red: []const []const u8 = &.{},
+    /// Problems agents reported, kept until old (`engine/agent/problems.zig`).
+    problems: []const problems.Problem = &.{},
 };
 
 pub const Notice = struct { key: []const u8, kind: Kind, title: []const u8, text: []const u8 };
@@ -49,7 +52,7 @@ pub const Plan = struct {
     marks: []const Mark,
 };
 
-const Candidate = struct { key: []const u8, kind: Kind, ticket: ?*const model.Ticket = null, gate: ?*const model.HumanGate = null, project_id: []const u8 = "" };
+const Candidate = struct { key: []const u8, kind: Kind, ticket: ?*const model.Ticket = null, gate: ?*const model.HumanGate = null, project_id: []const u8 = "", problem: ?*const problems.Problem = null };
 
 /// Decides this cycle's notices. Everything is allocated in `arena`.
 pub fn plan(arena: Allocator, l: *const ledger_mod.Ledger, prev: ?State, facts: Facts) !Plan {
@@ -100,6 +103,8 @@ fn collect(arena: Allocator, l: *const ledger_mod.Ledger, old: State, facts: Fac
         try out.append(arena, .{ .key = k, .kind = .ci_red, .project_id = k["ci_red:".len..] });
     }
 
+    for (facts.problems) |*p| try out.append(arena, .{ .key = p.key, .kind = .agent_problem, .problem = p });
+
     var prev_marks: std.StringHashMapUnmanaged(Mark) = .empty;
     for (old.marks) |m| try prev_marks.put(arena, m.ticket_id, m);
     var marks: std.ArrayList(Mark) = .empty;
@@ -130,6 +135,7 @@ fn render(arena: Allocator, c: Candidate) !Notice {
         .agents_down => try key(arena, "所有 implement agent 都不可用（额度或登录问题），工单暂停推进。\n{s}#/inbox", .{console_base}),
         .ci_red => try key(arena, "{s} 的 main 分支 CI 变红了。\n{s}#/inbox", .{ c.project_id, console_base }),
         .ticket_failed => try key(arena, "工单失败：{s}「{s}」\n{s}\n{s}#/issues/{s}", .{ tid, ttl, clip(c.ticket.?.last_error, detail_max), console_base, tid }),
+        .agent_problem => try key(arena, "智能体报告了问题：{s}\n{s}\n{s}#/issues/{s}", .{ c.problem.?.ticket_id, clip(c.problem.?.text, detail_max), console_base, c.problem.?.ticket_id }),
         .ticket_stuck => try key(arena, "工单在 {s} 阶段卡住超过 6 小时：{s}「{s}」\n{s}#/issues/{s}", .{ @tagName(c.ticket.?.stage), tid, ttl, console_base, tid }),
     };
     return .{ .key = c.key, .kind = c.kind, .title = titles.get(c.kind), .text = text };
@@ -142,6 +148,7 @@ const titles = std.EnumArray(Kind, []const u8).init(.{
     .ci_red = "Kobo: main CI red",
     .ticket_failed = "Kobo: ticket failed",
     .ticket_stuck = "Kobo: ticket stuck",
+    .agent_problem = "Kobo: agent reported a problem",
 });
 
 /// Telegram Bot API `sendMessage` body.
@@ -278,4 +285,20 @@ test "notify: telegram body and UTF-8-safe clipping" {
     try std.testing.expectEqualStrings("{\"chat_id\":\"42\",\"text\":\"T\\n全部\\\"不可用\\\"\",\"disable_web_page_preview\":true}", body);
     try std.testing.expectEqualStrings("支", clip("支付", 4));
     try std.testing.expectEqualStrings("ab", clip("ab", 4));
+}
+
+test "notify: an agent's problem report is announced once" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var l = ledger_mod.Ledger.init(std.testing.allocator);
+    defer l.deinit();
+    const c0 = try cycle(a, &l, null, .{ .now = 100 }, false);
+    const reported = [_]problems.Problem{.{ .key = "problem:P:gh is not logged in", .project_id = "P", .ticket_id = "P-T1", .text = "gh is not logged in", .at = 150 }};
+    const c1 = try cycle(a, &l, c0.next, .{ .now = 200, .problems = &reported }, false);
+    try std.testing.expectEqual(@as(usize, 1), c1.notices.len);
+    try std.testing.expectEqual(Kind.agent_problem, c1.notices[0].kind);
+    try std.testing.expect(std.mem.indexOf(u8, c1.notices[0].text, "gh is not logged in") != null);
+    const c2 = try cycle(a, &l, c1.next, .{ .now = 300, .problems = &reported }, false);
+    try std.testing.expectEqual(@as(usize, 0), c2.notices.len);
 }
