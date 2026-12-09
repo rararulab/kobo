@@ -37,6 +37,10 @@
             .url = "https://github.com/Hejsil/zig-clap/archive/8d97efa1ee1e575443c7888d5c38e1c3fc145cf5.tar.gz",
             .hash = "clap-0.12.0-oBajB7foAQDqlSwaSG5g0yq7xGbQARUsBk5T64gAOqP5",
         },
+        .pg = .{ // branch zig-0.16.0
+            .url = "https://github.com/karlseguin/pg.zig/archive/1f2bf9e5487b0884f907cd5a8cc751a02d5f7f9c.tar.gz",
+            .hash = "pg-0.0.0-Wp_7gRBNBwB5UeWisHZe3lpWmy9swOS61GYbZCtOXaLE",
+        },
         .sqlite = .{ // 3.54.1; not the .zip: Zig 0.16 cannot unpack one into an empty cache
             .url = "https://sqlite.org/2026/sqlite-autoconf-3540100.tar.gz",
             .hash = "N-V-__8AAIAUxgDw-ekdWkSyn-UlfnooAhAFgfPfuwjTrMp-",

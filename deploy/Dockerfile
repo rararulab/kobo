@@ -22,7 +22,6 @@ RUN npm install -g @anthropic-ai/claude-code @openai/codex @google/gemini-cli &&
 WORKDIR /src
 COPY build.zig build.zig.zon ./
 COPY src ./src
-COPY vendor ./vendor
 ARG GIT_SHA=dev
 # Baseline CPU: the build runner (e.g. Graviton) has features the node (Apple M-series) lacks.
 RUN zig build -Doptimize=ReleaseSafe -Dcpu=baseline -Dgit-sha=${GIT_SHA} && install -m 0755 zig-out/bin/kobo /usr/local/bin/kobo \

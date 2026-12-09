@@ -1,5 +1,0 @@
-pg.zig 1f2bf9e5487b0884f907cd5a8cc751a02d5f7f9c
-buffer.zig a0de50267550666dc126051f672a8f0b55c44083
-metrics.zig 6de29b83a750a06c438d268543e0e3c3c1b309da
-
-Local patch (grep "kobo patch"): Conn.last_affected, set from CommandComplete in Result.next.

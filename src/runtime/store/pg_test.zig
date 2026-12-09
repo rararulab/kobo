@@ -43,6 +43,11 @@ test "postgres store: stale writer merges, leases exclude, intake is claimed onc
     try std.testing.expectEqualStrings("- @boss: Use v2 routes", t1.human_feedback);
     try std.testing.expect(check.ledger.findTicket("P-T2") != null);
 
+    // Optimistic saves and leases rely on the changed-row count.
+    try std.testing.expectEqual(@as(i64, 0), try api.db.run("UPDATE intake_jobs SET actor = ?1 WHERE id = ?2", .{ "x", 999 }));
+    try api.db.exec("CREATE TEMP TABLE n(v BIGINT);");
+    try std.testing.expectEqual(@as(i64, 2), try api.db.run("INSERT INTO n(v) VALUES(?1), (?2)", .{ 1, @as(u32, 2) }));
+
     try std.testing.expect(try loop.leaseAcquire("P-T1", "host:a", 60));
     try std.testing.expect(!try api.leaseAcquire("P-T1", "host:b", 60));
     try std.testing.expect(try loop.leaseAcquire("P-T1", "host:a", 60));

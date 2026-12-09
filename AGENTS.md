@@ -21,7 +21,7 @@ Cleanup rounds: [.agents/skills/deslopify/SKILL.md](.agents/skills/deslopify/SKI
 - Respect strict acyclic Sans-I/O layer boundaries: `src/interface/` → `src/runtime/` (imperative I/O shell) → `src/engine/` (100% Sans-I/O) → `src/core/` (100% Sans-I/O). Zero `std.Io` / `std.fs` / `std.process` / `std.posix` / `std.Thread` / `std.c` anywhere in `src/core/` or `src/engine/`.
 - Scope files by directory, not by name prefix: a domain's parts go in `<layer>/<domain>/` (`engine/agent/health.zig`, never `engine/agent_health.zig`). A domain's entry point may sit beside its directory (`runtime/store.zig` + `runtime/store/`), as in Zig's std. Use the same domain name in every layer.
 - Use declarative dispatch (`std.StaticStringMap`, route tables, clap specs via `cli/args.zig`, driver/adapter tables) — never write `else if` command/route ladders.
-- Use the standard library, then a library (a `build.zig.zon` dependency; `vendor/` only for patched ones), before writing your own: `std.json.Stringify` for JSON (never `{s}` inside a JSON string), `runtime/http_post.zig` (curl) for HTTP calls, because `std.http.Client` in 0.16 breaks HTTPS behind a proxy.
+- Use the standard library, then a library (an unpatched `build.zig.zon` dependency), before writing your own: `std.json.Stringify` for JSON (never `{s}` inside a JSON string), `runtime/http_post.zig` (curl) for HTTP calls, because `std.http.Client` in 0.16 breaks HTTPS behind a proxy.
 - Never use `usize` in serialized domain structs (`src/core/model.zig`).
 - Never introduce unannotated `while (true)` loops; use explicit upper bounds.
 - Run `zig fmt build.zig src/ && zig build check` before finishing any ticket.

@@ -46,14 +46,6 @@ pub const Db = union(enum) {
         };
     }
 
-    /// Rows changed by the most recent INSERT/UPDATE/DELETE.
-    pub fn changes(self: *Db) i64 {
-        return switch (self.*) {
-            .sqlite => |*d| d.changes(),
-            .pg => |d| d.changes(),
-        };
-    }
-
     /// A write transaction that excludes other writers (SQLite `BEGIN IMMEDIATE`).
     pub fn begin(self: *Db) !void {
         return switch (self.*) {
@@ -72,10 +64,11 @@ pub const Db = union(enum) {
 
     /// Runs one statement that returns no rows; returns the number of rows it changed.
     pub fn run(self: *Db, sql: [:0]const u8, args: anytype) !i64 {
+        if (self.isPg()) return self.pg.run(sql, args);
         var st = try self.prepare(sql);
         defer st.deinit();
         try st.run(args);
-        return self.changes();
+        return self.sqlite.changes();
     }
 
     /// Rows of `sql` decoded as `Row`; iterate with `next`, then `deinit`.
