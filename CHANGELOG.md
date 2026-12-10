@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.20.0](https://github.com/rararulab/kobo/compare/v0.19.2...v0.20.0) (2026-12-10)
+
+
+### Features
+
+* **agents:** run yolo profiles of claude and codex with every permission ([#142](https://github.com/rararulab/kobo/issues/142)) ([b0227d4](https://github.com/rararulab/kobo/commit/b0227d45d007a18e56b8a862a48d9cf28ce6b862))
+* **agents:** show time and budget limits, and let agents report problems ([#143](https://github.com/rararulab/kobo/issues/143)) ([cc040bc](https://github.com/rararulab/kobo/commit/cc040bcc014b1e9e38651f267db3779cd3765b4c))
+* **agents:** sign in to Claude and ChatGPT from the console ([#140](https://github.com/rararulab/kobo/issues/140)) ([005afd0](https://github.com/rararulab/kobo/commit/005afd079a83bbc41ac6b775be0a34da872965ad))
+* **console:** give the console the public pages' night theme ([#134](https://github.com/rararulab/kobo/issues/134)) ([78daff9](https://github.com/rararulab/kobo/commit/78daff98762d633b41a4cd97ceb5b4416934b1d3))
+* **console:** one row and one credential per agent provider ([#139](https://github.com/rararulab/kobo/issues/139)) ([8ee735b](https://github.com/rararulab/kobo/commit/8ee735bf780e9a7e0a561fa15a2649dcf9aa3909))
+* **console:** redesign around Helix Mono, with an activity log ([#129](https://github.com/rararulab/kobo/issues/129)) ([88c5b3e](https://github.com/rararulab/kobo/commit/88c5b3ebbb4fc2fa2814ff911107b0486d1c9d81))
+* read agent runs as sessions and resume claude by session id ([#137](https://github.com/rararulab/kobo/issues/137)) ([1dc6078](https://github.com/rararulab/kobo/commit/1dc60788e0a3b956f7901ffdfb9fac62df18a4fc))
+* **web:** get the public site ready for visitors ([#131](https://github.com/rararulab/kobo/issues/131)) ([55aac1f](https://github.com/rararulab/kobo/commit/55aac1f536a15b9ed6ece64640fd2043dc99da85))
+* **web:** redesign the public pages as a street of workshops ([#132](https://github.com/rararulab/kobo/issues/132)) ([fdba50e](https://github.com/rararulab/kobo/commit/fdba50efd7fd793e0bee143fa9baffc799327682))
+
+
+### Bug Fixes
+
+* run on rara-linux (sandbox CPU requests, venture cluster path) ([#144](https://github.com/rararulab/kobo/issues/144)) ([5ab7982](https://github.com/rararulab/kobo/commit/5ab7982e651f006a875543ea3072aa7803b45bd5))
+* **sandbox:** fail on clone failure; refactor(mcp): schemas from argument structs ([#151](https://github.com/rararulab/kobo/issues/151)) ([2237454](https://github.com/rararulab/kobo/commit/22374543d05fee8b19406ccec4955f898cacd294))
+* tamper-guard bypasses, crashes on bad input, and stale MCP state ([#146](https://github.com/rararulab/kobo/issues/146)) ([c8b073f](https://github.com/rararulab/kobo/commit/c8b073ff6b875a2c5aab1ffb438934f79d6a27ff))
+* **venture:** give each venture its own Flux Kustomization ([#145](https://github.com/rararulab/kobo/issues/145)) ([dbe3cde](https://github.com/rararulab/kobo/commit/dbe3cde178b653bf869b4ec1421706172c78907a))
+* **web:** hide the sub-pixel gap under the street ([#133](https://github.com/rararulab/kobo/issues/133)) ([229efe8](https://github.com/rararulab/kobo/commit/229efe801eeedee04006463e3f30c9ec81f042bc))
+
+
+### Refactors
+
+* **console:** group the code by page and split the big files ([#136](https://github.com/rararulab/kobo/issues/136)) ([4d0c0f8](https://github.com/rararulab/kobo/commit/4d0c0f8115fe6af4aa02c61b79d4d7eef6f6578f))
+* drop dead code, use std helpers, remove the ssh sandbox backend ([#148](https://github.com/rararulab/kobo/issues/148)) ([47d0ff5](https://github.com/rararulab/kobo/commit/47d0ff5c481b00bad58e05ffacbfdd6417c4a0f0))
+* portable store JSON, one command runner, CLI/MCP through commands ([#149](https://github.com/rararulab/kobo/issues/149)) ([b96290d](https://github.com/rararulab/kobo/commit/b96290d00cfcf62a2fe5ce8eac77d30168515a0d))
+* scope zig modules into domain directories ([#135](https://github.com/rararulab/kobo/issues/135)) ([7521c7f](https://github.com/rararulab/kobo/commit/7521c7f84b448e5077ae07ba038b582b541bec45))
+* use zig-clap and std instead of hand-rolled helpers ([#138](https://github.com/rararulab/kobo/issues/138)) ([7a199eb](https://github.com/rararulab/kobo/commit/7a199ebf98321c271de5d72b5b18be1e23e73961))
+
 ## [0.19.2](https://github.com/rararulab/kobo/compare/v0.19.1...v0.19.2) (2026-12-08)
 
 
