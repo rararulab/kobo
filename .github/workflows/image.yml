@@ -20,7 +20,9 @@ on:
 
 concurrency:
   group: image-${{ inputs.version || 'main' }}
-  cancel-in-progress: ${{ !inputs.version }}
+  # Never cancel: main merges faster than a build on rara-linux finishes. A newer push waits
+  # (GitHub keeps only the latest pending run), so the running build still ships.
+  cancel-in-progress: false
 
 permissions:
   contents: read
