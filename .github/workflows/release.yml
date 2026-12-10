@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   release-please:
-    runs-on: ubuntu-latest
+    runs-on: rara-linux
     outputs:
       created: ${{ steps.rp.outputs.release_created }}
       tag: ${{ steps.rp.outputs.tag_name }}
@@ -30,30 +30,32 @@ jobs:
   verify:
     needs: release-please
     if: needs.release-please.outputs.created == 'true'
-    runs-on: ubuntu-latest
+    runs-on: rara-linux
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v5
         with:
+          cache: false # uploads to GitHub's cache stall from rara-linux
           install_args: zig
-      - run: zig build && zig build check && ./holdout/verify.sh
+      - run: tools/fetch_deps.sh >/dev/null && zig build && zig build check && ./holdout/verify.sh
 
   binaries:
     needs: [release-please, verify]
     strategy:
       matrix:
         include:
-          - { target: x86_64-linux, runner: ubuntu-latest }
-          - { target: aarch64-linux, runner: ubuntu-latest }
-          - { target: aarch64-macos, runner: ubuntu-latest } # zig cross-compiles, sqlite included
+          - { target: x86_64-linux, runner: rara-linux }
+          - { target: aarch64-linux, runner: rara-linux }
+          - { target: aarch64-macos, runner: rara-linux } # zig cross-compiles, sqlite included
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v5
         with:
+          cache: false # uploads to GitHub's cache stall from rara-linux
           install_args: zig
       - name: Build
-        run: zig build -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }} -Dcpu=baseline -Dgit-sha=${{ github.sha }}
+        run: tools/fetch_deps.sh >/dev/null && zig build -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }} -Dcpu=baseline -Dgit-sha=${{ github.sha }}
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -432,12 +432,12 @@ async function main() {
 
     await page.goto(baseUrl, { waitUntil: "networkidle" });
     // The landing page is the projects overview: live strip, one row per project.
-    await page.getByText("实时 · 工厂正在做什么").waitFor({ timeout: 10000 });
+    await page.getByText("最近动态", { exact: true }).waitFor({ timeout: 10000 });
     await page.getByText("Kobo Factory", { exact: true }).first().waitFor({ timeout: 5000 });
     await page.getByText("3 个需求，1 个已完成").waitFor({ timeout: 5000 });
     await page.getByText("把需求变成上线的软件").waitFor({ timeout: 5000 });
-    await page.getByText("可用智能体", { exact: true }).waitFor({ timeout: 5000 });
-    await page.getByRole("button", { name: /待你处理 1/ }).waitFor({ timeout: 5000 });
+    await page.getByText(/^可用智能体/).first().waitFor({ timeout: 5000 });
+    await page.getByRole("button", { name: "去决定" }).first().waitFor({ timeout: 5000 });
     await page.getByText(/上线了/).first().waitFor({ timeout: 5000 });
 
     const assertCleanDom = async (label) => {
@@ -485,30 +485,29 @@ async function main() {
     await assertCleanDom("board-light");
     await page.screenshot({ path: path.join(outDir, "board-light.png") });
     await page.getByRole("button", { name: "总览", exact: true }).first().click();
-    await page.getByText("实时 · 工厂正在做什么").waitFor({ timeout: 5000 });
+    await page.getByText("最近动态", { exact: true }).waitFor({ timeout: 5000 });
     await assertCleanDom("overview-dark");
     await page.screenshot({ path: path.join(outDir, "overview-dark.png") });
     await page.getByRole("button", { name: "项目", exact: true }).first().click();
-    await page.getByText("每日 不限").first().waitFor({ timeout: 5000 });
+    await page.getByText(/每日\s*不限/).first().waitFor({ timeout: 5000 });
     await page.screenshot({ path: path.join(outDir, "projects-dark.png") });
     await page.getByRole("button", { name: "切换主题" }).click();
 
     // Check Agents & Runtimes view
     await page.getByRole("button", { name: "智能体", exact: true }).first().click();
-    await page.getByText("Claude · 开发").first().waitFor({ timeout: 5000 });
+    // One row per provider; agy (not in the image) is left out.
+    await page.getByText("Claude", { exact: true }).first().waitFor({ timeout: 5000 });
     await page.getByText("未接入 · 还没登录，点「接入」").first().waitFor({ timeout: 5000 });
-    await page.getByText("显示其余 2 个").waitFor({ timeout: 5000 });
     const agentsText = await page.locator("main").innerText();
     for (const banned of ["missing", "0/1 成功", "agy-impl", "路由组", "分工顺序"]) {
       if (agentsText.includes(banned)) throw new Error(`[agents] should not show "${banned}" before expanding`);
     }
-    // Usable agents lead; unsupported agy stays folded.
-    if (agentsText.indexOf("Codex · 开发") > agentsText.indexOf("Claude · 开发")) {
+    // Usable agents lead.
+    if (agentsText.indexOf("Codex") > agentsText.indexOf("Claude")) {
       throw new Error("[agents] connected codex should be listed before unconnected claude");
     }
     await assertCleanDom("agents-light");
     await page.screenshot({ path: path.join(outDir, "agents-light.png"), fullPage: true });
-    await page.getByText("显示其余 2 个").click();
     await page.getByRole("button", { name: "高级" }).click();
     await page.getByText("分工顺序").waitFor({ timeout: 5000 });
     await page.getByRole("button", { name: "切换主题" }).click();
@@ -535,14 +534,14 @@ async function main() {
     await mobilePage.getByText("META-T3").first().waitFor({ timeout: 10000 });
     await mobilePage.screenshot({ path: path.join(outDir, "mobile-board-dark.png") });
     await mobilePage.goto(`${baseUrl}/#/agents`, { waitUntil: "networkidle" });
-    await mobilePage.getByText("Claude · 开发").first().waitFor({ timeout: 10000 });
+    await mobilePage.getByText("Claude", { exact: true }).first().waitFor({ timeout: 10000 });
     const agentsOverflow = await mobilePage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     if (agentsOverflow > 2) throw new Error(`[mobile-agents] Horizontal overflow (${agentsOverflow}px)`);
     await mobilePage.screenshot({ path: path.join(outDir, "mobile-agents.png"), fullPage: true });
     await mobileCtx.close();
 
     // Production at v0.19.0: every agent failed with an auth error, so none is connected. The
-    // overview must say so and offer 去接入, not just "智能体都不可用".
+    // overview must say so and offer 接入智能体, not just "智能体都不可用".
     const unconnected = structuredClone(MOCK_TELEMETRY);
     for (const p of unconnected.gateway.profiles) {
       if (p.kind !== "agy") p.unavailable_reason = "auth: Not logged in";
@@ -562,7 +561,7 @@ async function main() {
       pg.on("pageerror", (err) => errors.push(`${name} pageerror: ${err.message}`));
       await pg.goto(baseUrl, { waitUntil: "networkidle" });
       await pg.getByText("还没有接入智能体，工厂停下了。").waitFor({ timeout: 10000 });
-      await pg.getByRole("button", { name: "去接入" }).waitFor({ timeout: 5000 });
+      await pg.getByRole("button", { name: "接入智能体" }).waitFor({ timeout: 5000 });
       const overflow = await pg.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       if (overflow > 2) throw new Error(`[${name}] Horizontal overflow (${overflow}px)`);
       const shot = async (theme) =>

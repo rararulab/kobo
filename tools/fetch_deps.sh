@@ -15,11 +15,16 @@ fetch_all() {
     if [[ $url == git+* ]]; then
       url=${url#git+}
       git init -q "$src"
-      git -C "$src" fetch -q --depth 1 "${url%#*}" "${url#*#}"
+      # Bounded retries: TLS handshakes from rara-linux fail now and then.
+      for try in 1 2 3 4; do
+        git -C "$src" fetch -q --depth 1 "${url%#*}" "${url#*#}" && break
+        [[ $try == 4 ]] && exit 1
+        sleep 5
+      done
       git -C "$src" checkout -q FETCH_HEAD
       rm -rf "$src/.git"
     else
-      curl -fsSL --retry 3 -o "$src" "$url"
+      curl -fsSL --retry 4 --retry-all-errors -o "$src" "$url"
     fi
     hash=$(zig fetch "$src")
     echo "$hash"
