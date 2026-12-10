@@ -10,6 +10,7 @@ const store_mod = @import("../runtime/store.zig");
 const store_copy = @import("../runtime/store/copy.zig");
 const gateway_mod = @import("../runtime/gateway.zig");
 const sandbox_mod = @import("../runtime/sandbox.zig");
+const k8s_gc = @import("../runtime/sandbox/k8s_gc.zig");
 const github_io = @import("../runtime/github_io.zig");
 const telemetry_mod = @import("../runtime/ops/telemetry.zig");
 const driver = @import("../runtime/driver.zig");
@@ -257,6 +258,10 @@ fn cmdLoop(ctx: *Context, argv: []const []const u8) !void {
         try ctx.out.print("  pool: tickets={d} live={d} waiting_human={d}\n", .{ sum.tickets_processed, sum.tickets_live, sum.tickets_waiting_human });
         const pruned = try sandbox_mod.pruneTerminal(ctx.gpa, ctx.io, ctx.state_dir, ctx.store.ledger.tickets.items);
         if (pruned > 0) try ctx.out.print("  gc: pruned {d} sandbox(es) or parked build caches\n", .{pruned});
+        if (p.args.@"ci-sync" != 0 and hooks.sandbox_policy.backend == .k8s) {
+            const orphans = try k8s_gc.deleteOrphanPods(ctx.store, hooks.sandbox_policy.k8s_namespace);
+            if (orphans > 0) try ctx.out.print("  gc: deleted {d} orphaned sandbox pod(s)\n", .{orphans});
+        }
         if (p.args.@"issue-sync" != 0) {
             const lc = try repo_sync_io.syncAllIssueLifecycle(ctx.store, home, p.args.repo);
             if (lc.updated + lc.failed > 0) try ctx.out.print("  issues: labels updated={d} failed={d}\n", .{ lc.updated, lc.failed });
