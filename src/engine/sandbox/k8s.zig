@@ -129,6 +129,17 @@ fn ticketPrefix(buf: *[63]u8, ticket_id: []const u8) usize {
     return n;
 }
 
+/// kubectl's message when `--pod-running-timeout` passed before the pod ran (it stayed Pending:
+/// no node had room, or its image would not pull).
+pub fn podNeverStarted(kubectl_stderr: []const u8) bool {
+    return std.mem.indexOf(u8, kubectl_stderr, "timed out waiting for the condition") != null;
+}
+
+test "a pod kubectl gave up on is told apart from a failed run" {
+    try std.testing.expect(podNeverStarted("error: timed out waiting for the condition\n"));
+    try std.testing.expect(!podNeverStarted("tests failed: 3\n"));
+}
+
 /// A sandbox pod is orphaned when the worker process that started it no longer holds any lease:
 /// it died mid-run (a rollout, a crash, a container restart) and `kubectl run --rm` never cleaned
 /// up. A restarted worker gets a new owner id, so its old pods are orphans even while the same

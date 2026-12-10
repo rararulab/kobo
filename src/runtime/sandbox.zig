@@ -286,7 +286,18 @@ fn execK8s(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
     defer gpa.free(overrides);
     const argv = try k8s_sandbox.kubectlArgvAlloc(gpa, spec, overrides);
     defer gpa.free(argv);
-    return runner.runArgv(gpa, io, argv, req.handle.workspace_dir, req.log, req.run_id, req.summary_cmd, &.{});
+    var out = try runner.runArgv(gpa, io, argv, req.handle.workspace_dir, req.log, req.run_id, req.summary_cmd, &.{});
+    if (out.passed) return out;
+    // `--rm` only fires once kubectl attached: a pod kubectl gave up on (unschedulable, image
+    // pull) would start later with nobody reading it, so delete it either way.
+    _ = proc.ok(gpa, io, null, &.{ "kubectl", "delete", "pod", spec.name, "-n", p.k8s_namespace, "--ignore-not-found", "--wait=false" });
+    // A pod that never ran is the cluster's failure, not the agent's or the ticket's: an error
+    // leaves both untouched (no cooldown strike, no retry used) and the ticket runs next cycle.
+    if (k8s_sandbox.podNeverStarted(out.stderr)) {
+        out.deinit(gpa);
+        return error.SandboxPodNotStarted;
+    }
+    return out;
 }
 
 /// The profile's own home when `<pvc_root>/agent-homes/<id>` exists on the volume (the worker
