@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.20.1](https://github.com/rararulab/kobo/compare/v0.20.0...v0.20.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **ci:** a run GitHub never started is an outage, not red CI ([#155](https://github.com/rararulab/kobo/issues/155)) ([4f2d7fe](https://github.com/rararulab/kobo/commit/4f2d7fe49d947445ac445064edf20ae008199983))
+* **sandbox:** GC orphaned k8s pods by lease owner, and run it ([#153](https://github.com/rararulab/kobo/issues/153)) ([2aba92b](https://github.com/rararulab/kobo/commit/2aba92b47ec89c53d7b13b35279e24d259b93e79))
+
 ## [0.20.0](https://github.com/rararulab/kobo/compare/v0.19.2...v0.20.0) (2026-12-10)
 
 
