@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.2](https://github.com/rararulab/kobo/compare/v0.20.1...v0.20.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **sandbox:** a k8s pod that never started is not the agent's failure, and is deleted ([#157](https://github.com/rararulab/kobo/issues/157)) ([9297941](https://github.com/rararulab/kobo/commit/92979411242099a736acad9c831f26646e57cfbb))
+
 ## [0.20.1](https://github.com/rararulab/kobo/compare/v0.20.0...v0.20.1) (2026-12-10)
 
 
