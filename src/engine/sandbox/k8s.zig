@@ -35,7 +35,12 @@ pub const PodSpec = struct {
     cpu: []const u8 = "2",
     memory: []const u8 = "4Gi",
     deadline_s: u32 = 3600,
+    /// The lease owner (`<host>:<nonce>`, `runtime/pool/leases.zig`) of the worker running this pod,
+    /// written to `lease_owner_annotation`; "" for runs outside a ticket lease (intake planning).
+    lease_owner: []const u8 = "",
 };
+
+pub const lease_owner_annotation = std.meta.fieldNames(Annotations)[0];
 
 pub const EnvVar = struct { name: []const u8, value: []const u8 };
 
@@ -124,30 +129,22 @@ fn ticketPrefix(buf: *[63]u8, ticket_id: []const u8) usize {
     return n;
 }
 
-/// A sandbox pod is orphaned when no ticket with a live lease could have started it: its worker
-/// died mid-run (a rollout, a crash) and `kubectl run --rm` never cleaned it up. A pod's lease is
-/// taken before the pod starts, so list pods first, then read leases.
-pub fn isOrphanPod(pod_name: []const u8, leased_ticket_ids: []const []const u8) bool {
-    if (!std.mem.startsWith(u8, pod_name, "sbx-")) return false;
-    const hash_len = "-01234567".len;
-    var buf: [63]u8 = undefined;
-    for (leased_ticket_ids) |tid| {
-        const n = ticketPrefix(&buf, tid);
-        if (pod_name.len == n + hash_len and std.mem.startsWith(u8, pod_name, buf[0..n]) and pod_name[n] == '-') return false;
-    }
+/// A sandbox pod is orphaned when the worker process that started it no longer holds any lease:
+/// it died mid-run (a rollout, a crash, a container restart) and `kubectl run --rm` never cleaned
+/// up. A restarted worker gets a new owner id, so its old pods are orphans even while the same
+/// ticket is leased again. Pods with no owner (intake planning) are left to their deadline. List
+/// pods first, then read leases: a lease is taken before its pod starts.
+pub fn isOrphanPod(pod_owner: []const u8, live_owners: []const []const u8) bool {
+    if (pod_owner.len == 0) return false;
+    for (live_owners) |o| if (std.mem.eql(u8, o, pod_owner)) return false;
     return true;
 }
 
-test "a sandbox pod is orphaned only when no leased ticket owns it" {
-    var buf: [63]u8 = undefined;
-    const t1 = podName(&buf, "META-T1", "impl-META-T1-3", 1);
-    try std.testing.expect(!isOrphanPod(t1, &.{ "META-T12", "META-T1" }));
-    try std.testing.expect(isOrphanPod(t1, &.{"META-T12"})); // a longer id never claims a shorter one
-    try std.testing.expect(isOrphanPod(t1, &.{}));
-    var buf2: [63]u8 = undefined;
-    const t12 = podName(&buf2, "META-T12", "verify-META-T12-4", 2);
-    try std.testing.expect(isOrphanPod(t12, &.{"META-T1"}));
-    try std.testing.expect(!isOrphanPod("kobo-worker-0", &.{})); // not a sandbox pod
+test "a sandbox pod is orphaned only when its owner holds no lease" {
+    try std.testing.expect(!isOrphanPod("worker-a:01", &.{ "worker-b:02", "worker-a:01" }));
+    try std.testing.expect(isOrphanPod("worker-a:01", &.{"worker-a:02"})); // same host, restarted process
+    try std.testing.expect(isOrphanPod("worker-a:01", &.{}));
+    try std.testing.expect(!isOrphanPod("", &.{})); // no owner: not a ticket run
 }
 
 /// `kubectl run` argv; `overrides` from `overridesJsonAlloc`. Caller frees the slice only.
@@ -173,7 +170,10 @@ pub fn overridesJsonAlloc(gpa: Allocator, spec: PodSpec) ![]u8 {
     const n_env_from: usize = if (spec.secret_profile.len == 0) 0 else if (profile_secret == null) 1 else 2;
     const doc = .{
         .apiVersion = "v1",
-        .metadata = .{ .labels = .{ .@"app.kubernetes.io/part-of" = "kobo", .@"app.kubernetes.io/component" = "sandbox" } },
+        .metadata = .{
+            .labels = .{ .@"app.kubernetes.io/part-of" = "kobo", .@"app.kubernetes.io/component" = "sandbox" },
+            .annotations = if (spec.lease_owner.len > 0) Annotations{ .@"kobo/lease-owner" = spec.lease_owner } else null,
+        },
         .spec = .{
             .serviceAccountName = spec.service_account,
             .automountServiceAccountToken = false,
@@ -205,6 +205,8 @@ pub fn overridesJsonAlloc(gpa: Allocator, spec: PodSpec) ![]u8 {
     };
     return std.json.Stringify.valueAlloc(gpa, doc, .{ .emit_null_optional_fields = false });
 }
+
+const Annotations = struct { @"kobo/lease-owner": []const u8 };
 
 /// Optional: a pod starts (without those keys) when the secret does not exist. Referencing a
 /// secret by name needs no RBAC on the pod creator's side; the kubelet reads it.
@@ -295,12 +297,17 @@ test "sandbox pod: only agent pods get the optional credential secrets as envFro
     var pod_buf: [63]u8 = undefined;
     const login = loginPodName(&pod_buf, "x" ** max_profile_id_len).?;
     try std.testing.expect(login.len <= 63 and std.mem.startsWith(u8, login, "kobo-login-"));
-    try std.testing.expect(!isOrphanPod(login, &.{}));
 
     const base: PodSpec = .{ .name = "sbx-t", .namespace = "kobo", .image = "i", .pvc = "p", .pvc_root = "/work", .workspace = "/work/repo/ws", .argv = &.{"true"} };
     const verify = try overridesJsonAlloc(gpa, base);
     defer gpa.free(verify);
     try std.testing.expect(std.mem.indexOf(u8, verify, "envFrom") == null);
+    try std.testing.expect(std.mem.indexOf(u8, verify, "annotations") == null);
+    var owned = base;
+    owned.lease_owner = "kobo-worker-0:ab12";
+    const owned_json = try overridesJsonAlloc(gpa, owned);
+    defer gpa.free(owned_json);
+    try std.testing.expect(std.mem.indexOf(u8, owned_json, "\"annotations\":{\"kobo/lease-owner\":\"kobo-worker-0:ab12\"}") != null);
 
     var spec = base;
     spec.secret_profile = "Codex_B";

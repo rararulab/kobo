@@ -43,6 +43,8 @@ pub const SandboxPolicy = struct {
     /// The agent profile this run is for ("" for verify/holdout runs). k8s mounts that profile's own
     /// home (`agent-homes/<id>`) when the volume has one, so a pod sees only its own agent login.
     agent_profile: []const u8 = "",
+    /// The pool's lease owner id: k8s pods carry it so `sandbox/k8s_gc.zig` can find orphans.
+    lease_owner: []const u8 = "",
 
     /// k8s sandbox settings from KOBO_NAMESPACE / KOBO_SANDBOX_{IMAGE,PVC,PVC_ROOT,RUNTIME_CLASS}.
     pub fn withK8sEnv(self: SandboxPolicy, env: ?*const std.process.Environ.Map) SandboxPolicy {
@@ -278,6 +280,7 @@ fn execK8s(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
         .cpu = p.cpu_limit,
         .home_sub_path = agentHomeSubPath(io, &home_buf, p),
         .secret_profile = p.agent_profile,
+        .lease_owner = p.lease_owner,
     };
     const overrides = try k8s_sandbox.overridesJsonAlloc(gpa, spec);
     defer gpa.free(overrides);

@@ -166,6 +166,7 @@ fn agentStarvedStages(store: *store_mod.Store, hooks: driver.StepHooks) !std.Enu
 fn workerLoop(shared: *SharedPoolState, worker_id: usize) void {
     var hooks = shared.options.hooks;
     hooks.ledger_mutex = &shared.mutex;
+    hooks.sandbox_policy.lease_owner = shared.owner;
     if (shared.options.serialize_verify) {
         hooks.verify_mutex = &shared.verify_mutex;
     } else {
