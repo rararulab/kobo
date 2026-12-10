@@ -20,9 +20,7 @@ on:
 
 concurrency:
   group: image-${{ inputs.version || 'main' }}
-  # Never cancel: main merges faster than a build on rara-linux finishes. A newer push waits
-  # (GitHub keeps only the latest pending run), so the running build still ships.
-  cancel-in-progress: false
+  cancel-in-progress: ${{ !inputs.version }}
 
 permissions:
   contents: read
@@ -33,7 +31,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { platform: linux/amd64, runner: rara-linux, arch: amd64 }
+          - { platform: linux/amd64, runner: ubuntu-latest, arch: amd64 }
+          - { platform: linux/arm64, runner: ubuntu-24.04-arm, arch: arm64 } # local-rara (Apple Silicon)
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -52,14 +51,14 @@ jobs:
           build-args: GIT_SHA=${{ github.sha }}
           push: true
           tags: ghcr.io/rararulab/kobo:${{ github.sha }}-${{ matrix.arch }}
-          # ponytail: no layer cache. Big uploads from rara-linux to GitHub stall (gha and ghcr cache
-          # both hung); Harbor in-cluster handed buildkit anonymous tokens. Add one back once either works.
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
       - name: Smoke the image
         run: docker run --rm --entrypoint kobo ghcr.io/rararulab/kobo:${{ github.sha }}-${{ matrix.arch }} version
 
   manifest:
     needs: build
-    runs-on: rara-linux
+    runs-on: ubuntu-latest
     steps:
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -67,12 +66,11 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # amd64 only: Kobo and its sandboxes run on rara-linux (x86_64).
-      - name: Publish tags
+      - name: Publish multi-arch tags
         env:
           VERSION: ${{ inputs.version }}
         run: |
           docker buildx imagetools create \
             -t ghcr.io/rararulab/kobo:${{ github.sha }} -t ghcr.io/rararulab/kobo:latest \
             ${VERSION:+-t ghcr.io/rararulab/kobo:$VERSION} \
-            ghcr.io/rararulab/kobo:${{ github.sha }}-amd64
+            ghcr.io/rararulab/kobo:${{ github.sha }}-amd64 ghcr.io/rararulab/kobo:${{ github.sha }}-arm64

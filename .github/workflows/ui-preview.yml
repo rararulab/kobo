@@ -18,13 +18,12 @@ permissions:
 
 jobs:
   ui-preview:
-    runs-on: rara-linux
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v5
         with:
-          cache: false # uploads to GitHub's cache stall from rara-linux
           install_args: bun
       - uses: actions/setup-node@v4
         with:
@@ -42,9 +41,6 @@ jobs:
 
       - name: Upload UI preview screenshots
         if: always()
-        # Uploads from rara-linux to GitHub can stall; the screenshots must not fail the check.
-        continue-on-error: true
-        timeout-minutes: 5
         uses: actions/upload-artifact@v4
         with:
           name: kobo-ui-preview-${{ github.run_id }}
