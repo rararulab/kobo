@@ -10,11 +10,6 @@ pub const max_conflict_files_listed: u32 = 20;
 const conflict_marker = "KOBO-REBASE-CONFLICT";
 const conflict_exit: u8 = 3;
 
-/// Only a workspace that already existed (a retry) and is a real clone needs a refresh.
-pub fn shouldRefresh(reused: bool, isolated_clone: bool) bool {
-    return reused and isolated_clone;
-}
-
 /// A branch name safe to splice into a shell script and a refspec unquoted.
 pub fn isSafeBranch(name: []const u8) bool {
     if (name.len == 0 or name.len > 200 or name[0] == '-' or name[0] == '/') return false;
@@ -79,12 +74,8 @@ pub fn promptWithNoteAlloc(gpa: Allocator, prompt: []const u8, note: []const u8)
     return std.fmt.allocPrint(gpa, "{s}\n\n## Workspace is behind main — fix this first\n{s}", .{ prompt, note });
 }
 
-test "workspace refresh: retries only, safe branch names, conflict note lists the files" {
+test "workspace refresh: safe branch names, conflict note lists the files" {
     const gpa = std.testing.allocator;
-    try std.testing.expect(shouldRefresh(true, true));
-    try std.testing.expect(!shouldRefresh(false, true));
-    try std.testing.expect(!shouldRefresh(true, false));
-
     try std.testing.expect(isSafeBranch("main") and isSafeBranch("release/1.x"));
     try std.testing.expect(!isSafeBranch("") and !isSafeBranch("-x") and !isSafeBranch("a..b") and !isSafeBranch("m'; rm -rf /"));
 

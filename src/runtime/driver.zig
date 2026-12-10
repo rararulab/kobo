@@ -509,7 +509,7 @@ fn resolveCandidateSha(gpa: Allocator, io: Io, env: *const ExecEnv, repo_path: [
     defer gpa.free(msg);
     // The workspace is model-written: git there runs hardened (`engine/sandbox/git_guard.zig`); a
     // refused config is `error.HostileGitConfig`, which fails the implement step.
-    if (env.sandbox) |sb| if (sb.isolated_clone) return commitOrHead(gpa, io, sb.workspace_dir, msg, true);
+    if (env.sandbox) |sb| return commitOrHead(gpa, io, sb.workspace_dir, msg, true);
     if (env.worktree) |w| if (w.isolated) return commitOrHead(gpa, io, w.path, msg, false);
     return runner.gitHeadSha(gpa, io, repo_path);
 }
