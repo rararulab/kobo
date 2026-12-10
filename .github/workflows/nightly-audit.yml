@@ -7,15 +7,14 @@ on:
 
 jobs:
   nightly-audit:
-    runs-on: rara-linux
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v5
         with:
-          cache: false # uploads to GitHub's cache stall from rara-linux
           install_args: zig
       - name: Build & Architectural Gate (zig build check)
-        run: tools/fetch_deps.sh >/dev/null && zig build && zig build check
+        run: zig build && zig build check
       - name: Black-Box Holdout & Nightly Audit
         run: |
           ./holdout/verify.sh
