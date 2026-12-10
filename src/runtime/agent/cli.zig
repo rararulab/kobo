@@ -202,7 +202,6 @@ test "agent_cli resumes only the same profile's implement session in a ticket sa
         .root_dir = try gpa.dupe(u8, root),
         .workspace_dir = try gpa.dupe(u8, root),
         .effective_backend = .none,
-        .isolated_clone = false,
     };
     defer h.deinit(gpa);
     const gem: AgentProfile = .{ .id = "gem", .kind = .gemini };

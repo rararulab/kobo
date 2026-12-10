@@ -8,6 +8,7 @@ const runner = @import("runner.zig");
 const RunLog = @import("store/run_log.zig").RunLog;
 const model = @import("../core/model.zig");
 const git_ws = @import("sandbox/git_ws.zig");
+const proc = @import("proc.zig");
 
 /// Pluggable Sandbox Driver Interface (docker / k8s / seatbelt / none).
 /// Subagents run inside an independent `git clone --no-hardlinks` workspace + OS/container/SSH boundary,
@@ -61,7 +62,6 @@ pub const SandboxHandle = struct {
     root_dir: []u8,
     workspace_dir: []u8,
     effective_backend: SandboxBackend,
-    isolated_clone: bool,
     /// The workspace existed before this provision (a retry or a later step), so it may be stale.
     reused: bool = false,
 
@@ -148,7 +148,7 @@ pub fn provision(
     const effective = resolveBackendForPolicy(gpa, io, policy);
 
     if (Io.Dir.cwd().access(io, workspace_dir, .{})) |_| {
-        return .{ .ticket_id = try gpa.dupe(u8, ticket_id), .root_dir = root_dir, .workspace_dir = workspace_dir, .effective_backend = effective, .isolated_clone = true, .reused = true };
+        return .{ .ticket_id = try gpa.dupe(u8, ticket_id), .root_dir = root_dir, .workspace_dir = workspace_dir, .effective_backend = effective, .reused = true };
     } else |_| {}
 
     try Io.Dir.cwd().createDirPath(io, root_dir);
@@ -158,10 +158,12 @@ pub fn provision(
         try std.fmt.allocPrint(gpa, "{s}/{s}", .{ cwd_abs, repo_path });
     defer gpa.free(src_abs);
 
-    const cloned = probeCommand(gpa, io, &.{ "git", "clone", "--no-hardlinks", src_abs, workspace_dir });
-    if (!cloned) try Io.Dir.cwd().createDirPath(io, workspace_dir);
-
-    return .{ .ticket_id = try gpa.dupe(u8, ticket_id), .root_dir = root_dir, .workspace_dir = workspace_dir, .effective_backend = effective, .isolated_clone = cloned };
+    // An agent in an empty workspace burns a run and commits nothing, so a failed clone fails.
+    if (!proc.ok(gpa, io, null, &.{ "git", "clone", "--no-hardlinks", src_abs, workspace_dir })) {
+        Io.Dir.cwd().deleteTree(io, workspace_dir) catch {};
+        return error.SandboxCloneFailed;
+    }
+    return .{ .ticket_id = try gpa.dupe(u8, ticket_id), .root_dir = root_dir, .workspace_dir = workspace_dir, .effective_backend = effective };
 }
 
 /// Deletes sandboxes of terminal tickets (live/failed/cancelled). A ticket parked at a human gate
@@ -301,7 +303,6 @@ fn execDirect(gpa: Allocator, io: Io, req: ExecRequest) !runner.RunOutcome {
 /// Fetches the workspace's HEAD into the host repo as `factory/<ticket>` (hardened: the fetch's
 /// upload-pack runs on the model-written workspace) and returns the sha the host now holds.
 pub fn fetchVerifiedCommitToHost(gpa: Allocator, io: Io, host_repo_path: []const u8, handle: *const SandboxHandle) ![]u8 {
-    if (!handle.isolated_clone) return git_ws.headSha(gpa, io, handle.workspace_dir);
     const dst = try std.fmt.allocPrint(gpa, "refs/heads/factory/{s}", .{handle.ticket_id});
     defer gpa.free(dst);
     return git_ws.fetchToHost(gpa, io, host_repo_path, handle.workspace_dir, "HEAD", dst);
@@ -313,7 +314,7 @@ pub fn fetchVerifiedCommitToHost(gpa: Allocator, io: Io, host_repo_path: []const
 /// filters. The worker only pushes a ref, with the workspace's hooks off. Returns the implementer
 /// note on a conflict (the rebase is aborted; caller frees), else null.
 pub fn refreshWorkspace(gpa: Allocator, io: Io, host_repo_path: []const u8, handle: *const SandboxHandle, policy: SandboxPolicy, log: *RunLog, run_id: []const u8) !?[]u8 {
-    if (!workspace_refresh.shouldRefresh(handle.reused, handle.isolated_clone)) return null;
+    if (!handle.reused) return null; // a fresh clone is already on the latest default branch
     const head = std.process.run(gpa, io, .{ .argv = &.{ "git", "symbolic-ref", "--short", "HEAD" }, .cwd = .{ .path = host_repo_path } }) catch return null;
     defer gpa.free(head.stdout);
     defer gpa.free(head.stderr);
@@ -395,7 +396,6 @@ test "sandbox driver isolates workspace" {
     defer store.deinit();
     var handle = try provision(gpa, io, repo_dir, state_dir, "SBX-T1", policy);
     defer handle.deinit(gpa);
-    try std.testing.expect(handle.isolated_clone);
 
     var ok_run = try execInSandbox(gpa, io, &handle, policy, &.{ "/bin/sh", "-c", "echo inside-ok > app.txt" }, store.runs, "sbx-ok", "write inside", &.{});
     defer ok_run.deinit(gpa);
@@ -456,6 +456,17 @@ test "sandbox refresh rebases a reused workspace onto the latest main and report
     defer gpa.free(note);
     try std.testing.expect(std.mem.startsWith(u8, note, "Rebase onto origin/main conflicted in files: a.txt."));
     try testSh(gpa, io, ws, "test ! -d .git/rebase-merge && test ! -d .git/rebase-apply && grep -qx ws2 a.txt");
+}
+
+test "sandbox provision fails when the repo cannot be cloned, leaving no workspace to reuse" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const base = ".factory/test-sandbox-noclone";
+    Io.Dir.cwd().deleteTree(io, base) catch {};
+    defer Io.Dir.cwd().deleteTree(io, base) catch {};
+    try Io.Dir.cwd().createDirPath(io, base ++ "/not-a-repo");
+    const policy: SandboxPolicy = .{ .backend = .none };
+    for (0..2) |_| try std.testing.expectError(error.SandboxCloneFailed, provision(gpa, io, base ++ "/not-a-repo", base ++ "/state", "N-T1", policy));
 }
 
 test "sandbox GC prunes terminal tickets and only the build cache of ones awaiting a human" {
