@@ -35,6 +35,9 @@ pub const CiSyncSummary = struct {
     incidents_opened: u32 = 0,
     incidents_resolved: u32 = 0,
     main_ci_red: bool = false,
+    /// A default-branch run failed without running a step: GitHub Actions is down (billing,
+    /// spending limit, runners). Such runs are no verdict; Kobo only waits (no self-upgrade).
+    ci_outage: bool = false,
 };
 
 pub fn isFactoryCandidateBranch(branch: []const u8) bool {
@@ -83,6 +86,43 @@ pub fn decideCiRunEvent(branch: []const u8, conclusion: []const u8, event: []con
 }
 
 pub fn applyCiRunsJson(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: []const u8) !CiSyncSummary {
+    return applyCiRunsJsonOutages(l, project_id, raw_json, &.{});
+}
+
+/// Run ids whose jobs the runtime must read (`gh run view <id> --json jobs`) to tell an outage from
+/// a code failure: every failed default-branch push run. Caller frees.
+/// ponytail: one `gh` call per failed run, at most `default_run_limit`; cache by run id if it costs.
+pub fn outageCandidates(gpa: Allocator, raw_json: []const u8) ![]u64 {
+    var parsed = std.json.parseFromSlice([]const GhRun, gpa, raw_json, .{ .ignore_unknown_fields = true }) catch return error.InvalidCiJson;
+    defer parsed.deinit();
+    var ids: std.ArrayList(u64) = .empty;
+    errdefer ids.deinit(gpa);
+    for (parsed.value) |run| {
+        if (!isDefaultBranch(run.headBranch) or !decideCiRunEvent(run.headBranch, run.conclusion, run.event).should_alert) continue;
+        try ids.append(gpa, run.databaseId);
+    }
+    limits.assert(ids.items.len <= parsed.value.len);
+    return ids.toOwnedSlice(gpa);
+}
+
+const GhJob = struct { conclusion: ?[]const u8 = null, steps: []const struct {} = &.{} };
+
+/// `gh run view --json jobs` of a failed run: true when GitHub started none of its jobs (no job ran
+/// a step, as in the 2026-12-08 billing block). A run without jobs is a broken workflow file.
+pub fn neverStarted(gpa: Allocator, jobs_json: []const u8) !bool {
+    var parsed = std.json.parseFromSlice(struct { jobs: []const GhJob }, gpa, jobs_json, .{ .ignore_unknown_fields = true }) catch return error.InvalidCiJson;
+    defer parsed.deinit();
+    var counted: u32 = 0;
+    for (parsed.value.jobs) |job| {
+        if (std.mem.eql(u8, job.conclusion orelse "", "skipped")) continue;
+        if (job.steps.len > 0) return false;
+        counted += 1;
+    }
+    return counted > 0;
+}
+
+/// `applyCiRunsJson`, with `outage_ids` (runs that never started) taken as no verdict.
+pub fn applyCiRunsJsonOutages(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: []const u8, outage_ids: []const u64) !CiSyncSummary {
     limits.assert(project_id.len > 0);
     var parsed = std.json.parseFromSlice([]const GhRun, l.gpa, raw_json, .{ .ignore_unknown_fields = true }) catch return error.InvalidCiJson;
     defer parsed.deinit();
@@ -95,6 +135,10 @@ pub fn applyCiRunsJson(l: *ledger_mod.Ledger, project_id: []const u8, raw_json: 
         sum.runs_checked += 1;
         if (isFactoryCandidateBranch(run.headBranch) or isPullRequestEvent(run.event)) continue;
         if (isNonVerdictConclusion(run.conclusion)) continue;
+        if (std.mem.indexOfScalar(u64, outage_ids, run.databaseId) != null) {
+            sum.ci_outage = true;
+            continue;
+        }
 
         const wf = if (run.workflowName.len > 0) run.workflowName else "default";
         if (try markLatestSeen(l.gpa, &seen_latest, wf, run.headBranch)) continue;
@@ -274,6 +318,40 @@ test "ci_watch supersedes recovered failures, ignores in-progress runs, and aler
     try std.testing.expectEqual(@as(u32, 2), act_sum.incidents_opened);
     try std.testing.expectEqual(model.Severity.p0, l.incidents.items[0].severity);
     try std.testing.expectEqual(model.Severity.p1, l.incidents.items[1].severity);
+}
+
+test "ci_watch takes runs GitHub never started as an outage, not red CI" {
+    const gpa = std.testing.allocator;
+    // `gh run view --json jobs` of kobo run 48061555890 (2026-12-08 billing block), trimmed.
+    const never =
+        \\{"jobs":[{"conclusion":"failure","name":"verify","status":"completed","steps":[]},{"conclusion":"failure","name":"web-verify","status":"completed","steps":[]}]}
+    ;
+    const real =
+        \\{"jobs":[{"conclusion":"failure","name":"verify","steps":[{"conclusion":"success","name":"Set up job"},{"conclusion":"failure","name":"zig build check"}]},{"conclusion":"failure","name":"web-verify","steps":[]}]}
+    ;
+    try std.testing.expect(try neverStarted(gpa, never));
+    try std.testing.expect(!try neverStarted(gpa, real));
+    try std.testing.expect(!try neverStarted(gpa, "{\"jobs\":[]}"));
+
+    const runs =
+        \\[
+        \\  {"databaseId":503,"workflowName":"Kobo CI","headSha":"c","headBranch":"main","conclusion":"failure","event":"push","url":"u3"},
+        \\  {"databaseId":502,"workflowName":"Kobo CI","headSha":"b","headBranch":"main","conclusion":"failure","event":"pull_request","url":"u2"},
+        \\  {"databaseId":501,"workflowName":"Kobo CI","headSha":"a","headBranch":"main","conclusion":"success","event":"push","url":"u1"}
+        \\]
+    ;
+    const ids = try outageCandidates(gpa, runs);
+    defer gpa.free(ids);
+    try std.testing.expectEqualSlices(u64, &.{503}, ids);
+
+    var l = ledger_mod.Ledger.init(gpa);
+    defer l.deinit();
+    _ = try l.registerProject(.{ .id = "META", .name = "Kobo", .repo_path = "." });
+    const sum = try applyCiRunsJsonOutages(&l, "META", runs, ids);
+    try std.testing.expect(sum.ci_outage and !sum.main_ci_red);
+    try std.testing.expectEqual(@as(u32, 0), sum.failures_detected);
+    try std.testing.expectEqual(@as(usize, 0), l.incidents.items.len);
+    try std.testing.expect((try applyCiRunsJson(&l, "META", runs)).main_ci_red); // without jobs: red
 }
 
 test "ci_watch ignores cancelled and skipped runs so active main failures are not masked" {

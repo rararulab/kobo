@@ -244,7 +244,7 @@ fn cmdLoop(ctx: *Context, argv: []const []const u8) !void {
             const pr = try venture_io.syncPromotions(ctx.store);
             if (pr.paper_moved + pr.gates_opened + pr.prs_opened + pr.failed > 0) try ctx.out.print("  promote: paper_moved={d} gates_opened={d} live_prs={d} failed={d}\n", .{ pr.paper_moved, pr.gates_opened, pr.prs_opened, pr.failed });
             ci = try repo_sync_io.syncAllCi(ctx.store, cycle_arena.allocator(), home, p.args.repo);
-            try ctx.out.print("  ci-sync: repos={d} repo_failures={d} checked={d} failures={d} incidents_opened={d} resolved={d} main_red={}\n", .{ ci.repos, ci.repo_failures, ci.sum.runs_checked, ci.sum.failures_detected, ci.sum.incidents_opened, ci.sum.incidents_resolved, ci.sum.main_ci_red });
+            try ctx.out.print("  ci-sync: repos={d} repo_failures={d} checked={d} failures={d} incidents_opened={d} resolved={d} main_red={} outage={}\n", .{ ci.repos, ci.repo_failures, ci.sum.runs_checked, ci.sum.failures_detected, ci.sum.incidents_opened, ci.sum.incidents_resolved, ci.sum.main_ci_red, ci.sum.ci_outage });
         }
         if (p.args.@"issue-sync" != 0) {
             const iss = try repo_sync_io.syncAllIssues(ctx.store, home, p.args.repo, p.args.label orelse "kobo:auto");
@@ -281,7 +281,7 @@ fn cmdLoop(ctx: *Context, argv: []const []const u8) !void {
         }
         ctx.store.syncClock();
         try housekeeping.recordLoopCycle(&ctx.store.db, ctx.store.ledger.clock_unix); // `/metrics` loop age
-        if (p.args.@"self-upgrade" != 0 and !ci.sum.main_ci_red) {
+        if (p.args.@"self-upgrade" != 0 and !ci.sum.main_ci_red and !ci.sum.ci_outage) {
             const head = try runner.gitHeadSha(ctx.gpa, ctx.io, ".");
             defer ctx.gpa.free(head);
             var up = try lifecycle.runSelfUpgrade(ctx.gpa, ctx.io, .{ .state = &ctx.store.state, .state_dir = ctx.state_dir, .log = ctx.store.runs, .candidate_sha = head });
@@ -386,7 +386,7 @@ fn cmdCi(ctx: *Context, argv: []const []const u8) !void {
 fn cmdCiSync(ctx: *Context, argv: []const []const u8) !void {
     const a = (try ctx.parse("ci sync", "--project <id>\n--repo <owner/repo>\n", argv)).args;
     const sum = try lifecycle.syncGitHubCi(ctx.store, a.project orelse "META", a.repo, null);
-    try ctx.out.print("GitHub CI sync: checked={d} failures={d} incidents_opened={d} resolved={d} main_red={}\n", .{ sum.runs_checked, sum.failures_detected, sum.incidents_opened, sum.incidents_resolved, sum.main_ci_red });
+    try ctx.out.print("GitHub CI sync: checked={d} failures={d} incidents_opened={d} resolved={d} main_red={} outage={}\n", .{ sum.runs_checked, sum.failures_detected, sum.incidents_opened, sum.incidents_resolved, sum.main_ci_red, sum.ci_outage });
 }
 
 fn cmdIssue(ctx: *Context, argv: []const []const u8) !void {

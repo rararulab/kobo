@@ -102,3 +102,8 @@ Inspired by `yetone/magpie`'s autonomous engineering loop: Meta-Factory code is 
 - **Symptom (2026-12-09)**: `POST /api/v1/tickets` with `{"project_id":"","title":"x"}` killed `kobo serve`: `Ledger.createTicket` asserted a non-empty project id. The same class: a profile's `cents_per_minute` typo, a CLI's `total_cost_usd`, a quota hint's digits, a venture manifest's length.
 - **Rule**: text from an API body, an MCP call, a model's plan, an agent CLI's output or edited config is refused with an error (or clamped), and has a test with the bad value. `limits.assert` is for what Kobo's own code guarantees.
 - **Also**: cut text with `core/utf8.zig` (`head`/`tail`), never `s[0..n]`. A split character makes `std.json.Stringify` write the field as an array of numbers.
+
+### 20. A CI run that never started is an outage, not a code failure
+- **Symptom (2026-12-08/09)**: GitHub refused to start any Actions job (payment / spending limit). The runs said `failure` with zero steps, so ci-sync opened P0 incidents and tickets for code nobody had tested, and main read as red.
+- **Mechanical Guard**: ci-sync reads the jobs of each failed main push run (`ci_watch.outageCandidates` / `neverStarted`). A run whose jobs ran no step is no verdict: no incident, not red, no notification; `ci_outage` only holds self-upgrade until jobs run again. A run whose jobs cannot be read still counts as red.
+- **Seen**: 1× (2026-12-08).
