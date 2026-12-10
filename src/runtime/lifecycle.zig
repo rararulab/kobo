@@ -80,9 +80,36 @@ fn runNightlyAuditInternal(store: *store_mod.Store, publish_proposals: bool, rep
 pub fn syncGitHubCi(store: *store_mod.Store, project_id: []const u8, repo_slug: ?[]const u8, override_json: ?[]const u8) !ci_watch.CiSyncSummary {
     const raw_json = if (override_json) |raw| try store.gpa.dupe(u8, raw) else try fetchGhRuns(store.gpa, store.io, repo_slug);
     defer store.gpa.free(raw_json);
-    const sum = try ci_watch.applyCiRunsJson(&store.ledger, project_id, raw_json);
+    const outage_ids = if (override_json == null) try fetchOutageIds(store.gpa, store.io, repo_slug, raw_json) else &.{};
+    defer if (override_json == null) store.gpa.free(outage_ids);
+    const sum = try ci_watch.applyCiRunsJsonOutages(&store.ledger, project_id, raw_json, outage_ids);
     try store.save();
     return sum;
+}
+
+/// The failed default-branch runs whose jobs never started. A run whose jobs cannot be read counts
+/// as a real failure: an outage must be shown, not assumed. Caller frees.
+fn fetchOutageIds(gpa: Allocator, io: Io, repo_slug: ?[]const u8, raw_json: []const u8) ![]u64 {
+    const ids = try ci_watch.outageCandidates(gpa, raw_json);
+    errdefer gpa.free(ids);
+    var n: usize = 0;
+    for (ids) |id| {
+        var buf: [24]u8 = undefined;
+        const id_str = try std.fmt.bufPrint(&buf, "{d}", .{id});
+        var argv: std.ArrayList([]const u8) = .empty;
+        defer argv.deinit(gpa);
+        try argv.appendSlice(gpa, &.{ "gh", "run", "view", id_str, "--json", "jobs" });
+        if (repo_slug) |slug| {
+            if (slug.len > 0) try argv.appendSlice(gpa, &.{ "-R", slug });
+        }
+        const jobs = proc.capture(gpa, io, null, argv.items) orelse continue;
+        defer gpa.free(jobs);
+        if (!(ci_watch.neverStarted(gpa, jobs) catch false)) continue;
+        ids[n] = id;
+        n += 1;
+    }
+    limits.assert(n <= ids.len);
+    return gpa.realloc(ids, n);
 }
 
 fn buildGhRunListArgv(gpa: Allocator, repo_slug: ?[]const u8, branch: []const u8) !std.ArrayList([]const u8) {

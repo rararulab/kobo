@@ -41,6 +41,7 @@ pub fn syncAllCi(store: *store_mod.Store, arena: Allocator, home_project: []cons
         tot.sum.incidents_opened += s.incidents_opened;
         tot.sum.incidents_resolved += s.incidents_resolved;
         if (i == 0) tot.sum.main_ci_red = s.main_ci_red;
+        if (i == 0) tot.sum.ci_outage = s.ci_outage;
         const pid = try arena.dupe(u8, t.project_id);
         try checked.append(arena, pid);
         if (s.main_ci_red) try red.append(arena, pid);
